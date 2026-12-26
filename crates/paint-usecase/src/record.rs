@@ -1,5 +1,5 @@
 use crate::error::Error;
-use crate::store::{ImageRef, LogLine, Project, Store};
+use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
 
 // 新しく書く blob。名前（ハッシュ）と画素。
 // 'a は、借りた値が生きている長さの名前（ライフタイム）。hash と pixels は、呼ぶ側の持ち物を借りるだけで、コピーしない。
@@ -9,13 +9,13 @@ pub struct NewBlob<'a> {
 }
 
 /// 操作を1つ記録する。保存の順番は、blob → ログ（次の通し番号つき）→ project.json。
-/// 通し番号は、いまの last_seq に 1 を足したもの。project_revision も 1 上がる。
+/// 通し番号は、いまの last_seq に 1 を足したもの。project_revision も 1 上がる。書く前に、渡された project が保存先の project.json と同じかを確かめる（読み込んだあとに他の paint が変えていないか。理由: 古い project から次の通し番号を決めると、番号が重なったり、他の変更を上書きしたりするため）。
 /// # Errors
-/// 通し番号があふれるとき（`Error::Internal`。何も書かない）、保存に失敗したとき（そこから先は書かない）。
+/// 渡された project が保存先の project.json と違うとき（`Error::Conflict`）、通し番号があふれるとき（`Error::Internal`）。どちらも何も書かない。保存に失敗したときは、そこから先は書かない。
 // impl Store は「Store の約束を守る何か」。&mut は書き換える借り方。&[NewBlob<'_>] は、NewBlob の並び（スライス）を借りる。'_ は「借りる長さは推論に任せる」の意味。
 // impl FnOnce(u64) -> LogLine は「1回だけ呼べる、u64 を受け取って LogLine を返す関数」。通し番号を決めてから、ログの行を作らせるために渡す。
 pub fn record(
-    store: &mut impl Store,
+    store: &mut (impl Store + ProjectReader),
     project: &Project,
     blobs: &[NewBlob<'_>],
     image: ImageRef,
@@ -30,6 +30,8 @@ pub fn record(
         project_revision: project.project_revision.saturating_add(1),
     };
 
+    // 書く前に確かめる。違えば Conflict（終了コード4）で、何も書かずに抜ける。
+    ensure_current(store, project)?;
     // for は、並びの要素を順に取り出して繰り返す。1) blob を全部書く。どれかが失敗したら、? でそこで抜ける。
     for blob in blobs {
         store.put_blob(blob.hash, blob.pixels)?;
@@ -40,6 +42,16 @@ pub fn record(
     store.write_project(&next)?;
 
     Ok(next)
+}
+
+// 渡された project が、保存先の project.json と同じかを確かめる。違えば Conflict（終了コード4）。
+fn ensure_current(store: &impl ProjectReader, project: &Project) -> Result<(), Error> {
+    if &store.read_project()? != project {
+        return Err(Error::Conflict(
+            "project.json が読み込んだ後に変わっています。読み直してください".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 // いまの last_seq に 1 を足す。checked_add は、あふれたら None を返す足し算。ok_or_else は、None のときだけエラーを作る。
@@ -54,7 +66,7 @@ fn next_seq(project: &Project) -> Result<u64, Error> {
 mod tests {
     use super::{NewBlob, record};
     use crate::error::Error;
-    use crate::store::{ImageRef, LogLine, Project, Store};
+    use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
 
     #[derive(Default)]
     struct FakeStore {
@@ -72,6 +84,18 @@ mod tests {
                 return Err(Error::Internal(format!("{name} に失敗")));
             }
             Ok(())
+        }
+    }
+
+    impl ProjectReader for FakeStore {
+        fn read_blob(&self, _hash: &str, _expected_len: usize) -> Result<Vec<u8>, Error> {
+            Err(Error::NotFound("blob".to_string()))
+        }
+
+        fn read_project(&self) -> Result<Project, Error> {
+            self.project
+                .clone()
+                .ok_or_else(|| Error::NotFound("project.json".to_string()))
         }
     }
 
@@ -118,6 +142,14 @@ mod tests {
         move |seq| LogLine::Init { image, seq }
     }
 
+    // 保存先に current() が入っている偽の保存。
+    fn stored() -> FakeStore {
+        FakeStore {
+            project: Some(current()),
+            ..FakeStore::default()
+        }
+    }
+
     fn blobs() -> [NewBlob<'static>; 2] {
         [
             NewBlob {
@@ -133,7 +165,7 @@ mod tests {
 
     #[test]
     fn 保存の順番は_blob_ログ_プロジェクトの順になる() {
-        let mut store = FakeStore::default();
+        let mut store = stored();
 
         record(
             &mut store,
@@ -149,7 +181,7 @@ mod tests {
 
     #[test]
     fn 通し番号は前の_last_seq_に1足した値になる() {
-        let mut store = FakeStore::default();
+        let mut store = stored();
 
         record(
             &mut store,
@@ -171,7 +203,7 @@ mod tests {
 
     #[test]
     fn プロジェクトは新しい通し番号と版と画像になる() {
-        let mut store = FakeStore::default();
+        let mut store = stored();
 
         let project = record(
             &mut store,
@@ -192,7 +224,7 @@ mod tests {
     fn blob_の書き込みに失敗したらログもプロジェクトも書かない() {
         let mut store = FakeStore {
             fail_on: Some("blob"),
-            ..FakeStore::default()
+            ..stored()
         };
 
         let result = record(
@@ -211,7 +243,7 @@ mod tests {
     fn ログの追記に失敗したらプロジェクトは書かない() {
         let mut store = FakeStore {
             fail_on: Some("log"),
-            ..FakeStore::default()
+            ..stored()
         };
 
         let result = record(
@@ -224,16 +256,19 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(store.calls, ["log"]);
-        assert_eq!(store.project, None);
+        assert_eq!(store.project, Some(current()));
     }
 
     #[test]
     // ..current() は、残りのフィールドを current() の値で埋める。
     fn 通し番号があふれるときは何も書かず内部エラーになる() {
-        let mut store = FakeStore::default();
         let full = Project {
             last_seq: u64::MAX,
             ..current()
+        };
+        let mut store = FakeStore {
+            project: Some(full.clone()),
+            ..FakeStore::default()
         };
 
         let result = record(
@@ -245,6 +280,44 @@ mod tests {
         );
 
         assert!(matches!(result, Err(Error::Internal(_))));
+        assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    // project_revision が1つ古い project を渡す（読み込んだあとで、他の paint が更新したのと同じ状態）。
+    fn 渡された_project_が保存先と違えば競合で何も書かない() {
+        let mut store = stored();
+        let stale = Project {
+            project_revision: 6,
+            ..current()
+        };
+
+        let result = record(
+            &mut store,
+            &stale,
+            &blobs(),
+            image("new"),
+            line(image("new")),
+        );
+
+        assert!(matches!(result, Err(Error::Conflict(_))));
+        assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    // 保存先に project が無い偽の保存（FakeStore::default()）。読めない（対象なし）ので、そのエラーを返す。
+    fn 保存先の_project_json_を読めなければそのエラーを返し何も書かない() {
+        let mut store = FakeStore::default();
+
+        let result = record(
+            &mut store,
+            &current(),
+            &blobs(),
+            image("new"),
+            line(image("new")),
+        );
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
         assert!(store.calls.is_empty());
     }
 }

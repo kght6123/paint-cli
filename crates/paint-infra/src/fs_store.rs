@@ -128,13 +128,21 @@ impl Store for FsStore {
         let path = self.dir.join("log.ndjson");
         let text = format!("{}\n", log_line_json(line));
         let context = format!("{} に追記できません", path.display());
+        // 組み立て中（init の途中）だけ、ログを作ってよい。
+        let create = self.pending.is_some();
+        // 新しく作るときは、親フォルダも同期する（作ったファイルの名前が、停電で消えにくくなる）。
+        let is_new = create && !path.exists();
 
         // write_atomic と同じく、? をまとめて使うためのクロージャ。
         let append = || -> io::Result<()> {
-            // append(true) は、いつも末尾に書く指定。create(true) は、無ければ作る。メソッドを . でつなげて指定を重ねる。
-            let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
+            // append(true) は、いつも末尾に書く指定。create(create) は、組み立て中（pending あり）だけ、無ければ作る。開いたあとに消えていたら、作らずに失敗する（消えたことに気づけるように）。メソッドを . でつなげて指定を重ねる。
+            let mut file = OpenOptions::new().append(true).create(create).open(&path)?;
             file.write_all(text.as_bytes())?;
-            file.sync_all()
+            file.sync_all()?;
+            if is_new {
+                sync_parent(&path)?;
+            }
+            Ok(())
         };
         append().map_err(|error| io_error(&context, &error))
     }
@@ -622,6 +630,45 @@ mod tests {
         let reader = FsReader::open(dir.path()).expect("開ける");
         assert_eq!(reader.read_project(), Ok(second));
         assert_eq!(reader.read_blob(&hash, 4), Ok(vec![4, 3, 2, 1]));
+    }
+
+    // init で作って確定し、ロックを外した状態にする。返すのは init が返した Project。
+    fn initialized(dir: &TestDir) -> Project {
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        init(&mut store, "0.1.0", &one_pixel()).expect("作れる")
+    }
+
+    #[test]
+    // 開いたあとで log.ndjson を消す。追記は、作り直さずに NotFound（終了コード3）で止まる。
+    fn 開いたあとログが消えていたら追記は作らずに対象なしで止まる() {
+        let dir = TestDir::new("fs_append_no_create");
+        initialized(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+        fs::remove_file(dir.path().join(".paint/log.ndjson")).expect("消せる");
+
+        let result = store.append_log(&LogLine::Init {
+            image: project().image,
+            seq: 2,
+        });
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(!dir.path().join(".paint/log.ndjson").exists());
+    }
+
+    #[test]
+    // create だけで開いた（まだ commit していない）FsStore は、組み立て中。ログを作ってよい。
+    fn 組み立て中はログが無ければ作って追記する() {
+        let dir = TestDir::new("fs_append_create");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+
+        store
+            .append_log(&LogLine::Init {
+                image: project().image,
+                seq: 1,
+            })
+            .expect("追記できる");
+
+        assert!(store.dir.join("log.ndjson").is_file());
     }
 
     #[test]
