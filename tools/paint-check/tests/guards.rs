@@ -298,6 +298,7 @@ fn a() {
 }
 
 #[test]
+// マクロの中の属性も、ふつうの属性と同じに見る。理由の無い expect は違反、理由つきは通る。
 fn マクロの中の理由の無い_expect_は違反する() {
     let source = "
 fn a() {
@@ -311,6 +312,7 @@ fn a() {
 }
 
 #[test]
+// cfg_attr の中の allow・ignore・理由の無い expect は、マクロの中でも見つける。理由つきの expect と、ほかの属性は通る。
 fn マクロの中の_cfg_attr_の中も見る() {
     let source = "
 macro_rules! m {
@@ -331,6 +333,7 @@ fn b() {
 }
 
 #[test]
+// 属性として読めないもの（macro_rules! の $ を含む形）は、判断できないので違反にしない。
 fn マクロの中の読めない属性は違反にしない() {
     let source = "
 macro_rules! m {
