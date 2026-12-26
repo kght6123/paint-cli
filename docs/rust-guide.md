@@ -36,6 +36,7 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 30. **読む側と書く側のロック（fs_store.rs の `FsReader`・`Lock`・`try_lock`）:** 書く側（`FsStore`）は排他ロック、読む側（`FsReader`）は共有ロックを取る。共有どうしは同時に持てるが、排他とは同時に持てない（取れなければ競合、終了コード4）。共有は lock を読み取りだけで開き、無くても作らない（読むだけの paint が .paint の中を書き換えない）。`enum` の形ごとに `match` で処理を分ける。
 31. **操作の記録（record.rs の `record`・`NewBlob`）:** blob → ログ（通し番号 +1）→ project.json の順で書く部品。`impl FnOnce(u64) -> LogLine` で「通し番号を決めてから行を作る関数」を受け取る。`'a` は借りる長さの名前。
 32. **起動時リカバリ（project_json.rs の `confirmed_log_len`、fs_store.rs の `recover_log`・`discard_unconfirmed`）:** `last_seq` より後ろのログ行と、改行で終わらない最後の行は「未確定」。`record` が書く前に切り詰める。`split_inclusive`（区切りを残して分ける）、`is_some_and`、`let ... else` を使う。読み取り用（`FsReader`）は切り詰めない。
+33. **強制終了で残った一時フォルダの掃除（fs_store.rs の `remove_orphans`・`remove_if_orphaned`・`is_old`）:** 持ち主の `lock` を `try_lock` できて、作ってから 60 秒以上たった `.paint.tmp-...` だけを消す。`lock` がまだ無いものは触らない。`let ... else`、`is_some_and`、`filter_map(Result::ok)` を使う。
 
 ## よく出てくる記号
 

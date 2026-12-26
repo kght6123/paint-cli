@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+// 一時フォルダを「古い」とみなす時間。Duration は時間の長さ。from_secs(60) は 60 秒。作った直後の持ち主が lock を取る前に、横取りしないための余裕。
 const STALE_AFTER: Duration = Duration::from_secs(60);
 
 // 読むだけで開いた .paint/。共有ロックを持つので、読む paint どうしは同時に開ける。書く paint（FsStore）とは同時に開けない。
@@ -293,10 +294,13 @@ fn create_layout(project_dir: &Path, final_dir: &Path, temp_dir: &Path) -> Resul
     lock_file(temp_dir, Lock::Exclusive)
 }
 
+// 強制終了で残った一時フォルダ（.paint.tmp-...）のうち、持ち主がいないものを消す。失敗しても気にしない（掃除は、できればやる程度）。
 fn remove_orphans(project_dir: &Path) {
+    // read_dir は、フォルダの中身の一覧。読めなければ、掃除をあきらめて戻る。
     let Ok(entries) = fs::read_dir(project_dir) else {
         return;
     };
+    // filter_map(Result::ok) は、読めたものだけを残す。名前が .paint.tmp- で始まり、フォルダ（リンクではなく本物）のものだけを調べる。
     for entry in entries.filter_map(Result::ok) {
         let is_temp = entry
             .file_name()
@@ -308,17 +312,22 @@ fn remove_orphans(project_dir: &Path) {
     }
 }
 
+// lock が取れる（持ち主が終了している）、かつ古い一時フォルダだけを消す。lock が無いものは、作っている途中かもしれないので触らない。
 fn remove_if_orphaned(dir: &Path) {
+    // lock を読み取りで開く。無ければ（まだ作っている途中かもしれないので）触らない。
     let Ok(file) = File::open(dir.join("lock")) else {
         return;
     };
+    // try_lock が取れれば、持ち主はもういない（強制終了でも OS がロックを外す）。取れたら、そのフォルダを丸ごと消す。lock を持ったまま消すので、その間に他の掃除が入らない。
     if is_old(&file) && file.try_lock().is_ok() {
         let _ = fs::remove_dir_all(dir);
     }
 }
 
+// lock ファイルの作成から STALE_AFTER 以上たっているか。作った直後の持ち主が lock を取る前に、横取りしないため。
 fn is_old(file: &File) -> bool {
     file.metadata()
+        // metadata の modified は、最後に変えた時刻。lock は作ったあと書かないので、作った時刻と同じ。elapsed は、いまから見た経過時間。
         .and_then(|meta| meta.modified())
         .ok()
         .and_then(|modified| modified.elapsed().ok())
@@ -847,6 +856,8 @@ mod tests {
         assert!(FsStore::open(dir.path()).is_ok());
     }
 
+    // 一時フォルダ（blobs と lock つき）を置く。age_secs 秒前に作られた lock にする。
+    // set_modified で、lock の時刻を過去に変える（古い一時フォルダの代わり）。
     fn place_temp(dir: &TestDir, name: &str, age_secs: u64) -> std::path::PathBuf {
         let path = dir.path().join(name);
         fs::create_dir_all(path.join("blobs"))
@@ -870,6 +881,7 @@ mod tests {
     }
 
     #[test]
+    // holder がロックを持つ間は、持ち主がいるのと同じ。
     fn 別の手がロックを持っている一時フォルダは古くても消さない() {
         let dir = TestDir::new("fs_stale_alive");
         let alive = place_temp(&dir, ".paint.tmp-99999-1", 3600);
@@ -882,6 +894,7 @@ mod tests {
     }
 
     #[test]
+    // 作業中の first の lock が古い時刻でも、first がロックを持っているので、second は消せない。
     fn 同じプロセスで作業中の一時フォルダは古い印でも消さない() {
         let dir = TestDir::new("fs_stale_working");
         let first = FsStore::create(dir.path()).expect("作れる");
@@ -895,6 +908,7 @@ mod tests {
     }
 
     #[test]
+    // age 0 秒＝作ったばかり。持ち主が lock を取る前かもしれないので、触らない。
     fn 作ったばかりの一時フォルダは持ち主がいなくても消さない() {
         let dir = TestDir::new("fs_stale_fresh");
         let fresh = place_temp(&dir, ".paint.tmp-99999-2", 0);
@@ -905,6 +919,7 @@ mod tests {
     }
 
     #[test]
+    // フォルダだけで lock が無い。作っている途中かもしれないので、残る（作ったあとに落ちたものが残る欠点は、報告に書く）。
     fn ロックがまだ無い一時フォルダは触らない() {
         let dir = TestDir::new("fs_stale_no_lock");
         let path = dir.path().join(".paint.tmp-99999-3");

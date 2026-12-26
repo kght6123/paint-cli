@@ -779,6 +779,8 @@ fn 未確定のログ行があっても_export_はログを書き換えない() 
     );
 }
 
+// 強制終了で残った一時フォルダの代わりを、1時間前に作った lock つきで置く。
+// Duration と SystemTime は、時間の長さと時刻。set_modified で、lock の時刻を過去に変える。
 fn place_orphan(dir: &Workdir, name: &str) -> PathBuf {
     let path = dir.file(name);
     fs::create_dir_all(path.join("blobs")).unwrap_or_else(|error| panic!("作れません: {error}"));
@@ -790,6 +792,7 @@ fn place_orphan(dir: &Workdir, name: &str) -> PathBuf {
 }
 
 #[test]
+// 持ち主がいない（誰もロックを持たない）古い一時フォルダ。init が掃除して、普通に .paint を作る。
 fn 強制終了で残った古い一時フォルダは_init_が掃除する() {
     let dir = Workdir::new("init_cleans_orphan");
     let orphan = place_orphan(&dir, ".paint.tmp-99999-0");
@@ -802,6 +805,7 @@ fn 強制終了で残った古い一時フォルダは_init_が掃除する() {
 }
 
 #[test]
+// holder がロックを持つ間は、別の paint が作業中のフォルダと同じ。古くても消さない。
 fn 別の手がロックを持つ一時フォルダは_init_が消さない() {
     let dir = Workdir::new("init_keeps_alive_temp");
     let alive = place_orphan(&dir, ".paint.tmp-99999-1");
