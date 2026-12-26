@@ -4,6 +4,7 @@ use crate::failure::Failure;
 use paint_infra::fs_io::{is_inside, read_file_limited, write_atomic};
 use paint_infra::fs_store::{FsReader, FsStore};
 use paint_infra::png_codec::PngCodec;
+use paint_infra::views::view_json;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::codec::ImageCodec;
 // 出力先の誤りを、paint-usecase の Error（入力の誤り）にするために使う。
@@ -12,6 +13,8 @@ use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::init::init;
 use paint_usecase::store::Project;
+use paint_usecase::view::{ViewRequest, view};
+use paint_usecase::{Bbox, Sampling};
 // json! で標準出力に出す1行を作る。
 use serde_json::{Value, json};
 use std::path::Path;
@@ -97,11 +100,46 @@ pub fn run_export(out: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+/// # Errors
+pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
+    let parts: Result<Vec<u32>, _> = text
+        .split(',')
+        .map(|part| part.trim().parse::<u32>())
+        .collect();
+    match parts.as_deref() {
+        Ok([x, y, w, h]) => Ok(Bbox {
+            h: *h,
+            w: *w,
+            x: *x,
+            y: *y,
+        }),
+        Ok(_) | Err(_) => Err(format!(
+            "x,y,w,h の4つの0以上の整数をカンマで区切って指定してください（受け取った値: {text}）"
+        )),
+    }
+}
+
+/// # Errors
+pub fn parse_sampling(text: &str) -> Result<Sampling, String> {
+    Sampling::from_name(text)
+        .ok_or_else(|| format!("lanczos か nearest を指定してください（受け取った値: {text}）"))
+}
+
+/// # Errors
+pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let saved = view(&store, &PngCodec, &store, request)?;
+
+    println!("{}", view_json(&saved.id, &saved.info));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
-    use super::{init_line, max_input_bytes};
+    use super::{init_line, max_input_bytes, parse_bbox, parse_sampling};
     use paint_usecase::store::{ImageRef, Project};
+    use paint_usecase::{Bbox, Sampling};
     use serde_json::json;
 
     #[test]
@@ -131,5 +169,49 @@ mod tests {
                 "project_revision": 1
             })
         );
+    }
+
+    #[test]
+    fn bbox_は4つの整数をカンマで区切って読む() {
+        assert_eq!(
+            parse_bbox("1,2,30,40"),
+            Ok(Bbox {
+                h: 40,
+                w: 30,
+                x: 1,
+                y: 2
+            })
+        );
+        assert_eq!(
+            parse_bbox(" 1, 2 ,3,4 "),
+            Ok(Bbox {
+                h: 4,
+                w: 3,
+                x: 1,
+                y: 2
+            })
+        );
+    }
+
+    #[test]
+    fn 整数が4つでない_bbox_は読めない() {
+        for text in [
+            "",
+            "1,2,3",
+            "1,2,3,4,5",
+            "1,2,3,x",
+            "1,2,3,-4",
+            "1,2,3,4.5",
+            "1;2;3;4",
+        ] {
+            assert!(parse_bbox(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn サンプリングは名前で選び知らない名前は読めない() {
+        assert_eq!(parse_sampling("lanczos"), Ok(Sampling::Lanczos));
+        assert_eq!(parse_sampling("nearest"), Ok(Sampling::Nearest));
+        assert!(parse_sampling("bicubic").is_err());
     }
 }

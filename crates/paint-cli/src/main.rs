@@ -7,6 +7,8 @@ mod failure;
 // Subcommand は、paint init のような「サブコマンド」を enum から作る clap の trait。
 use clap::{Parser, Subcommand};
 use failure::Failure;
+use paint_usecase::view::ViewRequest;
+use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Sampling};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
 // ExitCode は、プログラムの終了コードを表す型。
@@ -36,6 +38,18 @@ enum Command {
         // arg(long) は、--from のように「--名前」で受け取る引数にする。
         #[arg(long)]
         from: PathBuf,
+    },
+    View {
+        #[arg(long, value_parser = commands::parse_bbox)]
+        bbox: Bbox,
+        #[arg(long, default_value_t = 0)]
+        context_pad: u32,
+        #[arg(long, default_value_t = DEFAULT_MAX_SIDE)]
+        max_side: u32,
+        #[arg(long, default_value = "lanczos", value_parser = commands::parse_sampling)]
+        sampling: Sampling,
+        #[arg(long)]
+        scale: f64,
     },
 }
 
@@ -68,6 +82,19 @@ fn run() -> Result<(), Failure> {
         Ok(cli) => match cli.command {
             Command::Export { out } => commands::run_export(&out),
             Command::Init { from } => commands::run_init(&from),
+            Command::View {
+                bbox,
+                context_pad,
+                max_side,
+                sampling,
+                scale,
+            } => commands::run_view(&ViewRequest {
+                bbox,
+                context_pad,
+                max_side,
+                sampling,
+                scale,
+            }),
         },
         // if のついた腕（ガード）は、形が合って、さらに条件も true のときだけ選ばれる。
         // use_stderr() は、エラーなら true、--help や --version のような正常な表示なら false。

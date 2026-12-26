@@ -817,3 +817,286 @@ fn 別の手がロックを持つ一時フォルダは_init_が消さない() {
     assert_eq!(output.status.code(), Some(0));
     assert!(alive.join("blobs").is_dir());
 }
+
+fn stdout_json(output: &Output) -> Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str(stdout.trim_end())
+        .unwrap_or_else(|error| panic!("標準出力は JSON ではありません: {error}: {stdout}"))
+}
+
+fn project_snapshot(dir: &Workdir) -> Vec<(String, Vec<u8>)> {
+    snapshot(&dir.file(".paint"))
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with("views"))
+        .collect()
+}
+
+fn pixel_at(pixels: &[u8], width: u32, x: u32, y: u32) -> &[u8] {
+    let at = ((y * width + x) * 4) as usize;
+    &pixels[at..at + 4]
+}
+
+#[test]
+fn view_は切り出して拡大した画像と記録を_views_に書く() {
+    let dir = Workdir::new("view_basic");
+    let pixels = sample_pixels();
+    init_sample(&dir, &pixels);
+
+    let output = dir.paint(&[
+        "view",
+        "--bbox",
+        "0,0,4,3",
+        "--scale",
+        "2",
+        "--sampling",
+        "nearest",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["viewport_id"], "vp-0001");
+    assert_eq!(line["image"], ".paint/views/vp-0001.png");
+    let (width, height, out) = read_png(&dir.file(".paint/views/vp-0001.png"));
+    assert_eq!((width, height), (8, 6));
+    for (x, y) in [(0, 0), (1, 1), (7, 5), (5, 2)] {
+        assert_eq!(
+            pixel_at(&out, width, x, y),
+            pixel_at(&pixels, WIDTH, x / 2, y / 2)
+        );
+    }
+    assert_eq!(dir.read_json(".paint/views/vp-0001.json"), line);
+}
+
+#[test]
+fn view_の記録は原点と実際の倍率と頼まれた値を持つ() {
+    let dir = Workdir::new("view_record");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&[
+        "view",
+        "--bbox",
+        "1,1,2,1",
+        "--context-pad",
+        "1",
+        "--scale",
+        "0.5",
+        "--sampling",
+        "nearest",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({ "x": 1, "y": 1, "w": 2, "h": 1 })
+    );
+    assert_eq!(
+        line["padded_bbox"],
+        serde_json::json!({ "x": 0, "y": 0, "w": 4, "h": 3 })
+    );
+    assert_eq!(line["origin"], serde_json::json!({ "x": 0, "y": 0 }));
+    assert_eq!(
+        (line["out_width"].as_u64(), line["out_height"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(line["scale_x"].as_f64(), Some(0.5));
+    assert_eq!(line["scale_y"].as_f64(), Some(2.0 / 3.0));
+    assert_eq!(line["scale"].as_f64(), Some(0.5));
+    assert_eq!(line["context_pad"], 1);
+    assert_eq!(line["sampling"], "nearest");
+    assert_eq!(line["max_side"], 1092);
+    assert_eq!(line["project_revision"], 1);
+}
+
+#[test]
+fn view_の既定は_lanczos_で長い辺は_max_side_に収まる() {
+    let dir = Workdir::new("view_defaults");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&[
+        "view",
+        "--bbox",
+        "0,0,4,3",
+        "--scale",
+        "1000",
+        "--max-side",
+        "40",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["sampling"], "lanczos");
+    assert_eq!(
+        (line["out_width"].as_u64(), line["out_height"].as_u64()),
+        (Some(40), Some(30))
+    );
+    assert_eq!(line["scale_x"].as_f64(), Some(10.0));
+    let (width, height, _) = read_png(&dir.file(".paint/views/vp-0001.png"));
+    assert_eq!((width, height), (40, 30));
+}
+
+#[test]
+fn view_はプロジェクトを書き換えず_project_revision_も上げない() {
+    let dir = Workdir::new("view_readonly");
+    init_sample(&dir, &sample_pixels());
+    let before = project_snapshot(&dir);
+
+    let output = dir.paint(&["view", "--bbox", "0,0,2,2", "--scale", "3"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(project_snapshot(&dir), before);
+    assert_eq!(dir.read_json(".paint/project.json")["project_revision"], 1);
+}
+
+#[test]
+fn view_を続けると番号が増えて前の記録は残る() {
+    let dir = Workdir::new("view_numbers");
+    init_sample(&dir, &sample_pixels());
+
+    let first = dir.paint(&["view", "--bbox", "0,0,2,2", "--scale", "1"]);
+    let second = dir.paint(&["view", "--bbox", "2,0,2,2", "--scale", "1"]);
+
+    assert_eq!(stdout_json(&first)["viewport_id"], "vp-0001");
+    assert_eq!(stdout_json(&second)["viewport_id"], "vp-0002");
+    assert_eq!(dir.read_json(".paint/views/vp-0001.json")["bbox"]["x"], 0);
+    assert_eq!(dir.read_json(".paint/views/vp-0002.json")["bbox"]["x"], 2);
+}
+
+#[test]
+fn 別の手が読み取りのロックを持っていても_view_はできる() {
+    let dir = Workdir::new("view_shared");
+    init_sample(&dir, &sample_pixels());
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock_shared().expect("共有ロックを取れる");
+
+    let output = dir.paint(&["view", "--bbox", "0,0,2,2", "--scale", "1"]);
+
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn 書く側が排他ロックを持っていれば_view_は終了コード4で何も書かない() {
+    let dir = Workdir::new("view_locked");
+    init_sample(&dir, &sample_pixels());
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+
+    let output = dir.paint(&["view", "--bbox", "0,0,2,2", "--scale", "1"]);
+
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    assert!(!dir.file(".paint/views").exists());
+}
+
+#[test]
+fn プロジェクトが無ければ_view_は終了コード3で何も作らない() {
+    let dir = Workdir::new("view_no_project");
+
+    let output = dir.paint(&["view", "--bbox", "0,0,2,2", "--scale", "1"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    assert!(!dir.file(".paint").exists());
+}
+
+#[test]
+fn blob_が壊れていれば_view_は終了コード5で何も書かない() {
+    let dir = Workdir::new("view_broken_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    let mut blob = fs::read(blob_path(&dir, &init)).expect("読める");
+    blob[0] ^= 1;
+    fs::write(blob_path(&dir, &init), blob).expect("書ける");
+
+    let output = dir.paint(&["view", "--bbox", "0,0,2,2", "--scale", "1"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(error_json(&output)["error"]["kind"], "hash_mismatch");
+    assert!(!dir.file(".paint/views").exists());
+}
+
+#[test]
+fn view_の頼み方の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("view_bad_args");
+    init_sample(&dir, &sample_pixels());
+    let cases: [&[&str]; 10] = [
+        &["view", "--scale", "1"],
+        &["view", "--bbox", "0,0,2,2"],
+        &["view", "--bbox", "0,0,2", "--scale", "1"],
+        &["view", "--bbox", "0,0,0,2", "--scale", "1"],
+        &["view", "--bbox", "4,0,2,2", "--scale", "1"],
+        &["view", "--bbox", "0,0,2,2", "--scale", "0"],
+        &["view", "--bbox", "0,0,2,2", "--scale", "nan"],
+        &[
+            "view",
+            "--bbox",
+            "0,0,2,2",
+            "--scale",
+            "1",
+            "--max-side",
+            "0",
+        ],
+        &[
+            "view",
+            "--bbox",
+            "0,0,2,2",
+            "--scale",
+            "1",
+            "--max-side",
+            "9000",
+        ],
+        &[
+            "view",
+            "--bbox",
+            "0,0,2,2",
+            "--scale",
+            "1",
+            "--sampling",
+            "bicubic",
+        ],
+    ];
+
+    for args in cases {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!dir.file(".paint/views").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn views_がリンクなら_view_は外に書かず終了コード1で止まる() {
+    let dir = Workdir::new("view_link");
+    let outside = Workdir::new("view_link_outside");
+    init_sample(&dir, &sample_pixels());
+    std::os::unix::fs::symlink(&outside.path, dir.file(".paint/views")).expect("作れる");
+
+    let output = dir.paint(&["view", "--bbox", "0,0,2,2", "--scale", "1"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(fs::read_dir(&outside.path).expect("読める").count(), 0);
+}
+
+#[test]
+fn view_は余白を付けなければ_bbox_そのままを切り出す() {
+    let dir = Workdir::new("view_no_pad");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&[
+        "view",
+        "--bbox",
+        "1,1,2,1",
+        "--scale",
+        "1",
+        "--sampling",
+        "nearest",
+    ]);
+
+    let line = stdout_json(&output);
+    assert_eq!(line["context_pad"], 0);
+    assert_eq!(line["padded_bbox"], line["bbox"]);
+    assert_eq!(
+        (line["out_width"].as_u64(), line["out_height"].as_u64()),
+        (Some(2), Some(1))
+    );
+}
