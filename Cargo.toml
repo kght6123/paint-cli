@@ -34,7 +34,7 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 
 # [workspace.lints] は全クレート共通の検査の強さ。deny は「見つけたらエラー」、forbid は「あとから緩めることもできない」。
 # 依存の向き: cli → web / infra / usecase、web → usecase、infra → usecase、usecase → domain。逆向きは循環になり cargo がエラーにする。
-# （cli → usecase の直接の依存は、設計 ハーネス §1 の図に無い。エラーの型を使うために置いている）
+# （cli は usecase を直接使ってよい。コマンドの呼び出しと、エラーの種類を終了コードに変えるため。ハーネス §1 の図にも矢印がある）
 [workspace.lints.rust]
 # unsafe_code は、安全をコンパイラに任せない書き方（unsafe）のこと。
 unsafe_code = "forbid"
@@ -49,12 +49,21 @@ allow_attributes_without_reason = "deny"
 arbitrary_source_item_ordering = "deny"
 # dbg_macro: デバッグ用の dbg! の消し忘れを禁止する。
 dbg_macro = "deny"
+# disallowed_macros / disallowed_methods / disallowed_types: clippy.toml に書いた「使ってはいけないマクロ・関数・型」を使うとエラーにする。
+# 全体の clippy.toml には書いていない。paint-domain だけの一覧が crates/paint-domain/clippy.toml にある。
+disallowed_macros = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+# expect_used: .expect("...")（失敗したら止まる）を禁止する。unwrap と同じく、テストの中だけ clippy.toml で許す。
+expect_used = "deny"
 # items_after_statements: 関数の途中に fn などの定義を書くのを禁止する（宣言は先頭に固める）。
 items_after_statements = "deny"
 # todo: 書きかけの印 todo!() を禁止する。
 todo = "deny"
 # too_many_lines: 長すぎる関数を禁止する。長さの上限は clippy.toml で決める。
 too_many_lines = "deny"
+# unimplemented: 書きかけの印 unimplemented!() を禁止する（todo! と同じ）。
+unimplemented = "deny"
 # unwrap_used: .unwrap()（失敗したら止まる）を禁止する。テストの中だけ clippy.toml で許す。
 unwrap_used = "deny"
 # wildcard_enum_match_arm: match の _ =>（残り全部）を禁止する。あとから足した種類が、黙って同じ扱いになるのを防ぐ。

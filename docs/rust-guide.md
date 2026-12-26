@@ -5,7 +5,7 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 ## 読む順番
 
 1. **Cargo.toml:** リポジトリ全体の入口。`[workspace]`、`resolver`、`[workspace.dependencies]`、`[workspace.lints]`（検査の強さ）。
-2. **clippy.toml、crates/paint-domain/clippy.toml:** clippy（静的解析）の設定。しきい値、`disallowed-methods`（使ってはいけない関数と、その代わり）、`disallowed-types`（使ってはいけない型）。
+2. **clippy.toml、crates/paint-domain/clippy.toml:** clippy（静的解析）の設定。しきい値、`disallowed-methods`（使ってはいけない関数と、その代わり）、`disallowed-types`（使ってはいけない型）、`disallowed-macros`（使ってはいけないマクロ）。
 3. **crates/paint-cli/Cargo.toml:** 1つのクレートの情報。`[package]`、`edition.workspace = true`（ルートの値を使う）、`[lints] workspace = true`、`[[bin]]`、`[dependencies]`（依存の向き）。ここで初めて説明し、ほかのクレートの Cargo.toml は同じ形なので説明を短くしています。
 4. **crates/paint-usecase/src/error.rs:** エラーの種類の型。ここで初めて `use`、`::`、属性 `#[...]`（`derive`）、`enum`、`impl`、`&self`、`match`、トレイト（`Display`）、テストの書き方（`use super::...`）が出る。
 5. **crates/paint-cli/src/failure.rs:** 終了コードと JSON への対応。`use` と `::` は4で説明済み。`Self::`、`&'static str`、マクロ `json!`、`cfg_attr`、タプルと `for`。
