@@ -1,8 +1,15 @@
+// a::b::c は「a の中の b の中の c」。paint_usecase の error モジュールの Error を使う。
 use paint_usecase::error::Error;
+// json は JSON を組み立てるマクロ。
 use serde_json::json;
 
+// 失敗を2つに分ける。Usage は引数のまちがい（clap が見つける）、Usecase は paint-usecase のエラー。
+// 終了コードへの対応は、ここ（paint-cli）にだけ置く。
 pub enum Failure {
     Usage(String),
+    // cfg_attr(条件, 属性) は、条件が合うときだけ属性を付ける。ここは「テストでないときだけ」。
+    // expect(dead_code, reason) は、「使われていない」警告が出るはずだと宣言する。出なくなったらエラーになるので、消し忘れに気づける。
+    // （#[allow] は禁止。理由つきの expect だけ使う）
     #[cfg_attr(
         not(test),
         expect(
@@ -13,16 +20,21 @@ pub enum Failure {
     Usecase(Error),
 }
 
+// Failure にメソッドを足す。
 impl Failure {
     #[must_use]
+    // u8 は 0〜255 の整数。終了コードの型。
     pub fn exit_code(&self) -> u8 {
         match self {
+            // _ は「中身は使わない」。=> の右が、その形のときの値。引数エラーは 2（clap 既定と同じ）。
             Self::Usage(_) => 2,
+            // Usecase の中のエラーは、下の別の関数で終了コードに変える。match を1段ずつに分けると、_ => で逃げても clippy が止める。
             Self::Usecase(error) => usecase_exit_code(error),
         }
     }
 
     #[must_use]
+    // 'static は、プログラムの最後まで生きる借り物のこと。"..." と直接書いた文字列がそれ。
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Usage(_) => "usage",
@@ -39,7 +51,9 @@ impl Failure {
     }
 
     #[must_use]
+    // String は持ち主のある文字列。
     pub fn to_json(&self) -> String {
+        // json!({ ... }) は JSON を作る。.to_string() で1行の文字にする。引用符や改行は自動で逃がしてくれる。
         json!({
             "error": {
                 "code": self.exit_code(),
@@ -51,6 +65,7 @@ impl Failure {
     }
 }
 
+// 設計書の終了コード: 1 内部エラー、3 対象なし、4 競合、5 入力ハッシュ不一致。
 fn usecase_exit_code(error: &Error) -> u8 {
     match error {
         Error::Internal(_) => 1,
@@ -71,16 +86,20 @@ fn usecase_kind(error: &Error) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    // use の別の書き方は1つ上のファイルで説明済み。
     use super::Failure;
     use paint_usecase::error::Error;
+    // Value は、中身が何でも入る JSON の値の型。
     use serde_json::Value;
 
+    // テスト用の小さな関数。テストの中でも関数は書ける。
     fn usecase(error: Error) -> Failure {
         Failure::Usecase(error)
     }
 
     #[test]
     fn エラーの種類ごとに決めた終了コードになる() {
+        // (a, b) はタプル（違う型をまとめた組）。表のように並べて、1つのテストで全部確かめる。
         let table = [
             (usecase(Error::Internal(String::new())), 1),
             (Failure::Usage(String::new()), 2),
@@ -89,7 +108,9 @@ mod tests {
             (usecase(Error::HashMismatch(String::new())), 5),
         ];
 
+        // for は繰り返し。(failure, expected) で、組を2つの変数に分けて取り出す。
         for (failure, expected) in table {
+            // assert_eq! の3つ目以降は、落ちたときに出す説明。
             assert_eq!(failure.exit_code(), expected, "{}", failure.kind());
         }
     }
@@ -113,6 +134,8 @@ mod tests {
     fn エラーの出力は_error_の下にコードと種類とメッセージを持つ() {
         let failure = usecase(Error::NotFound("blob がありません".to_string()));
 
+        // from_str は文字から JSON を読む。結果は Result で、.expect("...") は、失敗ならこの説明を出してテストを落とす。
+        // （テストの中だけ unwrap や expect を使ってよい）
         let value: Value = serde_json::from_str(&failure.to_json()).expect("JSON として読める");
 
         assert_eq!(
@@ -130,6 +153,7 @@ mod tests {
         let json = failure.to_json();
         let value: Value = serde_json::from_str(&json).expect("JSON として読める");
 
+        // assert! は式が true か確かめる。! は「でない」。'\n' は1文字（改行）。
         assert!(!json.contains('\n'));
         assert_eq!(value["error"]["message"], "a \"b\"\nc");
     }

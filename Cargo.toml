@@ -22,6 +22,7 @@ paint-domain = { path = "crates/paint-domain" }
 paint-infra = { path = "crates/paint-infra" }
 paint-usecase = { path = "crates/paint-usecase" }
 paint-web = { path = "crates/paint-web" }
+# serde_json は JSON を作る・読むクレート。エラーの出力に使う。
 serde_json = "1"
 
 # [workspace.lints] は全クレート共通の検査の強さ。deny は「見つけたらエラー」、forbid は「あとから緩めることもできない」。
@@ -48,4 +49,5 @@ todo = "deny"
 too_many_lines = "deny"
 # unwrap_used: .unwrap()（失敗したら止まる）を禁止する。テストの中だけ clippy.toml で許す。
 unwrap_used = "deny"
+# wildcard_enum_match_arm: match の _ =>（残り全部）を禁止する。あとから足した種類が、黙って同じ扱いになるのを防ぐ。
 wildcard_enum_match_arm = "deny"
