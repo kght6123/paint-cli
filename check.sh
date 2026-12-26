@@ -7,6 +7,9 @@ set -euo pipefail
 # このスクリプトの場所（リポジトリの一番上）へ移る。どこから呼んでも同じ動きにする。
 cd "$(dirname "$0")"
 
+# 手元の rustc の版が rust-toolchain.toml と違えば、警告だけ出す（止めない。手元の環境は壊さない）。
+# Homebrew の cargo は rust-toolchain.toml を読まないので、違う版になりやすい。~/.cargo/bin/cargo（rustup の cargo）を使うとそろう。
+# sed -n 's/.../\1/p' は、channel = "版" の行から版だけを取り出す。cut -d' ' -f2 は、空白で区切った2番目（rustc 1.91.1 の 1.91.1）。
 want=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
 have=$(rustc --version | cut -d' ' -f2)
 if [ "$have" != "$want" ]; then
@@ -31,6 +34,7 @@ cargo fmt --check
 step "静的解析（cargo clippy）"
 cargo clippy --all-targets -- -D warnings
 
+# 自作チェックは、静的解析の一部として、clippy の直後に流す（ハーネス設計 §4 の「書式 → 静的解析 → ユニット → ゴールデン」の静的解析に含める）。
 # 自作の検査（tools/paint-check）。宣言の順番・日本語のテスト名・抜け道（#[allow] など）を見る。
 step "自作チェック（順番・日本語名・抜け道）"
 cargo run -q -p paint-check
@@ -39,4 +43,5 @@ step "ユニットテスト（cargo test）"
 cargo test
 
 # ゴールデン画像（まだ無い）。tests/golden/ ができたら、ユニットのあとのここに足す（ハーネス設計の順番: 書式 → 静的解析 → ユニット → ゴールデン画像）。
+# SECONDS は、このスクリプトが動き始めてからの経過秒（bash の変数）。1分以内の目安を保てているか見る。
 echo "==> すべて通りました（${SECONDS} 秒）"
