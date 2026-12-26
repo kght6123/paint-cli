@@ -1,28 +1,35 @@
 // mod 名前; は、同じフォルダの 名前.rs を、この下のモジュールとして読み込む。
+// commands は、コマンドごとの組み立て（本物のファイルや PNG の部品を usecase に渡す）。
 mod commands;
 mod failure;
 
 // Parser は、引数を読む処理を作る clap の trait。
+// Subcommand は、paint init のような「サブコマンド」を enum から作る clap の trait。
 use clap::{Parser, Subcommand};
 use failure::Failure;
-// ExitCode は、プログラムの終了コードを表す型。
+// PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
+// ExitCode は、プログラムの終了コードを表す型。
 use std::process::ExitCode;
 
 // derive(Parser) は、この構造体から引数を読む処理を自動で作る。
 #[derive(Parser)]
 // command(...) は clap への設定。name は表示するコマンド名、version は Cargo.toml の version を --version に出す。
 #[command(name = "paint", version)]
-// struct は、いくつかの値をまとめる型。{} の中身が空なので、今は受け取る引数が無い。
-// （--dry-run などの引数は、使うコマンドができるときに足す。今足すと「使われていない」警告になる）
+// struct は、いくつかの値をまとめる型。
+// （下の Cli は、引数の全体。サブコマンドを1つ必ず受け取る。付けなければ clap が引数エラー（終了コード2）にする。）
 struct Cli {
+    // 属性 command(subcommand) は、このフィールドがサブコマンドだという指示。
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init だけ。
 enum Command {
+    // Init { from: ... } のように名前つきの値を持つ。from が、--from に渡すファイルのパス。
     Init {
+        // arg(long) は、--from のように「--名前」で受け取る引数にする。
         #[arg(long)]
         from: PathBuf,
     },
@@ -53,7 +60,7 @@ fn run() -> Result<(), Failure> {
     let parsed = Cli::try_parse();
 
     match parsed {
-        // _cli の先頭の _ は「使わない変数」の印。
+        // match の中に match を入れて、サブコマンドごとの処理を呼ぶ。コマンドを足すときは、ここに腕を足す。
         Ok(cli) => match cli.command {
             Command::Init { from } => commands::run_init(&from),
         },
