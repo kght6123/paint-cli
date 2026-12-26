@@ -9,9 +9,9 @@ pub struct NewBlob<'a> {
 }
 
 /// 操作を1つ記録する。保存の順番は、blob → ログ（次の通し番号つき）→ project.json。
-/// 通し番号は、いまの last_seq に 1 を足したもの。project_revision も 1 上がる。
+/// 通し番号は、いまの last_seq に 1 を足したもの。project_revision も 1 上がる。書く前に、渡された project が保存先の project.json と同じかを確かめる（読み込んだあとに他の paint が変えていないか。理由: 古い project から次の通し番号を決めると、番号が重なったり、他の変更を上書きしたりするため）。
 /// # Errors
-/// 通し番号があふれるとき（`Error::Internal`。何も書かない）、保存に失敗したとき（そこから先は書かない）。
+/// 渡された project が保存先の project.json と違うとき（`Error::Conflict`）、通し番号があふれるとき（`Error::Internal`）。どちらも何も書かない。保存に失敗したときは、そこから先は書かない。
 // impl Store は「Store の約束を守る何か」。&mut は書き換える借り方。&[NewBlob<'_>] は、NewBlob の並び（スライス）を借りる。'_ は「借りる長さは推論に任せる」の意味。
 // impl FnOnce(u64) -> LogLine は「1回だけ呼べる、u64 を受け取って LogLine を返す関数」。通し番号を決めてから、ログの行を作らせるために渡す。
 pub fn record(
@@ -30,6 +30,7 @@ pub fn record(
         project_revision: project.project_revision.saturating_add(1),
     };
 
+    // 書く前に確かめる。違えば Conflict（終了コード4）で、何も書かずに抜ける。
     ensure_current(store, project)?;
     // for は、並びの要素を順に取り出して繰り返す。1) blob を全部書く。どれかが失敗したら、? でそこで抜ける。
     for blob in blobs {
@@ -43,6 +44,7 @@ pub fn record(
     Ok(next)
 }
 
+// 渡された project が、保存先の project.json と同じかを確かめる。違えば Conflict（終了コード4）。
 fn ensure_current(store: &impl ProjectReader, project: &Project) -> Result<(), Error> {
     if &store.read_project()? != project {
         return Err(Error::Conflict(
@@ -140,6 +142,7 @@ mod tests {
         move |seq| LogLine::Init { image, seq }
     }
 
+    // 保存先に current() が入っている偽の保存。
     fn stored() -> FakeStore {
         FakeStore {
             project: Some(current()),
@@ -281,6 +284,7 @@ mod tests {
     }
 
     #[test]
+    // project_revision が1つ古い project を渡す（読み込んだあとで、他の paint が更新したのと同じ状態）。
     fn 渡された_project_が保存先と違えば競合で何も書かない() {
         let mut store = stored();
         let stale = Project {
@@ -301,6 +305,7 @@ mod tests {
     }
 
     #[test]
+    // 保存先に project が無い偽の保存（FakeStore::default()）。読めない（対象なし）ので、そのエラーを返す。
     fn 保存先の_project_json_を読めなければそのエラーを返し何も書かない() {
         let mut store = FakeStore::default();
 
