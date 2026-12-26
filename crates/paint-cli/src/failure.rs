@@ -10,13 +10,6 @@ pub enum Failure {
     // cfg_attr(条件, 属性) は、条件が合うときだけ属性を付ける。ここは「テストでないときだけ」。
     // expect(dead_code, reason) は、「使われていない」警告が出るはずだと宣言する。出なくなったらエラーになるので、消し忘れに気づける。
     // （#[allow] は禁止。理由つきの expect だけ使う）
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "コマンドを作るブランチから使う。使い始めたらこの expect を消す"
-        )
-    )]
     Usecase(Error),
 }
 
@@ -66,6 +59,12 @@ impl Failure {
 }
 
 // 設計書の終了コード: 1 内部エラー、3 対象なし、4 競合、5 入力ハッシュ不一致。
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Usecase(error)
+    }
+}
+
 fn usecase_exit_code(error: &Error) -> u8 {
     match error {
         Error::Internal(_) => 1,

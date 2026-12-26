@@ -8,7 +8,7 @@
 
 [paint-cli]
 internal = ["paint-infra", "paint-usecase", "paint-web"]
-external = ["clap", "serde_json"]
+external = ["clap", "png", "serde_json"]
 
 # paint-domain は計算だけのクレート。ファイルや通信に触れる外部クレートは入れない（tiny-skia や libm のような計算だけのものは、足すときにここへ書く）。
 [paint-domain]

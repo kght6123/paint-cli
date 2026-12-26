@@ -1,10 +1,12 @@
 // mod 名前; は、同じフォルダの 名前.rs を、この下のモジュールとして読み込む。
+mod commands;
 mod failure;
 
 // Parser は、引数を読む処理を作る clap の trait。
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use failure::Failure;
 // ExitCode は、プログラムの終了コードを表す型。
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 // derive(Parser) は、この構造体から引数を読む処理を自動で作る。
@@ -13,7 +15,18 @@ use std::process::ExitCode;
 #[command(name = "paint", version)]
 // struct は、いくつかの値をまとめる型。{} の中身が空なので、今は受け取る引数が無い。
 // （--dry-run などの引数は、使うコマンドができるときに足す。今足すと「使われていない」警告になる）
-struct Cli {}
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    Init {
+        #[arg(long)]
+        from: PathBuf,
+    },
+}
 
 // main は実行の入口。-> ExitCode で終了コードを返す。
 fn main() -> ExitCode {
@@ -41,7 +54,9 @@ fn run() -> Result<(), Failure> {
 
     match parsed {
         // _cli の先頭の _ は「使わない変数」の印。
-        Ok(_cli) => Ok(()),
+        Ok(cli) => match cli.command {
+            Command::Init { from } => commands::run_init(&from),
+        },
         // if のついた腕（ガード）は、形が合って、さらに条件も true のときだけ選ばれる。
         // use_stderr() は、エラーなら true、--help や --version のような正常な表示なら false。
         // 引数のまちがいは Failure::Usage にして、終了コード 2 の JSON にする。

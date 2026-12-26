@@ -24,3 +24,6 @@ paint-infra.workspace = true
 paint-usecase.workspace = true
 paint-web.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+png.workspace = true
