@@ -83,18 +83,24 @@ fn is_japanese(c: char) -> bool {
 
 // 属性のパスの最後の名前が test で終わるか、rstest か test_case ならテスト関数。
 // #[test]・#[tokio::test]・#[tokio_test]・#[rstest]・#[test_case(..)] が当てはまる。last() は並びの最後の1つ。
+// #[cfg_attr(条件, test)] のように、条件つきで付く属性の中も見る（is_test_meta が辿る）。
 fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| is_test_meta(&attr.meta))
 }
 
+// 属性の中身（Meta）がテストの印か。cfg_attr なら、最初の条件を飛ばして、残りの属性を同じ関数で見る（入れ子の cfg_attr も辿れる）。
+// 読めなかったときは false（判断できないので、テストとは見ない）。
 fn is_test_meta(meta: &Meta) -> bool {
     let path = meta.path();
 
     if path.is_ident("cfg_attr") {
+        // and_then は、Ok のときだけ次の処理をつなぐ（Err ならそのまま Err）。parse_args_with は、( ) の中を指定した形（ここは , 区切りの Meta）で読む。
         let parsed = meta
             .require_list()
             .and_then(|list| list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated));
 
+        // is_ok_and(条件) は、Ok で、かつ中身が条件を満たすか。skip(1) で最初の条件を飛ばし、any(is_test_meta) で残りのどれかがテストなら true。関数の名前をそのまま渡している。
+        // return は、ここで関数を抜けて値を返す。
         return parsed.is_ok_and(|inner| inner.iter().skip(1).any(is_test_meta));
     }
 

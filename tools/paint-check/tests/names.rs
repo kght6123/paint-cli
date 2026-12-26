@@ -238,6 +238,7 @@ fn ゞ() {}";
     assert!(check(source).is_empty());
 }
 
+// 条件つきで付くテスト属性（cfg_attr）の中も見る。条件（最初の引数）は見ない。
 #[test]
 fn cfg_attrの中のtestも見る() {
     let source = "
