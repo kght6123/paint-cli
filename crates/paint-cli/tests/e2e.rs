@@ -501,6 +501,7 @@ fn project_json_が壊れていれば終了コード1になる() {
 }
 
 #[test]
+// lock が消えていても、読み取り用の export は lock を作らず、対象なし（3）で止まる。
 fn lock_が無ければ_export_は作らずに終了コード3で何も書かない() {
     let dir = Workdir::new("export_no_lock");
     init_sample(&dir, &sample_pixels());
@@ -529,6 +530,7 @@ fn 別の手が読み取りのロックを持っていても_export_はできる
 
 #[test]
 // 別のファイルの手（File）で、同じ lock を先に取っておく。paint は、ロックを取れずに終了コード4で止まる。
+// 持ち手の holder は、読み取りで開いた lock に排他ロック（try_lock）を取る。書く paint が動いている状態の代わり。export は共有ロックを取れず、競合（終了コード4）で止まり、out.png も作らない。
 fn 書く側が排他ロックを持っていれば_export_は終了コード4で何も書かない() {
     let dir = Workdir::new("export_locked");
     init_sample(&dir, &sample_pixels());

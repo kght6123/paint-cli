@@ -275,6 +275,8 @@ fn create_error(dir: &Path, error: &io::Error) -> Error {
     io_error(&format!("{} を作れません", dir.display()), error)
 }
 
+// ロック用のファイル（.paint/lock）を開いて、種類（排他か共有）に合わせたロックを試す。
+// 排他ロックは、同時に1つの paint しか持てない。共有ロックは、何人でも同時に持てるが、排他とは同時に持てない。ファイルがあるかどうかではなく、OS のロックを見るので、paint が異常終了しても自動で外れる。
 fn lock_file(dir: &Path, lock: Lock) -> Result<File, Error> {
     let path = dir.join("lock");
     let file =
@@ -291,6 +293,7 @@ fn lock_file(dir: &Path, lock: Lock) -> Result<File, Error> {
     }
 }
 
+// 排他のときは、無ければ作って、書き込みで開く。共有のときは、読み取りだけで開き、無くても作らない。
 fn open_lock_file(path: &Path, lock: &Lock) -> io::Result<File> {
     match lock {
         Lock::Exclusive => OpenOptions::new()
@@ -299,6 +302,7 @@ fn open_lock_file(path: &Path, lock: &Lock) -> io::Result<File> {
             .truncate(false)
             .write(true)
             .open(path),
+        // File::open は、読み取りだけで開く（無ければ失敗して、作らない）。flock 系のロックは、読み取りで開いたファイルでも取れる。
         Lock::Shared => File::open(path),
     }
 }
@@ -562,6 +566,7 @@ mod tests {
     }
 
     #[test]
+    // .paint はあるが lock だけ消えた状態。読み取り用は、書く側のように作り直さず、失敗する（読むだけの paint が .paint の中を書き換えない）。
     fn lock_が無ければ読み取り用は作らずに対象なしで失敗する() {
         let dir = TestDir::new("fs_reader_no_lock");
         committed(&dir);
