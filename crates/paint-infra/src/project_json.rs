@@ -1,4 +1,5 @@
 // 保存する JSON の形を決める。ここだけが、ファイルの中の名前（"seq" など）を知っている。
+// project.json を読むとき、壊れていれば paint の Error にして返す。
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project};
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
@@ -41,12 +42,18 @@ pub fn project_json(project: &Project) -> Value {
 }
 
 // 画像の参照（blob の名前・幅・高さ）の JSON。ログと project.json の両方で同じ形にする。
+/// project.json の中身を Project にする。
+/// # Errors
+/// JSON として読めない、必要な項目が無い、知らない形式の版のとき（`Error::Internal`）。
 pub fn parse_project(bytes: &[u8]) -> Result<Project, Error> {
+    // serde_json::from_slice は、バイト列を JSON の値にする。型を書いた変数 value: Value で、結果の型を決める。
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| Error::Internal(format!("project.json を読めません: {error}")))?;
+    // value["名前"] は、JSON の項目を取り出す。無ければ null になる（エラーにはならない）ので、後で as_str などで確かめる。
     let image = &value["image"];
     let blob = image["blob"]
         .as_str()
+        // as_str() は、文字の値なら Some(&str)、そうでなければ None。None を、項目が無いエラーに変える。
         .ok_or_else(|| missing("image.blob"))?
         .to_string();
     let project = Project {
@@ -59,6 +66,7 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project, Error> {
         project_revision: field_u64(&value, "project_revision")?,
     };
 
+    // 形式の版を確かめる（ここまでの読み取りと同じく、読み取りだけで書き換えない）。
     check_format(&value)?;
 
     Ok(project)
@@ -74,11 +82,13 @@ fn check_format(value: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+// u32 の項目。|_| は、エラーの中身を使わないクロージャ。
 fn field_u32(value: &Value, name: &str) -> Result<u32, Error> {
     let number = field_u64(value, name)?;
     u32::try_from(number).map_err(|_| missing(name))
 }
 
+// u64 の項目。as_u64() は、整数のときだけ Some。
 fn field_u64(value: &Value, name: &str) -> Result<u64, Error> {
     value[name].as_u64().ok_or_else(|| missing(name))
 }
@@ -91,6 +101,7 @@ fn image_json(image: &ImageRef) -> Value {
     })
 }
 
+// 項目が無い、または型が違うときのエラー。
 fn missing(name: &str) -> Error {
     Error::Internal(format!(
         "project.json に {name} がありません（または壊れています）"
@@ -166,6 +177,7 @@ mod tests {
         );
     }
 
+    // テストで使う Project の見本。
     fn sample_project() -> Project {
         Project {
             image: image(),
@@ -194,6 +206,7 @@ mod tests {
     #[test]
     fn 項目が欠けていれば内部エラーになる() {
         let mut value = project_json(&sample_project());
+        // as_object_mut() は、JSON のオブジェクトを書き換えられる形で借りる。remove で項目を消す。
         value
             .as_object_mut()
             .expect("オブジェクト")
@@ -207,6 +220,7 @@ mod tests {
     #[test]
     fn 知らない形式の版は内部エラーになる() {
         let mut value = project_json(&sample_project());
+        // value["名前"] = 値 で、項目を書き換える。
         value["format"] = json!(99);
 
         let result = parse_project(value.to_string().as_bytes());

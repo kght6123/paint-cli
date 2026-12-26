@@ -39,9 +39,17 @@ pub struct Project {
 
 // 保存の約束。中身は paint-infra が実装する。
 // &mut self は、呼んだ値を書き換える借り方。保存の順番（blob → ログ → project.json）は、使う側の init が決める。
+// 読むだけの約束。Store（書く約束）とは別の trait にして、読むだけのユースケース（export）が、書く道具を受け取らないようにする。
+// &self は、読むだけの借り方（書き換えない）。
 pub trait ProjectReader {
+    /// ハッシュの名前の blob を読む。中身が名前と合うかは、使う側（export）が確かめる。
+    /// # Errors
+    /// blob が無いとき（`Error::NotFound`）、読めないとき。
     fn read_blob(&self, hash: &str) -> Result<Vec<u8>, Error>;
 
+    /// project.json を読む。
+    /// # Errors
+    /// プロジェクトが無いとき（`Error::NotFound`）、中身が壊れているとき（`Error::Internal`）。
     fn read_project(&self) -> Result<Project, Error>;
 }
 

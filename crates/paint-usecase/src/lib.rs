@@ -1,8 +1,9 @@
-//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と、エラーの種類（error.rs）、画像の読み込みと保存の約束（codec.rs、store.rs）。
+//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
 
 // codec は画像の読み込みの trait、store は保存の trait と保存する中身の型、init は init コマンドのユースケース。
 pub mod codec;
 pub mod error;
+// export は export コマンドのユースケース。
 pub mod export;
 pub mod init;
 pub mod store;

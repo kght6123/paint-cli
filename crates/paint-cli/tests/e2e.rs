@@ -98,6 +98,8 @@ fn blob_name(output: &Output) -> String {
     value["blob"].as_str().unwrap_or_default().to_string()
 }
 
+// 書き出された PNG を読んで、幅・高さ・画素を返す。読み方は paint-infra の png_codec.rs と同じ。ここでは、色の種類と深さも確かめる（RGBA の8ビットのはず）。
+// (u32, u32, Vec<u8>) は3つの値の組（タプル）を返す型。
 fn read_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let file = fs::File::open(path)
         .unwrap_or_else(|error| panic!("{} を開けません: {error}", path.display()));
@@ -113,10 +115,12 @@ fn read_png(path: &Path) -> (u32, u32, Vec<u8>) {
         .unwrap_or_else(|error| panic!("画素を読めません: {error}"));
     assert_eq!(info.color_type, png::ColorType::Rgba);
     assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    // truncate(n) は、先頭の n 個だけ残す。
     buffer.truncate(info.buffer_size());
     (info.width, info.height, buffer)
 }
 
+// init の出力にある blob の名前から、blob のファイルの場所を作る。
 fn blob_path(dir: &Workdir, init_output: &Output) -> PathBuf {
     dir.file(".paint/blobs").join(blob_name(init_output))
 }
@@ -253,6 +257,7 @@ fn from_を付けない_init_は引数エラーで終了コード2() {
 }
 
 #[test]
+// 入力の画素と、出力の PNG の画素が、すべて同じ（半透明の画素も含めて）ことを見る。
 fn export_は_init_した画素を1つも違えず書き出す() {
     let dir = Workdir::new("export_roundtrip");
     let pixels = sample_pixels();
@@ -286,6 +291,8 @@ fn export_は結果を標準出力に1行だけ出す() {
 }
 
 #[test]
+// 色は全部 (250, 250, 250)、透明度だけ 0 から 255 まで変える。premultiplied にして戻すと、透明に近い画素の色が 0 に近づく（黒縁）。
+// 色が元のままなら、黒縁は出ない。16×16 = 256 画素で、画素ごとに透明度が違う。
 fn 透過の縁は黒くならず色が元のまま残る() {
     let dir = Workdir::new("export_fringe");
     let side = 16_u32;
@@ -300,6 +307,7 @@ fn 透過の縁は黒くならず色が元のまま残る() {
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().expect("ヘッダを書ける");
     writer.write_image_data(&pixels).expect("画素を書ける");
+    // 画素を書き終えた。drop で Writer を捨てる。
     drop(writer);
     dir.paint(&["init", "--from", "in.png"]);
 
@@ -307,6 +315,7 @@ fn 透過の縁は黒くならず色が元のまま残る() {
 
     let (_, _, written) = read_png(&dir.file("out.png"));
     assert_eq!(written, pixels);
+    // chunks(4) は4バイトずつ（1画素ずつ）。pixel[..3] は先頭の3バイト（赤・緑・青）。全部の画素で、色が元のままか。
     assert!(written.chunks(4).all(|pixel| pixel[..3] == [250, 250, 250]));
 }
 
@@ -337,6 +346,7 @@ fn プロジェクトが無ければ終了コード3で何も書かない() {
 }
 
 #[test]
+// blob の最初の1バイトの最下位ビットを反転する（^= は排他的論理和で書き換える）。名前（ハッシュ）はそのまま。
 fn blob_が壊れていれば終了コード5で何も書かない() {
     let dir = Workdir::new("export_broken_blob");
     let init = init_sample(&dir, &sample_pixels());
@@ -353,6 +363,7 @@ fn blob_が壊れていれば終了コード5で何も書かない() {
 }
 
 #[test]
+// 最後の1バイトを落とす（&blob[..blob.len() - 1]）。
 fn blob_が途中で切れていても終了コード5になる() {
     let dir = Workdir::new("export_truncated_blob");
     let init = init_sample(&dir, &sample_pixels());
@@ -391,6 +402,7 @@ fn project_json_が壊れていれば終了コード1になる() {
 }
 
 #[test]
+// 別のファイルの手（File）で、同じ lock を先に取っておく。paint は、ロックを取れずに終了コード4で止まる。
 fn 別の手がロックを持っていれば終了コード4で何も書かない() {
     let dir = Workdir::new("export_locked");
     init_sample(&dir, &sample_pixels());

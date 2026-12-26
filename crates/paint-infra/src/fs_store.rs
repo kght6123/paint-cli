@@ -28,6 +28,9 @@ impl FsStore {
         Ok(Self { dir, _lock: lock })
     }
 
+    /// すでにある .paint/ を開き、ロックを取る（読むときも、他の paint と同時には開かない）。
+    /// # Errors
+    /// .paint が無いとき（`Error::NotFound`）、ロックを取れないとき（`Error::Conflict`）。
     pub fn open(project_dir: &Path) -> Result<Self, Error> {
         let dir = project_dir.join(".paint");
         let lock = open_layout(&dir)?;
@@ -36,7 +39,9 @@ impl FsStore {
     }
 }
 
+// 読む約束（usecase が決めた）を、ファイルで実装する。
 impl ProjectReader for FsStore {
+    // blob_path で名前を確かめてから読む（project.json が書き換えられていても、.paint の外は読まない）。
     fn read_blob(&self, hash: &str) -> Result<Vec<u8>, Error> {
         let path = blob_path(&self.dir, hash)?;
 
@@ -44,6 +49,7 @@ impl ProjectReader for FsStore {
     }
 
     fn read_project(&self) -> Result<Project, Error> {
+        // 読んだバイト列を、project_json.rs の parse_project で Project にする。
         let bytes = read_file(&self.dir.join("project.json"))?;
 
         parse_project(&bytes)
@@ -104,6 +110,7 @@ fn create_layout(dir: &Path) -> Result<File, Error> {
 }
 
 // .paint がすでにあるなら競合（終了コード4）、それ以外は io_error と同じ。
+// .paint/ があるか見て、あればロックを取る。無ければ対象なし（終了コード3）。is_dir() は、フォルダかどうか。
 fn open_layout(dir: &Path) -> Result<File, Error> {
     if !dir.is_dir() {
         return Err(Error::NotFound(format!(
@@ -269,6 +276,7 @@ mod tests {
     }
 
     #[test]
+    // 書いたあとに drop でロックを外し、開き直して、同じ中身が読めることを見る。vec![...] は Vec を作るマクロ。
     fn 書いたプロジェクトと_blob_は開き直して読める() {
         let dir = TestDir::new("fs_store_reopen");
         let hash = "c".repeat(64);
@@ -296,6 +304,7 @@ mod tests {
     #[test]
     fn 他の手がロックを持っていれば開けず競合になる() {
         let dir = TestDir::new("fs_store_open_locked");
+        // _holder は、ロックを持ち続けるために変数に入れておく。
         let _holder = FsStore::create(dir.path()).expect("作れる");
 
         let result = FsStore::open(dir.path());

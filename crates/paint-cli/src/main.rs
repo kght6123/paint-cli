@@ -27,6 +27,7 @@ struct Cli {
 #[derive(Subcommand)]
 // サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init だけ。
 enum Command {
+    // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
         out: PathBuf,
     },

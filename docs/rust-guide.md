@@ -29,6 +29,9 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 23. **crates/paint-infra/src/png_codec.rs:** PNG の読み込み。外のクレート `png`、`Cursor`、`Option` の `filter` と `ok_or_else`、`as_chunks` と `flat_map`、色の種類ごとの `match`、`let .. else`、テストで PNG を作る補助。
 24. **crates/paint-cli/src/{commands.rs,main.rs の変更,failure.rs の変更}:** `paint init` の組み立て。`Subcommand` と `#[arg(long)]`、`match` の入れ子、`From` で `?` が Failure に変える、`println!`、本物の部品（paint-infra）を usecase に渡す。
 25. **crates/paint-cli/tests/e2e.rs:** 本物の `paint` を空の一時フォルダで動かす E2E。`current_dir`、`Drop` で片付ける、JSON を読む補助、`for` と範囲 `0..n`、`copy_from_slice`、`iter().map()`。
+26. **crates/paint-usecase/src/export.rs と、codec.rs・store.rs の足した部分:** export のユースケース。読む約束（`ProjectReader`）を書く約束（`Store`）と分ける理由、`blob` のハッシュを確かめてから画像にする `verified_image`、`Result` を返すエラーの対応（3・5・1）、テストの偽物（成功も失敗も入れられる）。
+27. **crates/paint-infra/src/{project_json,fs_store,png_codec}.rs の足した部分:** `parse_project`（JSON の項目を取り出して型を確かめる）、`FsStore::open`（`.paint` が無ければ対象なし、ロックを取れなければ競合）、PNG の書き出し（`Encoder`、sRGB の印、ライフタイム `'a`）。
+28. **crates/paint-cli/src/{commands,main}.rs の足した部分と tests/e2e.rs の export のテスト:** `paint export out.png`（位置で受け取る引数）、書き出した PNG の画素を入力と比べる、blob を壊す・消す・ロックを持つ、といった E2E。
 
 ## よく出てくる記号
 
