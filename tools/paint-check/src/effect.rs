@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 // BinOp は二項演算（+= など）、Macro は マクロの呼び出し。
+// self は syn::visit そのもの、Visit は「木を順にたどる」トレイト（check.rs で説明済み）。
 use syn::visit::{self, Visit};
 use syn::{BinOp, Block, Expr, Local, Macro, Pat, PatIdent, Stmt, UnOp};
 
@@ -7,17 +8,20 @@ use syn::{BinOp, Block, Expr, Local, Macro, Pat, PatIdent, Stmt, UnOp};
 // ここに無い名前（write_all など）は、外に書くかもしれないので「実行」と数える。
 const LOCAL_MUTATORS: &str = "append clear dedup extend extend_from_slice insert pop push push_back push_front push_str remove resize retain reverse sort sort_by sort_by_key swap_remove truncate";
 
-// 外を変えないマクロ。検証や、止めるだけのもの。println! や write! などは入れない（実行と数える）。
+// let mut x = a.clone() のように、新しい値を作るメソッド。x を変えても、もとの a は変わらない。
 const OWNED_METHODS: &str = "clone collect to_owned to_string to_vec";
 
+// 外を変えないマクロ。検証や、止めるだけのもの。println! や write! などは入れない（実行と数える）。
 const PURE_MACROS: &str = "assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne format matches panic todo unimplemented unreachable vec";
 
-// 文が「関数の外を変える」なら true（＝実行）。locals は、この関数の中で作った変数の名前。
+// let の左側が作る名前を集める。(mut a, b) のような組や、Some(x) の中の名前もすべて拾う。
+// derive(Default) は、既定の値（空の Vec）で Bound::default() と作れるようにする。
 #[derive(Default)]
 struct Bound {
     names: Vec<String>,
 }
 
+// 名前（Pat::Ident）に来るたびに、その名前を足す。そのあと既定どおり、中もたどる。
 impl<'ast> Visit<'ast> for Bound {
     fn visit_pat_ident(&mut self, node: &'ast PatIdent) {
         self.names.push(node.ident.to_string());
@@ -25,6 +29,7 @@ impl<'ast> Visit<'ast> for Bound {
     }
 }
 
+// 文が「関数の外を変える」なら true（＝実行）。locals は、この関数の中で作った変数の名前。
 #[must_use]
 pub fn stmt_writes(stmt: &Stmt, locals: &HashSet<String>) -> bool {
     match stmt {
@@ -42,6 +47,9 @@ pub fn stmt_writes(stmt: &Stmt, locals: &HashSet<String>) -> bool {
     }
 }
 
+// let の文のあとの locals を作る。まず、この let が作る名前を全部外す（同じ名前の作り直しで、前の判定を引き継がない）。
+// そのあと、let mut 名前 = 自分の値; のときだけ、その名前を足す。型付き（let mut v: Vec<u8> = …）も同じ。
+// if let に && で条件を続けて書ける（let chains。edition 2024 で使える）。
 pub fn declare(locals: &mut HashSet<String>, local: &Local) {
     let mut bound = Bound::default();
     bound.visit_pat(&local.pat);
@@ -56,6 +64,7 @@ pub fn declare(locals: &mut HashSet<String>, local: &Local) {
     }
 }
 
+// { } の中を上から見る。scope は { } の中の locals で、中の let が足した名前は { } を出たら捨てる。
 fn block_writes(block: &Block, locals: &HashSet<String>) -> bool {
     let mut scope = locals.clone();
     let mut writes = false;
@@ -172,6 +181,8 @@ fn root_ident(expr: &Expr) -> Option<String> {
     clippy::wildcard_enum_match_arm,
     reason = "expr_writes と同じ理由（syn::Expr は non_exhaustive）"
 )]
+// 右辺が、この関数の中で新しく作る値の形か。参照（&mut ...）や、引数をそのまま受けた変数、* で外した値は false にして、保守的に実行扱いにする。
+// - と ! は新しい値を作る。かっこと ? は、中の式で決める。
 fn is_owned(expr: &Expr) -> bool {
     match expr {
         Expr::Lit(_) | Expr::Call(_) | Expr::Macro(_) | Expr::Struct(_) | Expr::Array(_) => true,
@@ -185,6 +196,7 @@ fn is_owned(expr: &Expr) -> bool {
     }
 }
 
+// let mut v: Vec<u8> = …; のように型を書くと、let の左は Pat::Type で包まれる。包みを外して中の形を返す。
 fn without_type(pat: &Pat) -> &Pat {
     if let Pat::Type(typed) = pat {
         &typed.pat

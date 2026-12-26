@@ -42,7 +42,6 @@ fn run(store: &Store) {
     let found = check(source);
 
     // Vec と配列を == で比べる。fixture の先頭の改行があるので、行番号は fn の行が 2。
-    // Vec と配列を == で比べる。fixture の文字は先頭が改行なので、1行目は空行。
     assert_eq!(lines(source), [5]);
     assert!(
         found[0]
@@ -283,6 +282,7 @@ fn run(n: i32) -> i32 {
 }
 
 #[test]
+// let で同じ名前を作り直すと、その行から別の変数。前の out.push は引数への書き込み（実行）。
 fn 同じ名前で作り直す前の書き込みは実行で_後の書き込みは中だけ() {
     let source = "
 fn run(out: &mut Vec<i32>) {
@@ -295,6 +295,7 @@ fn run(out: &mut Vec<i32>) {
 }
 
 #[test]
+// 作り直したあとの out は自分で作った Vec なので、push は外を変えない。
 fn 引数と同じ名前で作り直した後の書き込みはローカル() {
     let source = "
 fn run(out: &mut Vec<i32>) {
@@ -308,6 +309,7 @@ fn run(out: &mut Vec<i32>) {
 }
 
 #[test]
+// 作り直した out は引数を指すだけ。以前ローカルだった名前でも、実行として数える。
 fn 可変でない_let_で作り直した名前はローカルから外す() {
     let source = "
 fn run(other: &mut Vec<i32>) {
@@ -322,6 +324,7 @@ fn run(other: &mut Vec<i32>) {
 }
 
 #[test]
+// let mut でも、右が引数そのものなら自分の値ではない。
 fn 値が自分で作ったものでない再束縛はローカルから外す() {
     let source = "
 fn run(other: &mut Vec<i32>) {
@@ -336,6 +339,7 @@ fn run(other: &mut Vec<i32>) {
 }
 
 #[test]
+// ( , ) の左側が作る名前も、前の判定を引き継がない。
 fn タプルで束縛し直した名前はローカルから外す() {
     let source = "
 fn run(pair: (&mut Vec<i32>, i32)) {
@@ -350,6 +354,7 @@ fn run(pair: (&mut Vec<i32>, i32)) {
 }
 
 #[test]
+// { } の中の let は { } を出たら消える。外の out は引数のまま。
 fn 内側のブロックで作り直した名前は外に漏れない() {
     let source = "
 fn run(out: &mut Vec<i32>, flag: bool) {
@@ -366,6 +371,7 @@ fn run(out: &mut Vec<i32>, flag: bool) {
 }
 
 #[test]
+// ループの1周ごとに作る変数は、外の引数とは別。
 fn ループの中で作り直した同名の変数は外の引数を変えない() {
     let source = "
 fn run(out: &mut Vec<i32>, items: &[i32]) {
@@ -381,6 +387,7 @@ fn run(out: &mut Vec<i32>, items: &[i32]) {
 }
 
 #[test]
+// クロージャの { } の中でも、同じ。
 fn クロージャの中で作り直した同名の変数は外の引数を変えない() {
     let source = "
 fn run(out: &mut Vec<i32>) {
@@ -396,6 +403,7 @@ fn run(out: &mut Vec<i32>) {
 }
 
 #[test]
+// -1 は新しい値。+= で変えても外は変わらない。
 fn 単項のマイナスで作った変数は自分の値() {
     let source = "
 fn run() -> i32 {
@@ -409,6 +417,7 @@ fn run() -> i32 {
 }
 
 #[test]
+// *r はコピーとは限らない（借りた先を指すことがある）ので、保守的に実行扱い。
 fn 参照を外した値は借りたものを指すのでローカルに数えない() {
     let source = "
 fn run(r: &mut i32) {
@@ -421,6 +430,7 @@ fn run(r: &mut i32) {
 }
 
 #[test]
+// (Vec::new()) のように、かっこで包んでも中の式で決める。
 fn かっこで包んだ自分の値もローカルに数える() {
     let source = "
 fn run() -> Vec<i32> {
@@ -434,6 +444,7 @@ fn run() -> Vec<i32> {
 }
 
 #[test]
+// trait の中の、本体を持つメソッドも検査する。
 fn トレイトの既定メソッドの中のローカルな操作は違反しない() {
     let source = "
 trait T {
@@ -449,6 +460,7 @@ trait T {
 }
 
 #[test]
+// 上と同じ場所で、実際に違反するもの。
 fn トレイトの既定メソッドの違反も見つける() {
     let source = "
 trait T {
@@ -462,6 +474,7 @@ trait T {
 }
 
 #[test]
+// #[cfg(test)] の impl は、中のメソッドも見ない。
 fn テスト用の_impl_は丸ごと対象外() {
     let source = "
 #[cfg(test)]
@@ -476,6 +489,7 @@ impl S {
 }
 
 #[test]
+// let _: 型 = 呼び出し; も、let _ = 呼び出し; と同じ。
 fn 型を付けて捨てた呼び出しも実行として数える() {
     let source = "
 fn run(store: &Store) {
@@ -487,6 +501,7 @@ fn run(store: &Store) {
 }
 
 #[test]
+// 中の fn の out は引数。外の fn の let mut out は見えない。
 fn 入れ子の関数は外の関数のローカルを引き継がない() {
     let source = "
 fn run() {

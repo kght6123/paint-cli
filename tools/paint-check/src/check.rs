@@ -59,6 +59,9 @@ impl Checker {
         });
     }
 
+    // 関数に入るとき、その関数の locals を空にして入れ替える。入れ子の関数が外の locals を引き継がないため。
+    // mem::take は、中身を空（既定の値）に入れ替えて、古い値を返す。出るときに戻す。テストの関数は入らない。
+    // impl FnOnce(&mut Self) は「1回だけ呼べる、Checker を受け取る処理」。関数ごとの違いは、この処理で渡す。
     fn in_fn(&mut self, attrs: &[Attribute], walk: impl FnOnce(&mut Self)) {
         if is_test(attrs) {
             return;
@@ -72,6 +75,8 @@ impl Checker {
 // Visit は syn の「木をたどる」トレイト。メソッドを書き換えたところだけ動きが変わり、ほかは既定どおりたどる。
 // <'ast> はライフタイム（読んでいる木がいつまで生きるか）の名前。
 impl<'ast> Visit<'ast> for Checker {
+    // { } のまとまりに来たときの処理。上から文を見て、実行のあとの let を探し、そのまま中をたどる。
+    // 中の let が足した locals は { } を出たら捨てるので、最初に clone して控え、最後に戻す。
     fn visit_block(&mut self, node: &'ast Block) {
         let saved = self.locals.clone();
         let last = node.stmts.len().saturating_sub(1);
@@ -79,13 +84,17 @@ impl<'ast> Visit<'ast> for Checker {
 
         for (index, stmt) in node.stmts.iter().enumerate() {
             let tail = index == last && matches!(stmt, Stmt::Expr(_, None));
+            // 最後の文で、; が無い式なら「返す」部分。matches! は、形が合えば true を返すマクロ。
+            // 上の tail の行で調べた結果を使い、返す式は実行に数えない。
             if let Stmt::Local(local) = stmt {
                 self.check_local(local, executed);
             }
             if !tail && executed.is_none() && stmt_writes(stmt, &self.locals) {
                 executed = Some(stmt.span().start().line);
             }
+            // この文の中をたどる。let の右側の中の { } は、この文より前の locals で判定する。
             self.visit_stmt(stmt);
+            // let を見終えたあとで locals に反映する。これ以降の文から、新しい名前で判定される。
             if let Stmt::Local(local) = stmt {
                 declare(&mut self.locals, local);
             }
@@ -93,14 +102,17 @@ impl<'ast> Visit<'ast> for Checker {
         self.locals = saved;
     }
 
+    // impl の中のメソッド。テストなら飛ばす。
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
         self.in_fn(&node.attrs, |this| visit::visit_impl_item_fn(this, node));
     }
 
+    // ふつうの関数。上と同じ形。
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         self.in_fn(&node.attrs, |this| visit::visit_item_fn(this, node));
     }
 
+    // impl のまとまり。#[cfg(test)] が付いていれば、中のメソッドも見ない。
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
         if !is_test(&node.attrs) {
             visit::visit_item_impl(self, node);
@@ -114,6 +126,7 @@ impl<'ast> Visit<'ast> for Checker {
         }
     }
 
+    // トレイトの中のメソッド。既定の本体（{ } があるもの）だけが対象。上と同じ形。
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
         self.in_fn(&node.attrs, |this| visit::visit_trait_item_fn(this, node));
     }
