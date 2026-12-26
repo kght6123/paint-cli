@@ -64,9 +64,10 @@ impl Drop for FsStore {
 
 // 読む約束（usecase が決めた）を、ファイルで実装する。
 impl ProjectReader for FsStore {
-    // blob_path で名前を確かめ、check_len で長さを確かめてから読む（project.json が書き換えられていても、.paint の外は読まない）。
+    // blob_path で名前を確かめ（project.json が書き換えられていても、.paint の外は読まない）、read_file_limited で「通常のファイルか」と「あるべき長さを超えないか」を見ながら読み、check_len で長さが合うかを確かめる。
     fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
         let path = blob_path(&self.dir, hash)?;
+        // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、上限なしと同じ扱いにする）。
         let limit = u64::try_from(expected_len).unwrap_or(u64::MAX);
 
         let bytes = read_file_limited(&path, limit).map_err(blob_error)?;
@@ -145,7 +146,7 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
     Ok(dir.join("blobs").join(hash))
 }
 
-// blob のファイルの長さが、あるべき長さと同じかを、中身を読む前に確かめる。違えば HashMismatch（終了コード5）。巨大なファイルや途中で切れたファイルを、読まずに断る。
+// 読んだ blob の長さが、あるべき長さと同じかを確かめる。違えば HashMismatch（終了コード5）。途中で切れたファイルを断る（長すぎるものは、読む前に read_file_limited が断っている）。
 fn check_len(bytes: &[u8], expected_len: usize) -> Result<(), Error> {
     if bytes.len() != expected_len {
         return Err(Error::HashMismatch(format!(
@@ -156,6 +157,8 @@ fn check_len(bytes: &[u8], expected_len: usize) -> Result<(), Error> {
     Ok(())
 }
 
+// read_file_limited は、大きすぎるものと通常のファイルでないものを InvalidInput（終了コード2）で断る。blob では、保存の中身が project.json と合わないことなので、HashMismatch（終了コード5）にそろえる。見つからない（3）などは、そのまま返す。
+// if let は、形が合うときだけ中の処理をする。&error は借りるだけなので、合わなかったとき error をそのまま返せる。
 fn blob_error(error: Error) -> Error {
     if let Error::InvalidInput(message) = &error {
         return Error::HashMismatch(format!("blob を読めません: {message}"));
@@ -557,6 +560,7 @@ mod tests {
     }
 
     #[test]
+    // 穴あきファイルで、4 バイトのはずの blob を 1 GiB にする。上限つきで読むので、中身は読まれずに断られる。
     fn 長さが大きく違う_blob_は読まずにハッシュ不一致になる() {
         let dir = TestDir::new("fs_store_blob_huge");
         let hash = "f".repeat(64);

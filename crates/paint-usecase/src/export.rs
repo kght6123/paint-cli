@@ -15,7 +15,7 @@ pub struct Exported {
 /// プロジェクトの画像を、PNG のバイト列にする。
 /// 順番は、project.json を読む → blob を読む → ハッシュを確かめる → PNG にする。確かめる前の画素は PNG にしない。
 /// # Errors
-/// プロジェクトか blob が無いとき（3）、blob の中身がハッシュと違うとき（5）、project.json の大きさと blob が合わないとき（1）。
+/// プロジェクトか blob が無いとき（3）、blob の中身がハッシュと違うとき（5）、project.json の大きさが不正か上限超えのとき（1）、project.json の大きさと blob が合わないとき（1）。
 pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Exported, Error> {
     let project = source.read_project()?;
     // blob を読む前に、あるべき長さ（幅×高さ×4）を決めて渡す。長さが違うファイルは、読む側が先に断る。
@@ -32,10 +32,11 @@ pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Ex
     })
 }
 
-// project.json の幅と高さから、画素列の長さを数える。数えられないほど大きければ、project.json が壊れているので内部エラー。
+// project.json の幅と高さから、画素列の長さを数える。0 や数えられないほど大きいとき、読み込みの上限（MAX_BYTES）を超えるときは、project.json が壊れているので内部エラー。blob は読まない。
 fn expected_len(reference: &ImageRef) -> Result<usize, Error> {
     let len = Image::byte_len(reference.width, reference.height)
         .map_err(|error| Error::Internal(format!("project.json の大きさが不正です: {error:?}")))?;
+    // MAX_BYTES は、init が受け付ける画素列の上限と同じ。それより大きい project.json は、この paint が作ったものではない。
     if len > MAX_BYTES {
         return Err(Error::Internal(format!(
             "project.json の大きさが上限を超えています（{len} バイト、上限 {MAX_BYTES} バイト）"
@@ -207,6 +208,7 @@ mod tests {
     }
 
     #[test]
+    // 幅 0 の project.json。init では作られないので、壊れているとして断る。
     fn 幅か高さが0の_project_json_はblobを読まずに内部エラーになる() {
         let mut project = project_for(&[0; 8]);
         project.image.width = 0;
@@ -219,6 +221,7 @@ mod tests {
     }
 
     #[test]
+    // 16384×8193×4 は、上限（16384×8192×4）より 1 行ぶん大きい。
     fn 上限を超える大きさの_project_json_はblobを読まずに内部エラーになる() {
         let mut project = project_for(&[0; 8]);
         project.image.width = 16384;
@@ -232,6 +235,7 @@ mod tests {
     }
 
     #[test]
+    // let _ = ... は、結果を使わない印。ここでは、偽の blob の長さが合わず失敗してもよく、読みに行ったこと（asked_len）だけを見る。
     fn 上限ちょうどの大きさの_project_json_はblobを読みに行く() {
         let mut project = project_for(&[0; 8]);
         project.image.width = 16384;

@@ -41,7 +41,6 @@ pub fn project_json(project: &Project) -> Value {
     })
 }
 
-// 画像の参照（blob の名前・幅・高さ）の JSON。ログと project.json の両方で同じ形にする。
 /// project.json の中身を Project にする。
 /// # Errors
 /// JSON として読めない、必要な項目が無い、知らない形式の版のとき（`Error::Internal`）。
@@ -50,10 +49,12 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project, Error> {
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| Error::Internal(format!("project.json を読めません: {error}")))?;
 
+    // 形式の版は、項目を読む前に確かめる。形式が違えば項目の形も違うので、先に「対応していません」と断る。
     check_format(&value)?;
     project_fields(&value)
 }
 
+// 形式が合っているとわかったあとで、項目を Project にする。
 fn project_fields(value: &Value) -> Result<Project, Error> {
     // value["名前"] は、JSON の項目を取り出す。無ければ null になる（エラーにはならない）ので、後で as_str などで確かめる。
     let image = &value["image"];
@@ -95,6 +96,7 @@ fn field_u64(value: &Value, name: &str) -> Result<u64, Error> {
     value[name].as_u64().ok_or_else(|| missing(name))
 }
 
+// 画像の参照（blob の名前・幅・高さ）の JSON。ログと project.json の両方で同じ形にする。
 fn image_json(image: &ImageRef) -> Value {
     json!({
         "blob": image.blob,
@@ -220,6 +222,7 @@ mod tests {
     }
 
     #[test]
+    // br#"..."# は、バイト列の生の文字列（中の " をそのまま書ける）。image が無くても、形式が先に見られる。
     fn 形式2でimageが無いjsonは形式2には対応していませんになる() {
         let result = parse_project(br#"{"format": 2}"#);
 

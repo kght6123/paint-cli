@@ -39,8 +39,7 @@ pub fn run_init(from: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-// init の結果の1行。Value は JSON の値の型。組み立てと表示を分けて、組み立てだけを単体で確かめられるようにしている。
-// 出力先が .paint の中でないことを確かめて、そのまま返す。.paint の中に書くと、保存の中身（blob や project.json）を壊しかねない。&Path を借りて返すので、コピーしない。
+// 出力先が .paint の中でも、既存のフォルダ（.paint 自体を含む）でもないことを確かめて、そのまま返す。.paint の中に書くと、保存の中身（blob や project.json）を壊しかねない。フォルダには、ファイルを書けない。&Path を借りて返すので、コピーしない。
 fn checked_output(out: &Path) -> Result<&Path, Failure> {
     if is_inside(out, Path::new(".paint")) {
         // InvalidInput は、入力の誤り（終了コード2）。Failure::Usecase に包んで返す。
@@ -49,6 +48,7 @@ fn checked_output(out: &Path) -> Result<&Path, Failure> {
             out.display()
         ))));
     }
+    // is_dir は、フォルダ（フォルダへのリンクも含む）かどうか。.paint、.paint/、./.paint、それらへのリンクもここで断る。書く前なので、中身は変わらない。
     if out.is_dir() {
         return Err(Failure::Usecase(Error::InvalidInput(format!(
             "出力先 {} はフォルダです。ファイルの名前を指定してください",
@@ -58,6 +58,7 @@ fn checked_output(out: &Path) -> Result<&Path, Failure> {
     Ok(out)
 }
 
+// init の結果の1行。Value は JSON の値の型。組み立てと表示を分けて、組み立てだけを単体で確かめられるようにしている。
 fn init_line(project: &Project) -> Value {
     json!({
         "command": "init",
@@ -70,7 +71,7 @@ fn init_line(project: &Project) -> Value {
 
 /// paint export <出力の PNG>: いまのフォルダのプロジェクトの画像を PNG に書く。
 /// # Errors
-/// .paint が無い・blob が無い・出力先のフォルダが無い（3）、blob の長さか中身が合わない（5）、出力先が .paint の中（2）、ロックを取れない（4）、読めない・書けない（1）。
+/// .paint が無い・blob が無い・出力先のフォルダが無い（3）、blob の長さか中身が合わない（5）、出力先が .paint の中か既存のフォルダ（2）、ロックを取れない（4）、読めない・書けない（1）。
 // 順番は、出力先を確かめる → 開く（ロックを取る）→ 読んで確かめて PNG にする → ファイルに書く。確かめに失敗したら、出力のファイルは作らない。
 pub fn run_export(out: &Path) -> Result<(), Failure> {
     // 同じ名前 out で作り直す（let の作り直し）。出力先が .paint の中なら、ここで引数エラーとして止まる。

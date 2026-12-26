@@ -125,6 +125,7 @@ fn blob_path(dir: &Workdir, init_output: &Output) -> PathBuf {
     dir.file(".paint/blobs").join(blob_name(init_output))
 }
 
+// フォルダの中を、(相対パス, 中身) の一覧にして、名前順に並べる。フォルダは中身を空にして入れる。前後で比べて、何も変わっていないことを見るために使う。
 fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut entries = Vec::new();
     collect(root, root, &mut entries);
@@ -580,7 +581,7 @@ fn 出力先のフォルダが無ければ終了コード3のまま() {
 }
 
 #[test]
-// 出力 PNG は out.png.tmp に書いてから rename する。rename のあとは、一時ファイルが残らない。
+// 出力 PNG は、out.png.tmp-... のような一時ファイルに書いてから rename する。rename のあとは、名前に .tmp を含むものが残らない（snapshot で、フォルダの中の名前を全部見る）。
 fn 出力のあとに一時ファイルが残らない() {
     let dir = Workdir::new("export_no_temp");
     init_sample(&dir, &sample_pixels());
@@ -596,6 +597,7 @@ fn 出力のあとに一時ファイルが残らない() {
 }
 
 #[test]
+// .paint 自体を指す書き方を、4つ試す。どれも断り、フォルダの中身（名前と中身の一覧）は前と同じで、一時ファイルも増えない。
 fn 出力先が_paint_そのものなら終了コード2で何も変えない() {
     let dir = Workdir::new("export_to_paint_itself");
     init_sample(&dir, &sample_pixels());
@@ -612,6 +614,7 @@ fn 出力先が_paint_そのものなら終了コード2で何も変えない() 
 
 #[cfg(unix)]
 #[test]
+// #[cfg(unix)] は、macOS や Linux のときだけ入れる印（シンボリックリンクを作る std::os::unix は、Windows に無い）。link は .paint を指すリンク。
 fn 出力先が_paint_へのリンクでも終了コード2で何も変えない() {
     let dir = Workdir::new("export_to_paint_link");
     init_sample(&dir, &sample_pixels());
@@ -626,6 +629,7 @@ fn 出力先が_paint_へのリンクでも終了コード2で何も変えない
 }
 
 #[test]
+// out と out/ のどちらも、既存のフォルダなので書く前に断る。
 fn 出力先が既存のフォルダなら終了コード2で何も書かない() {
     let dir = Workdir::new("export_to_dir");
     init_sample(&dir, &sample_pixels());
@@ -642,6 +646,7 @@ fn 出力先が既存のフォルダなら終了コード2で何も書かない(
 }
 
 #[test]
+// blob のファイルをフォルダに置き換える。通常のファイルでないので、読まずに断る。
 fn blob_が通常のファイルでなければ終了コード5で何も書かない() {
     let dir = Workdir::new("export_blob_is_dir");
     let init = init_sample(&dir, &sample_pixels());
