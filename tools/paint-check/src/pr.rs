@@ -12,7 +12,9 @@ use toml::{Table, Value};
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
 const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
+// 検査を緩められる Cargo.toml の表の名前。lints は lint の強さ、patch と replace は依存の差し替え、profile はビルドの設定。workspace.lints は別に見る。
 const GUARDED_TABLES: [&str; 4] = ["lints", "patch", "replace", "profile"];
+// 依存の名前が並ぶ表の名前。[target.条件.dependencies] と [workspace.dependencies] の中にも、同じ名前で出てくる。
 const DEPENDENCY_TABLES: [&str; 5] = [
     "dependencies",
     "dev-dependencies",
@@ -80,8 +82,12 @@ impl Git<'_> {
     }
 
     // base...HEAD の差分。option は --name-only（ファイル名だけ）か -U0（前後の行なしの差分）。base...HEAD は、2つの共通の祖先から HEAD までの変更だけを見る。
+    // 引数は options（並び）になった。--name-only は -z（NUL 区切り）と組にして渡し、日本語や " を含む名前も、引用符で包まずにそのまま受け取る。
+    // --text は、.gitattributes で -diff や binary にされたファイルも、文字として差分に出す（出さないと「Binary files differ」になり、追加行が0行に見える）。--no-ext-diff は、外の差分コマンドを使わない。
+    // &[&str] は、文字の借りの並びの借り。vec!["diff"] は、後ろに足せる Vec。extend は、別の並びの中身を後ろに足す。
     fn diff(&self, options: &[&str]) -> io::Result<String> {
         let range = format!("{}...HEAD", self.base);
+        // &range は String を &str として借りる。args の要素の型は &str なので、そろえている。
         let mut args = vec!["diff"];
 
         args.extend(options);
@@ -163,6 +169,7 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
         .collect();
 
     // Cargo.toml はすべて、acceptance.json は passes 以外を、base と HEAD で比べる。
+    // (比べた結果, 説明の言葉) の組をまとめて受け取る。continue は、比べない種類のファイルを飛ばして次へ進む。
     for path in changed {
         let (touched, note) = if is_cargo_toml(path) {
             (
@@ -229,7 +236,9 @@ fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Findin
     }))
 }
 
+// git が NUL（\0）で区切って出したファイル名の並びを、1つずつの文字にする。-z を付けると、" や日本語を含む名前も引用符で包まれず、そのまま来る。
 fn split_nul(text: &str) -> Vec<String> {
+    // '\0' は NUL（文字コード 0 の文字）。split で区切り、filter で空の文字（末尾の NUL の後ろ）を除く。
     text.split('\0')
         .filter(|name| !name.is_empty())
         .map(str::to_string)
@@ -255,15 +264,21 @@ fn is_cargo_toml(path: &str) -> bool {
     path.rsplit('/').next() == Some("Cargo.toml")
 }
 
+// ある commit の Cargo.toml を表（toml::Table）に読む。ファイルが無ければ空の表。TOML として読めなければ、通さず Err にする。
 fn manifest(git: &Git, rev: &str, path: &str) -> io::Result<Table> {
     let text = git.show(rev, path)?;
 
+    // parse::<Table>() は、文字を TOML の表に読む（::<型> は、読む先の型を決める書き方）。
+    // map_err は、Err のときだけ中のエラーを別のものに変える（Ok はそのまま）。ここでは、どのファイルかが分かる文にしている。
     text.parse::<Table>().map_err(|error| {
         io::Error::other(format!("{rev} の {path} を TOML として読めません: {error}"))
     })
 }
 
+// Cargo.toml の、検査を緩められる表だけを取り出す。書き方（空白・コメント・ドット記法・{ } の書き方）は、読んだ時点でそろうので、中身だけが比べられる。
 fn guarded_part(manifest: &Table) -> Table {
+    // Table は、名前と値の組を持つ表（TOML の [表] や { } に当たる）。get(名前) は、その名前の値があれば Some。
+    // clone() は、借りている値を複製して、持ち主のある値にする（表に入れるため）。
     let mut part = Table::new();
 
     for name in GUARDED_TABLES {
@@ -271,6 +286,8 @@ fn guarded_part(manifest: &Table) -> Table {
             part.insert(name.to_string(), value.clone());
         }
     }
+    // Value は、TOML の1つの値（表・文字・真偽など）。as_table() は、表ならそれを借りて Some、そうでなければ None。
+    // and_then は、Some のときだけ次の処理をつなぐ（None ならそのまま None）。workspace.lints は、workspace の表の中の lints。
     if let Some(lints) = manifest
         .get("workspace")
         .and_then(Value::as_table)
@@ -302,6 +319,7 @@ fn count_added(diff: &str) -> usize {
     for line in diff.lines() {
         if let Some(name) = line.strip_prefix("+++ b/") {
             path = name;
+        // " や制御文字を含む名前は、git が "b/..." の形で引用符に包む。読み解かず、パス不明（空）にして、追加行をすべて数える（見逃さない側に倒す）。
         } else if line.starts_with("+++ \"") {
             path = "";
         } else if let Some(text) = line.strip_prefix('+')
@@ -363,7 +381,11 @@ fn dependency_names(git: &Git, rev: &str) -> io::Result<BTreeSet<String>> {
     Ok(names)
 }
 
+// 表になった Cargo.toml から、依存の名前を取り出す。見る表は、トップの dependencies など、[workspace.dependencies]、[target.条件.dependencies]。
+// 名前は、表のキー。別の名前で入れた依存（x = { package = "serde" }）は、元のクレートの名前（package）も足す。空の名前も、そのまま数える。
 fn names_in(manifest: &Table) -> Vec<String> {
+    // scopes は、依存の表を探す場所の並び（トップ、workspace、target.条件）。
+    // extend には Option も渡せる（Some なら1つ、None なら何も足さない）。flat_map は、1つずつ並びに変えて、全部を1本につなぐ。filter_map は、Some のものだけ残す。
     let mut scopes = vec![manifest];
     scopes.extend(manifest.get("workspace").and_then(Value::as_table));
     scopes.extend(
@@ -378,6 +400,7 @@ fn names_in(manifest: &Table) -> Vec<String> {
     for scope in scopes {
         for table in DEPENDENCY_TABLES {
             let deps = scope.get(table).and_then(Value::as_table);
+            // deps は Option。into_iter().flatten() で、Some なら表の中身（キーと値の組）を1つずつ、None なら何もしない。
             for (key, value) in deps.into_iter().flatten() {
                 names.push(key.clone());
                 names.extend(

@@ -455,6 +455,8 @@ fn base_にハイフン始まりを渡した呼び出しは使い方を出して
     assert!(String::from_utf8_lossy(&output.stderr).contains("使い方: paint-check pr --base"));
 }
 
+// ROOT_CARGO（そのまま）に、lints を弱める表を、いろいろな見出しの書き方で足したもの。base の lints は消えていないので、行ごとの比べ方だと見逃す。
+// 空白入りの見出し・行末コメント・{ } の書き方。
 #[test]
 fn cargo_toml_の書き方を変えて足した_lints_も赤() {
     for added in [
@@ -489,6 +491,7 @@ fn トップレベルのドット記法の_lints_と_profile_と_patch_と_repla
         "[ profile.release ]\nopt-level = 0\n",
         "[profile.release] # 説明\nopt-level = 0\n",
     ] {
+        // トップレベルのドット記法は、[package] などの見出しより前に書かないと、その見出しの表の中のキーになる。
         let head = format!("{added}\n{base}");
         let repo = TempRepo::new("dotted", &[("Cargo.toml", base)], &[("Cargo.toml", &head)]);
 
@@ -640,6 +643,7 @@ fn 日本語名のファイルのテストも数える() {
 }
 
 #[test]
+// " を含む名前は、-z なしだと "..." で包まれて、.github/ の判定が外れる。差分の見出し（+++ "b/..."）も読めず、直前の tests/zz.rs のものとして飛ばされてしまう。
 fn 引用符を含むファイル名でも設定と大きさの検査をすり抜けない() {
     let repo = TempRepo::new(
         "quote-name",
@@ -677,6 +681,7 @@ fn paint_check_の_tests_data_のテストは数えない() {
 }
 
 #[test]
+// .gitattributes に *.rs -diff と書くと、git diff は「Binary files differ」になり、追加行が0行に見える。--text を付けて、数えそこなわない。
 fn gitattributes_で_diff_を切っても大きさを数える() {
     let repo = TempRepo::new(
         "gitattributes",
