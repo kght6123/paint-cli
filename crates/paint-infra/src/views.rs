@@ -13,13 +13,15 @@ const MAX_CLAIMS: u32 = 1000;
 /// view の画像（PNG）と記録（JSON）を、.paint/views/ に書く。新しい viewport_id（vp-0001 のような名前）を返す。
 /// 番号は、画像のファイル（vp-XXXX.png）を「新しく作る」ことで確保する。同時に動く別の paint とは、取り合いになったほうが次の番号に進む。
 /// 書く順番は、画像 → 記録（vp-XXXX.json）。記録があれば、できあがっているとみなせる。画像だけが残っているのは、途中で落ちたもの。
+/// 書く前に、記録が無いまま古くなった画像（途中で落ちたもの）があれば消す。
 /// # Errors
-/// views がリンクのとき（`Error::Internal`）、書けないとき。書きかけの画像は残さない。
+/// views がリンクのとき（`Error::Internal`）、番号を確保できないとき（`Error::Internal`）、書けないとき。書きかけの画像は残さない。
 pub fn save_view_in(paint_dir: &Path, png: &[u8], info: &ViewInfo) -> Result<String, Error> {
     let dir = views_dir(paint_dir)?;
     let start = next_number(&dir)?;
     let (id, file) = claim_png(&dir, start, MAX_CLAIMS)?;
     let record = record_bytes(&id, info)?;
+    // 自分の番号を確保してから掃除する（消した番号を、自分が再び使わないため）。
     remove_unfinished(&dir);
 
     write_view(
@@ -73,14 +75,17 @@ fn claim_png(dir: &Path, start: u32, attempts: u32) -> Result<(String, File), Er
             Err(error) => return Err(io_error("view の画像を作れません", &error)),
         }
     }
+    // 終了コード4（競合）は、ロックを取れないときの意味。番号が埋まっているのは、保存の中身の異常なので、内部エラー（1）にする。
     Err(Error::Internal(
         "view の番号を確保できませんでした（vp-XXXX の名前が使われすぎています）".to_string(),
     ))
 }
 
+// views フォルダを、無ければ作る。作ったら親（.paint）も同期して、フォルダの名前を残す。
 fn create_views_dir(paint_dir: &Path) -> Result<PathBuf, Error> {
     let dir = paint_dir.join("views");
     match fs::create_dir(&dir) {
+        // 作ったら、親（.paint）の側も同期して、フォルダの名前を残す。
         Ok(()) => sync_parent(&dir).map_err(|error| io_error("views を同期できません", &error))?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io_error("views を作れません", &error)),
@@ -92,6 +97,7 @@ fn create_views_dir(paint_dir: &Path) -> Result<PathBuf, Error> {
 fn views_dir(paint_dir: &Path) -> Result<PathBuf, Error> {
     let dir = create_views_dir(paint_dir)?;
     // symlink_metadata は、リンクを辿らずに調べる。
+    // ここで調べてから、あとでファイルを作るまでの間に、views をリンクに差し替えられる余地は残る（調べと使うの間の隙間。TOCTOU）。.paint の中は、この paint を動かす本人だけが書く前提なので、ここでは防がない。
     let meta =
         fs::symlink_metadata(&dir).map_err(|error| io_error("views を調べられません", &error))?;
     if !meta.is_dir() {
@@ -134,6 +140,8 @@ fn view_number(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+// 記録（vp-XXXX.json）が無いまま、STALE_AFTER 以上たった画像（vp-XXXX.png）を消す。途中で落ちた paint が残したもの。失敗しても気にしない（掃除は、できればやる程度）。
+// 通常のファイルだけを消す（リンクは触らない）。新しいものは、いま書いている最中の別の paint のものかもしれないので消さない。
 fn remove_unfinished(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -141,6 +149,7 @@ fn remove_unfinished(dir: &Path) {
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
+        // 名前が vp-数字.png で、同じ番号の json が無い。
         let unfinished = name.ends_with(".png")
             && view_number(&name).is_some()
             && !path.with_extension("json").exists();
@@ -161,6 +170,7 @@ fn write_view(
     record: &[u8],
 ) -> Result<(), Error> {
     let context = format!("{} に書けません", png_path.display());
+    // 画像を書いて同期し、画像の名前（フォルダの中の項目）も同期してから、記録を書く。
     let result = file
         .write_all(png)
         .and_then(|()| file.sync_all())
@@ -373,6 +383,7 @@ mod tests {
     }
 
     #[test]
+    // 3 つの番号がすべて使われていて、試す回数も 3 回だけ。取れずに内部エラー（1）で止まる（競合の 4 ではない）。
     fn 番号を確保できなければ内部エラーになる() {
         let dir = TestDir::new("views_claim_full");
         for number in 1..=3 {
@@ -384,6 +395,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Internal(_))));
     }
 
+    // 画像の更新時刻を age_secs 秒前にする。
     fn age(path: &Path, age_secs: u64) {
         let file = fs::File::options()
             .write(true)
@@ -394,6 +406,7 @@ mod tests {
     }
 
     #[test]
+    // 記録が無く 1 時間たった画像は、途中で落ちたもの。次の記録のときに消える。番号は戻らない（次は vp-0004）。
     fn 記録の無い古い画像は次の記録のときに消える() {
         let dir = TestDir::new("views_sweep");
         let views = dir.path().join("views");
@@ -408,6 +421,7 @@ mod tests {
     }
 
     #[test]
+    // 古くても、記録がある画像は完成品。新しくて記録の無い画像は、書いている最中かもしれない。どちらも消さない。リンクも消さない。
     fn 完成した画像と新しい画像とリンクは消さない() {
         let dir = TestDir::new("views_sweep_keep");
         let views = dir.path().join("views");
