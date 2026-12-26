@@ -49,6 +49,12 @@ fn checked_output(out: &Path) -> Result<&Path, Failure> {
             out.display()
         ))));
     }
+    if out.is_dir() {
+        return Err(Failure::Usecase(Error::InvalidInput(format!(
+            "出力先 {} はフォルダです。ファイルの名前を指定してください",
+            out.display()
+        ))));
+    }
     Ok(out)
 }
 

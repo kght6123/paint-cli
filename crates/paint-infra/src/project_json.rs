@@ -49,6 +49,12 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project, Error> {
     // serde_json::from_slice は、バイト列を JSON の値にする。型を書いた変数 value: Value で、結果の型を決める。
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| Error::Internal(format!("project.json を読めません: {error}")))?;
+
+    check_format(&value)?;
+    project_fields(&value)
+}
+
+fn project_fields(value: &Value) -> Result<Project, Error> {
     // value["名前"] は、JSON の項目を取り出す。無ければ null になる（エラーにはならない）ので、後で as_str などで確かめる。
     let image = &value["image"];
     let blob = image["blob"]
@@ -56,20 +62,16 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project, Error> {
         // as_str() は、文字の値なら Some(&str)、そうでなければ None。None を、項目が無いエラーに変える。
         .ok_or_else(|| missing("image.blob"))?
         .to_string();
-    let project = Project {
+
+    Ok(Project {
         image: ImageRef {
             blob,
             height: field_u32(image, "height")?,
             width: field_u32(image, "width")?,
         },
-        last_seq: field_u64(&value, "last_seq")?,
-        project_revision: field_u64(&value, "project_revision")?,
-    };
-
-    // 形式の版を確かめる（ここまでの読み取りと同じく、読み取りだけで書き換えない）。
-    check_format(&value)?;
-
-    Ok(project)
+        last_seq: field_u64(value, "last_seq")?,
+        project_revision: field_u64(value, "project_revision")?,
+    })
 }
 
 fn check_format(value: &Value) -> Result<(), Error> {
@@ -215,6 +217,15 @@ mod tests {
         let result = parse_project(value.to_string().as_bytes());
 
         assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 形式2でimageが無いjsonは形式2には対応していませんになる() {
+        let result = parse_project(br#"{"format": 2}"#);
+
+        assert!(
+            matches!(&result, Err(Error::Internal(m)) if m.contains("形式 2 には対応していません"))
+        );
     }
 
     #[test]

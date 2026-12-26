@@ -1,4 +1,6 @@
-use crate::fs_io::{io_error, read_file, sync_parent, unique_suffix, write_atomic};
+use crate::fs_io::{
+    io_error, read_file, read_file_limited, sync_parent, unique_suffix, write_atomic,
+};
 use crate::project_json::{log_line_json, parse_project, project_json};
 use paint_usecase::error::Error;
 use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
@@ -65,9 +67,11 @@ impl ProjectReader for FsStore {
     // blob_path で名前を確かめ、check_len で長さを確かめてから読む（project.json が書き換えられていても、.paint の外は読まない）。
     fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
         let path = blob_path(&self.dir, hash)?;
+        let limit = u64::try_from(expected_len).unwrap_or(u64::MAX);
 
-        check_len(&path, expected_len)?;
-        read_file(&path)
+        let bytes = read_file_limited(&path, limit).map_err(blob_error)?;
+        check_len(&bytes, expected_len)?;
+        Ok(bytes)
     }
 
     fn read_project(&self) -> Result<Project, Error> {
@@ -142,18 +146,21 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
 }
 
 // blob のファイルの長さが、あるべき長さと同じかを、中身を読む前に確かめる。違えば HashMismatch（終了コード5）。巨大なファイルや途中で切れたファイルを、読まずに断る。
-fn check_len(path: &Path, expected_len: usize) -> Result<(), Error> {
-    let context = format!("{} を調べられません", path.display());
-    let len = fs::metadata(path)
-        .map_err(|error| io_error(&context, &error))?
-        .len();
-    // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、必ず違う扱いにする）。
-    if len != u64::try_from(expected_len).unwrap_or(u64::MAX) {
+fn check_len(bytes: &[u8], expected_len: usize) -> Result<(), Error> {
+    if bytes.len() != expected_len {
         return Err(Error::HashMismatch(format!(
-            "blob の長さが project.json と合いません（期待 {expected_len} バイト、実際 {len} バイト）"
+            "blob の長さが project.json と合いません（期待 {expected_len} バイト、実際 {} バイト）",
+            bytes.len()
         )));
     }
     Ok(())
+}
+
+fn blob_error(error: Error) -> Error {
+    if let Error::InvalidInput(message) = &error {
+        return Error::HashMismatch(format!("blob を読めません: {message}"));
+    }
+    error
 }
 
 // 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
@@ -535,6 +542,31 @@ mod tests {
         assert!(matches!(result, Err(Error::Conflict(_))));
         assert!(dir.path().join(".paint/other").is_file());
         assert!(temp_dirs(&dir).is_empty());
+    }
+
+    #[test]
+    fn 通常のファイルでない_blob_は読まずにハッシュ不一致になる() {
+        let dir = TestDir::new("fs_store_blob_dir");
+        let hash = "f".repeat(64);
+        let store = FsStore::create(dir.path()).expect("作れる");
+        fs::create_dir(store.dir.join("blobs").join(&hash)).expect("作れる");
+
+        let result = store.read_blob(&hash, 4);
+
+        assert!(matches!(result, Err(Error::HashMismatch(_))));
+    }
+
+    #[test]
+    fn 長さが大きく違う_blob_は読まずにハッシュ不一致になる() {
+        let dir = TestDir::new("fs_store_blob_huge");
+        let hash = "f".repeat(64);
+        let store = FsStore::create(dir.path()).expect("作れる");
+        let file = File::create(store.dir.join("blobs").join(&hash)).expect("作れる");
+        file.set_len(1 << 30).expect("伸ばせる");
+
+        let result = store.read_blob(&hash, 4);
+
+        assert!(matches!(&result, Err(Error::HashMismatch(m)) if m.contains("大きすぎ")));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use crate::error::Error;
 // export は、読むだけ。保存の約束 Store ではなく、読む約束 ProjectReader を受け取る。
 use crate::store::{ImageRef, ProjectReader};
 use paint_domain::hash::blake3_hex;
-use paint_domain::image::Image;
+use paint_domain::image::{Image, MAX_BYTES};
 
 // 書き出した結果。png はファイルに書くバイト列で、書くのは paint-cli の側（usecase はファイルに触れない）。
 pub struct Exported {
@@ -34,8 +34,14 @@ pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Ex
 
 // project.json の幅と高さから、画素列の長さを数える。数えられないほど大きければ、project.json が壊れているので内部エラー。
 fn expected_len(reference: &ImageRef) -> Result<usize, Error> {
-    Image::byte_len(reference.width, reference.height)
-        .map_err(|error| Error::Internal(format!("project.json の大きさが不正です: {error:?}")))
+    let len = Image::byte_len(reference.width, reference.height)
+        .map_err(|error| Error::Internal(format!("project.json の大きさが不正です: {error:?}")))?;
+    if len > MAX_BYTES {
+        return Err(Error::Internal(format!(
+            "project.json の大きさが上限を超えています（{len} バイト、上限 {MAX_BYTES} バイト）"
+        )));
+    }
+    Ok(len)
 }
 
 // 画素の BLAKE3 が、blob の名前（project.json に書いてあるハッシュ）と同じかを確かめて、同じなら画像にする。
@@ -198,6 +204,43 @@ mod tests {
         export(&source, &FakeCodec).expect("書き出せる");
 
         assert_eq!(source.asked_len.get(), Some(8));
+    }
+
+    #[test]
+    fn 幅か高さが0の_project_json_はblobを読まずに内部エラーになる() {
+        let mut project = project_for(&[0; 8]);
+        project.image.width = 0;
+        let source = source(project, &[0; 8]);
+
+        let result = export(&source, &FakeCodec);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert_eq!(source.asked_len.get(), None);
+    }
+
+    #[test]
+    fn 上限を超える大きさの_project_json_はblobを読まずに内部エラーになる() {
+        let mut project = project_for(&[0; 8]);
+        project.image.width = 16384;
+        project.image.height = 8193;
+        let source = source(project, &[0; 8]);
+
+        let result = export(&source, &FakeCodec);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert_eq!(source.asked_len.get(), None);
+    }
+
+    #[test]
+    fn 上限ちょうどの大きさの_project_json_はblobを読みに行く() {
+        let mut project = project_for(&[0; 8]);
+        project.image.width = 16384;
+        project.image.height = 8192;
+        let source = source(project, &[0; 8]);
+
+        let _ = export(&source, &FakeCodec);
+
+        assert_eq!(source.asked_len.get(), Some(536_870_912));
     }
 
     #[test]

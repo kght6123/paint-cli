@@ -125,6 +125,33 @@ fn blob_path(dir: &Workdir, init_output: &Output) -> PathBuf {
     dir.file(".paint/blobs").join(blob_name(init_output))
 }
 
+fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut entries = Vec::new();
+    collect(root, root, &mut entries);
+    entries.sort();
+    entries
+}
+
+fn collect(root: &Path, path: &Path, entries: &mut Vec<(String, Vec<u8>)>) {
+    for entry in fs::read_dir(path).unwrap_or_else(|error| panic!("読めません: {error}")) {
+        let entry = entry.unwrap_or_else(|error| panic!("読めません: {error}"));
+        let name = entry
+            .path()
+            .strip_prefix(root)
+            .unwrap_or_else(|error| panic!("相対にできません: {error}"))
+            .display()
+            .to_string();
+        if entry.path().is_dir() {
+            entries.push((name, Vec::new()));
+            collect(root, &entry.path(), entries);
+        } else {
+            let bytes =
+                fs::read(entry.path()).unwrap_or_else(|error| panic!("読めません: {error}"));
+            entries.push((name, bytes));
+        }
+    }
+}
+
 #[test]
 fn init_は終了コード0で結果を標準出力に1行だけ出す() {
     let dir = Workdir::new("init_stdout");
@@ -536,7 +563,7 @@ fn blob_が長くなっていても終了コード5で何も書かない() {
     assert!(
         error_json(&output)["error"]["message"]
             .to_string()
-            .contains("長さ")
+            .contains("大きすぎ")
     );
     assert!(!dir.file("out.png").exists());
 }
@@ -561,5 +588,68 @@ fn 出力のあとに一時ファイルが残らない() {
     dir.paint(&["export", "out.png"]);
 
     assert!(dir.file("out.png").is_file());
-    assert!(!dir.file("out.png.tmp").exists());
+    let names: Vec<String> = snapshot(&dir.path)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert!(names.iter().all(|name| !name.contains(".tmp")), "{names:?}");
+}
+
+#[test]
+fn 出力先が_paint_そのものなら終了コード2で何も変えない() {
+    let dir = Workdir::new("export_to_paint_itself");
+    init_sample(&dir, &sample_pixels());
+    let before = snapshot(&dir.path);
+
+    for target in [".paint", ".paint/", "./.paint", "./.paint/"] {
+        let output = dir.paint(&["export", target]);
+
+        assert_eq!(output.status.code(), Some(2), "{target}");
+        assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+        assert_eq!(snapshot(&dir.path), before, "{target}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn 出力先が_paint_へのリンクでも終了コード2で何も変えない() {
+    let dir = Workdir::new("export_to_paint_link");
+    init_sample(&dir, &sample_pixels());
+    std::os::unix::fs::symlink(dir.file(".paint"), dir.file("link"))
+        .unwrap_or_else(|error| panic!("リンクを作れません: {error}"));
+    let before = snapshot(&dir.path);
+
+    let output = dir.paint(&["export", "link"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(snapshot(&dir.path), before);
+}
+
+#[test]
+fn 出力先が既存のフォルダなら終了コード2で何も書かない() {
+    let dir = Workdir::new("export_to_dir");
+    init_sample(&dir, &sample_pixels());
+    fs::create_dir(dir.file("out")).expect("作れる");
+    let before = snapshot(&dir.path);
+
+    let plain = dir.paint(&["export", "out"]);
+    let slash = dir.paint(&["export", "out/"]);
+
+    assert_eq!(plain.status.code(), Some(2));
+    assert_eq!(slash.status.code(), Some(2));
+    assert_eq!(error_json(&plain)["error"]["kind"], "invalid_input");
+    assert_eq!(snapshot(&dir.path), before);
+}
+
+#[test]
+fn blob_が通常のファイルでなければ終了コード5で何も書かない() {
+    let dir = Workdir::new("export_blob_is_dir");
+    let init = init_sample(&dir, &sample_pixels());
+    fs::remove_file(blob_path(&dir, &init)).expect("消せる");
+    fs::create_dir(blob_path(&dir, &init)).expect("作れる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(!dir.file("out.png").exists());
 }
