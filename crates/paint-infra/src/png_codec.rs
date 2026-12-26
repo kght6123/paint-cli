@@ -18,6 +18,7 @@ impl ImageCodec for PngCodec {
     // PNG のバイト列を、straight alpha の sRGB 8bit RGBA の画像にする。
     fn decode(&self, bytes: &[u8]) -> Result<Image, Error> {
         let mut reader = open_reader(bytes)?;
+        // 読む前に、大きさを2つの面で確かめる（下の buffer_size）。
         let size = buffer_size(&reader)?;
         // 0 で埋めた、読み込み先の入れ物。
         let mut buffer = vec![0; size];
@@ -25,6 +26,7 @@ impl ImageCodec for PngCodec {
         // next_frame は、画素を buffer に書く。info は、幅・高さ・色の種類などの情報。&mut buffer は、書き換える借り方。
         let info = reader.next_frame(&mut buffer).map_err(invalid)?;
         // &buffer[..n] は、先頭から n 個のスライス。読んだ分だけを使う。
+        // 16 ビットの画素は、四捨五入で 8 ビットにする。8 ビットはそのまま。
         let samples = to_eight(info.bit_depth, &buffer[..info.buffer_size()]);
         let rgba = to_rgba(info.color_type, &samples)?;
 
@@ -36,15 +38,19 @@ impl ImageCodec for PngCodec {
 // ヘッダまで読んで、画素を取り出す Reader を返す。Reader<...> の < > は、中で使う型（ジェネリクス）。
 fn open_reader(bytes: &[u8]) -> Result<Reader<Cursor<&[u8]>>, Error> {
     let mut decoder = Decoder::new(Cursor::new(bytes));
-    // EXPAND は、パレットの画像や、1〜4 ビットの画像、透明の指定（tRNS）を、普通の色の並びに広げる。STRIP_16 は、16 ビットを 8 ビットにする（上位の 1 バイトを取る）。
-    // | は、2つの指定を合わせる。透明度は、そのまま（straight alpha）で取り出す。黒との掛け算はしない。
+    // EXPAND は、パレットの画像や、1〜4 ビットの画像、透明の指定（tRNS）を、普通の色の並びに広げる。16 ビットはそのまま取り出し、あとで四捨五入で 8 ビットにする（to_eight）。
+    // 透明度は、そのまま（straight alpha）で取り出す。黒との掛け算はしない。
     decoder.set_transformations(Transformations::EXPAND);
     decoder.read_info().map_err(invalid)
 }
 
 // png の失敗を、入力の誤り（終了コード2）にする。
+// 読み込む前に、大きさが上限以内かを確かめる。確かめるのは2つ。
+// 1つめは、最終的な画像（幅×高さ×4 バイトの RGBA）。1ビットのグレーのように、元の PNG は小さくても、広げると 32 倍になる画像を、広げる前に断る。
+// 2つめは、png が画素を書き出すときの入れ物の大きさ（output_buffer_size。大きすぎて数えられなければ None）。
 fn buffer_size(reader: &Reader<Cursor<&[u8]>>) -> Result<usize, Error> {
     let info = reader.info();
+    // byte_len は、幅×高さ×4（Result）。.ok() で失敗を None にし、filter で上限を超えたら None、ok_or_else で None をエラーに変える。
     Image::byte_len(info.width, info.height)
         .ok()
         .filter(|&rgba| rgba <= MAX_BYTES)
@@ -55,11 +61,16 @@ fn buffer_size(reader: &Reader<Cursor<&[u8]>>) -> Result<usize, Error> {
         .ok_or_else(too_large)
 }
 
+// 16 ビット（0〜65535）を 8 ビット（0〜255）に、四捨五入で変える。value×255÷65535 を、足し算 32767（65535 の半分）で四捨五入にしている。
+// u32::from で広げてから掛ける（u16 のままだとあふれる）。u8::try_from は、入りきらなければ Err。ここでは起きない。
 fn round_to_eight(value: u16) -> u8 {
     let scaled = (u32::from(value) * 255 + 32767) / 65535;
     u8::try_from(scaled).unwrap_or(255)
 }
 
+// 色の値を 8 ビットにそろえる。16 ビットは2バイト（上位が先）で1つの値なので、2バイトずつ読んで丸める。
+// |&pair| は、借りた2バイトの組から中身を取り出す。u16::from_be_bytes は、上位が先の2バイトを1つの数にする。
+// EXPAND のあとは 8 か 16 ビットのはずだが、BitDepth の形は全部書いておく（_ で括らない）。
 fn to_eight(depth: BitDepth, data: &[u8]) -> Vec<u8> {
     match depth {
         BitDepth::Sixteen => data
@@ -220,6 +231,7 @@ mod tests {
     }
 
     #[test]
+    // 0x40FF = 16639 は、8 ビットで 64.74。切り捨てなら 64（0x40）、四捨五入なら 65（0x41）。0x00FF = 255 は 0.99 なので 1。
     fn 十六ビットから八ビットへは切り捨てでなく四捨五入になる() {
         let data = [0x40, 0xFF, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF];
         let bytes = png_bytes(ColorType::Rgba, BitDepth::Sixteen, (1, 1), &data, |_| {});
@@ -228,6 +240,7 @@ mod tests {
     }
 
     #[test]
+    // グレー（1 画素 = 2 バイト）の 2 画素。
     fn 十六ビットのグレーも四捨五入で八ビットになる() {
         let data = [0x40, 0xFF, 0x00, 0x00];
         let bytes = png_bytes(
@@ -291,6 +304,7 @@ mod tests {
     }
 
     #[test]
+    // 20000×20000 の 1 ビットのグレーは、元は約 50MB だが、RGBA にすると約 1.6GB になる。広げたあとの大きさで断る。
     fn 広げたあとの大きさで断る_グレー1ビットでも() {
         let mut bytes = Vec::new();
         let mut encoder = Encoder::new(&mut bytes, 20_000, 20_000);

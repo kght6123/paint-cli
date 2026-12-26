@@ -13,12 +13,14 @@ use std::process;
 // FsStore が無くなるとファイルも閉じ、ロックも外れる。
 pub struct FsStore {
     dir: PathBuf,
+    // pending は、確定（commit）したあとの名前。Some の間は、まだ確定していない。None は、確定済み（または既存を開いた）。
     pending: Option<PathBuf>,
     _lock: File,
 }
 
 impl FsStore {
-    /// プロジェクトのフォルダに .paint/ を新しく作り、ロックを取る。
+    /// プロジェクトのフォルダに保存を組み立て始める。組み立ては .paint.tmp-<プロセス番号> で行い、commit で .paint にする。
+    /// 途中で止まっても、壊れた .paint は残らない（確定前に捨てれば一時フォルダも消す）。
     /// # Errors
     /// すでに .paint があるとき、またはロックを取れないとき（`Error::Conflict`）、作れないとき。
     // join は、パスをつなぐ。
@@ -27,7 +29,7 @@ impl FsStore {
         let temp_dir = project_dir.join(format!(".paint.tmp-{}", process::id()));
         let lock = create_layout(&final_dir, &temp_dir)?;
 
-        // Self { 名前, 名前: 値 } で作る。名前だけの dir は、同じ名前の変数 dir を入れる省略。
+        // Self { 名前: 値, ... } で作る。dir は、いま書き込む場所（確定前は一時フォルダ）。pending は、確定したときの名前（Some なら、まだ確定していない）。
         Ok(Self {
             dir: temp_dir,
             pending: Some(final_dir),
@@ -36,6 +38,7 @@ impl FsStore {
     }
 }
 
+// 確定しないまま FsStore が無くなるとき（失敗で途中で抜けたときなど）、できかけの一時フォルダを消す。確定済みなら何もしない。
 impl Drop for FsStore {
     fn drop(&mut self) {
         if self.pending.is_some() {
@@ -46,6 +49,8 @@ impl Drop for FsStore {
 
 // Store の約束（usecase が決めた）を、ファイルで実装する。
 impl Store for FsStore {
+    // 組み立てた一時フォルダを .paint に rename して確定する。let ... else は、形が合わなければ else の中で抜ける（ここでは確定済みなら何もしない）。
+    // .paint がすでにあって空でなければ rename は失敗し、競合（終了コード4）にする。成功したら、親フォルダも同期して名前の付け替えを残す。
     fn commit(&mut self) -> Result<(), Error> {
         let Some(final_dir) = self.pending.clone() else {
             return Ok(());
@@ -101,7 +106,7 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
     Ok(dir.join("blobs").join(hash))
 }
 
-// .paint/ と .paint/blobs/ を作り、ロックを取る。create_dir は、すでにあれば失敗する（それが「二重 init」の印になる）。
+// 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
 fn create_layout(final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
     ensure_absent(final_dir)?;
     remove_stale(temp_dir);
@@ -111,10 +116,12 @@ fn create_layout(final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
     lock_file(temp_dir)
 }
 
+// 前の実行が異常終了して残った一時フォルダを消す（無くても、消せなくても気にしない）。
 fn remove_stale(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
+// .paint がすでにあれば競合（終了コード4）。exists() は、あるかどうか。
 fn ensure_absent(dir: &Path) -> Result<(), Error> {
     if dir.exists() {
         return Err(Error::Conflict(format!("{} は作成済みです", dir.display())));
@@ -287,15 +294,18 @@ mod tests {
         assert!(!dir.path().join(".paint/project.json.tmp").exists());
     }
 
+    // このテストのプロセスで使う一時フォルダの場所（名前に、プロセス番号が入る）。
     fn temp_dir_of(dir: &TestDir) -> std::path::PathBuf {
         dir.path().join(format!(".paint.tmp-{}", process::id()))
     }
 
+    // 1×1 画素の画像。init の入力に使う。
     fn one_pixel() -> Image {
         Image::new(1, 1, vec![1, 2, 3, 4]).expect("長さは合っている")
     }
 
     #[test]
+    // 確定の前は .paint が無く、一時フォルダにだけある。commit のあとは .paint になり、一時フォルダは無くなる。
     fn 確定するまでは_paint_は無く一時フォルダにだけ書かれる() {
         let dir = TestDir::new("fs_store_pending");
         let mut store = FsStore::create(dir.path()).expect("作れる");
@@ -322,6 +332,7 @@ mod tests {
     }
 
     #[test]
+    // log.ndjson の場所にフォルダを置いて、追記を失敗させる。失敗した init のあとに .paint が残らず、もう一度 init できることを見る。
     fn ログの追記に失敗した_init_は_paint_を残さずやり直せる() {
         let dir = TestDir::new("fs_store_log_fail");
         let mut store = FsStore::create(dir.path()).expect("作れる");
@@ -338,6 +349,7 @@ mod tests {
     }
 
     #[test]
+    // project.json の場所にフォルダを置くと、rename が失敗する（最後の書き込みでの失敗）。
     fn プロジェクトの書き込みに失敗した_init_は_paint_を残さずやり直せる() {
         let dir = TestDir::new("fs_store_project_fail");
         let mut store = FsStore::create(dir.path()).expect("作れる");
@@ -354,6 +366,7 @@ mod tests {
     }
 
     #[test]
+    // 確定の前に、別の手が中身のある .paint を作った。rename は空でない相手には失敗するので、競合になる。
     fn 確定の前に別の_paint_ができていたら競合になり一時フォルダも残らない() {
         let dir = TestDir::new("fs_store_commit_conflict");
         let mut store = FsStore::create(dir.path()).expect("作れる");

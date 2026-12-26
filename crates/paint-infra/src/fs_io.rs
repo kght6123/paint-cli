@@ -29,8 +29,12 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(|error| io_error(&format!("{} を読めません", path.display()), &error))
 }
 
+/// 大きさを先に調べて、上限を超えていれば読まずに断る。巨大なファイルでメモリを使い切らないため。
+/// # Errors
+/// 上限より大きいとき（`Error::InvalidInput`）、ファイルが無いとき（`Error::NotFound`）、読めないとき。
 pub fn read_file_limited(path: &Path, max_len: u64) -> Result<Vec<u8>, Error> {
     let context = format!("{} を調べられません", path.display());
+    // fs::metadata は、ファイルの情報（大きさなど）。中身は読まない。.len() が大きさ（バイト）。
     let len = fs::metadata(path)
         .map_err(|error| io_error(&context, &error))?
         .len();
@@ -65,12 +69,16 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         sync_parent(path)
     };
     let result = write();
+    // 失敗したときは、一時ファイルを残さない（rename の失敗などで、ゴミが溜まらないように）。成功したときは、もう無いので何もしない。
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result.map_err(|error| io_error(&context, &error))
 }
 
+/// path のあるフォルダを、ディスクに同期する。rename の結果（名前の付け替え）も、停電で消えにくくするため。
+// Path::parent() は、ひとつ上のフォルダ。相対パス（out.png など）の上は空なので、その場合は "."（いまのフォルダ）にする。
+// filter(条件) は、条件を満たさなければ None にする。unwrap_or(値) は、None のときの代わりの値。
 pub fn sync_parent(path: &Path) -> io::Result<()> {
     let parent = path
         .parent()
@@ -137,6 +145,7 @@ mod tests {
     }
 
     #[test]
+    // 名前の付け替え先に、中身のあるフォルダを置いて rename を失敗させる。一時ファイルが残らず、置いたものも壊れない。
     fn 名前の付け替えに失敗したら一時ファイルを消す() {
         let dir = TestDir::new("fs_io_rename_fail");
         let target = dir.path().join("target");
@@ -151,6 +160,7 @@ mod tests {
     }
 
     #[test]
+    // 5 バイトのファイルに上限 4 を指定する。
     fn 上限より大きいファイルは読まずに入力の誤りにする() {
         let dir = TestDir::new("fs_io_limited_big");
         let path = dir.path().join("big");
