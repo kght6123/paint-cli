@@ -17,11 +17,13 @@ impl<'ast> Visit<'ast> for NameChecker {
         visit::visit_item_fn(self, node);
     }
 
+    // impl の中のメソッド。
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
         self.check(&node.attrs, &node.sig);
         visit::visit_impl_item_fn(self, node);
     }
 
+    // トレイトの中のメソッド。
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
         self.check(&node.attrs, &node.sig);
         visit::visit_trait_item_fn(self, node);
@@ -29,6 +31,7 @@ impl<'ast> Visit<'ast> for NameChecker {
 }
 
 impl NameChecker {
+    // 属性と宣言（sig）を受け取り、テストなのに名前に日本語が無ければ違反に足す。
     fn check(&mut self, attrs: &[Attribute], sig: &Signature) {
         // sig は関数の宣言の部分（名前・引数・戻り値）。ident はその名前。日本語の名前も、そのまま文字になる。
         let name = sig.ident.to_string();
@@ -62,7 +65,8 @@ pub fn check_names(file: &str, source: &str) -> Result<Vec<Violation>, syn::Erro
 }
 
 // char は1文字の型。範囲は '\u{3041}'..='\u{3096}' のように「ここからここまで」。'\u{...}' は文字を番号で書く書き方。
-// ひらがな 3041-3096、カタカナ 30A1-30FA と 31F0-31FF、漢字 3400-4DBF と 4E00-9FFF。
+// ひらがな 3041-3096 と繰り返し記号 309D-309E、カタカナ 30A1-30FA と 31F0-31FF、漢字 3400-4DBF と 4E00-9FFF と 々（3005）。
+// 長音符 ー（30FC）と中黒 ・（30FB）は、それだけでは日本語と数えない。
 fn is_japanese(c: char) -> bool {
     matches!(
         c,
@@ -76,7 +80,8 @@ fn is_japanese(c: char) -> bool {
     )
 }
 
-// 属性のパスの最後の名前が test なら、テスト関数。#[test] も #[tokio::test] も当てはまる。last() は並びの最後の1つ。
+// 属性のパスの最後の名前が test で終わるか、rstest か test_case ならテスト関数。
+// #[test]・#[tokio::test]・#[tokio_test]・#[rstest]・#[test_case(..)] が当てはまる。last() は並びの最後の1つ。
 fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         let last = attr.path().segments.last();

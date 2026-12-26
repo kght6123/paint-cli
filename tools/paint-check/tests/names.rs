@@ -6,9 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 // 一時フォルダ。drop（変数が消えるとき）に、テストが途中で失敗しても中身ごと消す。
+// 一時フォルダ。Drop を実装すると、変数が消えるとき（テストが途中で失敗したときも）drop が呼ばれ、中身ごと消せる。
 struct TempDir(PathBuf);
 
 impl TempDir {
+    // Self は、いま実装している型（TempDir）。Self(...) で、タプル構造体を作る。
     fn new(label: &str) -> Self {
         Self(std::env::temp_dir().join(format!("{label}-{}", std::process::id())))
     }
@@ -18,9 +20,10 @@ impl TempDir {
     }
 }
 
+// Drop は、値が使われなくなるとき自動で呼ばれる処理を決めるトレイト。
 impl Drop for TempDir {
     fn drop(&mut self) {
-        // 消せなくても、テストの結果は変えない。
+        // let _ = で結果を捨てる。消せなくても、テストの結果は変えない。
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -132,7 +135,7 @@ mod tests {
 
 #[test]
 // temp_dir は OS の一時フォルダ。プロセス番号を付けて、ほかのテストと重ならないようにする。
-// 作って、書いて、検査して、消す。
+// 作って、書いて、検査する。消すのは TempDir の drop が受け持つ。
 fn testsフォルダの中のテストも見る() {
     let temp = TempDir::new("paint-check-names");
     let root = temp.path();
@@ -150,6 +153,7 @@ fn testsフォルダの中のテストも見る() {
 }
 
 #[test]
+// impl の中のメソッドも、#[test] が付いていれば名前を見る。
 fn impl_の中のテストも見る() {
     let source = "
 impl S {
@@ -166,6 +170,7 @@ impl S {
 }
 
 #[test]
+// trait の中の関数も同じ。
 fn トレイトの中のテストも見る() {
     let source = "
 trait T {
@@ -180,6 +185,7 @@ trait T {
 }
 
 #[test]
+// 属性の最後の名前が test で終わるもの（rstest、tokio_test）と、test_case も対象。
 fn rstest_と_test_case_と_tokio_test_も見る() {
     let source = "
 #[rstest]
@@ -201,6 +207,7 @@ fn helper() {}";
 }
 
 #[test]
+// ー（長音符）は、カタカナの前後に付けば日本語の名前の一部だが、それだけでは日本語に数えない。
 fn 長音符だけの名前は日本語に数えない() {
     let source = "
 #[test]
@@ -216,6 +223,7 @@ fn アー() {}";
 }
 
 #[test]
+// 々 と ゝ ゞ は、日本語の繰り返し記号。
 fn 繰り返し記号の名前は日本語に数える() {
     let source = "
 #[test]
