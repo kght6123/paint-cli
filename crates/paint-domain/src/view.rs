@@ -90,7 +90,9 @@ pub fn padded_bbox(bbox: Bbox, pad: u32, width: u32, height: u32) -> Result<Bbox
 /// 切り出す範囲から、出力の大きさと実際の倍率を決める。
 /// 倍率は scale と「長い辺が max_side に収まる倍率」の小さい方。出力の幅と高さは四捨五入して整数にし（最小 1）、scale_x と scale_y は丸めたあとの値で計算し直す。
 /// # Errors
+/// 切り出す範囲の幅か高さが 0 のとき、scale が 0 以下か有限でないとき、max_side が 0 か `MAX_SIDE_LIMIT` を超えるとき。
 pub fn plan_view(src: Bbox, scale: f64, max_side: u32) -> Result<ViewPlan, ViewError> {
+    // 幅か高さが 0 の範囲は、ここで断る（padded_bbox を通らずに呼ばれても、0 で割らない）。
     if src.w == 0 || src.h == 0 {
         return Err(ViewError::EmptyBbox);
     }
@@ -149,6 +151,7 @@ fn lanczos_taps(src_len: u32, out_len: u32) -> Taps {
         .collect()
 }
 
+// 重みの合計を 1 にそろえる。合計が 0 に近くて割れないときは、一番近い画素（nearest）だけを重み 1 にする。
 fn normalize(raw: Vec<(usize, f64)>, nearest: usize) -> Vec<(usize, f32)> {
     let total: f64 = raw.iter().map(|tap| tap.1).sum();
     if total.abs() < 1e-9 {
@@ -168,7 +171,7 @@ fn lanczos(x: f64) -> f64 {
     LANCZOS_REACH * libm::sin(pi_x) * libm::sin(pi_x / LANCZOS_REACH) / (pi_x * pi_x)
 }
 
-// 横に混ぜる。切り出した範囲の行ごとに、出力の幅の分だけ、線形・premultiplied の 4 値（赤・緑・青・透明度）を作って並べる。
+// 横に混ぜる。切り出した範囲の 1 行（row 行目）から、出力の幅の分だけ、線形・premultiplied の 4 値（赤・緑・青・透明度）を作って並べる。
 fn horizontal_row(src: &Image, plan: &ViewPlan, cols: &Taps, row: usize) -> Vec<f32> {
     let table = linear_table();
     let width = src.width() as usize;
@@ -193,6 +196,7 @@ fn horizontal_row(src: &Image, plan: &ViewPlan, cols: &Taps, row: usize) -> Vec<
 // 線形・premultiplied の 4 値から、sRGB の 8 ビットの画素 (r, g, b, a) に戻す。はみ出した値は 0.0〜1.0 に収め、透明度で割って straight に戻す。
 fn encode(pixel: &[f32]) -> [u8; 4] {
     let alpha = pixel[3].clamp(0.0, 1.0);
+    // 色を割るのは、丸める前の alpha（0.0〜1.0）。丸めたあとの alpha8 で割ると、透明度が低いほど色がずれる。
     let alpha8 = (alpha * 255.0).round() as u8;
     // 透明度が 0 の画素は、色に意味が無いので 0 にそろえる。
     if alpha8 == 0 {
@@ -202,7 +206,7 @@ fn encode(pixel: &[f32]) -> [u8; 4] {
     [color(pixel[0]), color(pixel[1]), color(pixel[2]), alpha8]
 }
 
-// 切り出した範囲が画像の中に収まっているか。収まっていなければエラーにする。
+// 切り出した範囲が画像の中に収まっているか。収まっていなければエラーにする。範囲の幅か高さが 0 の plan（手で作ったもの）も断る（0 で割らないため）。出力の大きさが 0 の plan は、画像を作るところで Empty になる。
 fn ensure_inside(src: &Image, plan: &ViewPlan) -> Result<(), ViewError> {
     let area = plan.src;
     if area.w == 0 || area.h == 0 {
@@ -216,15 +220,18 @@ fn ensure_inside(src: &Image, plan: &ViewPlan) -> Result<(), ViewError> {
     Ok(())
 }
 
-// Lanczos で混ぜる。横 → 縦の順に混ぜて、最後に sRGB の画素に戻す。
+// Lanczos で混ぜる。出力の行ごとに、必要な元の行だけを横に混ぜ（cache に覚える）、縦に混ぜて、すぐ sRGB の 8 ビットにする。
+// 出力の行が進むと、使う元の行も先へ進むので、もう使わない行は cache から捨てる。メモリに持つのは、窓の幅の分の行（縮小で約 6 × 倍率 + 1 行）だけ。
 fn lanczos_pixels(src: &Image, plan: &ViewPlan) -> Vec<u8> {
     let cols = lanczos_taps(plan.src.w, plan.out_w);
     let rows = lanczos_taps(plan.src.h, plan.out_h);
     let mut cache: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
     let mut pixels = Vec::with_capacity(plan.out_w as usize * plan.out_h as usize * 4);
     for taps in &rows {
+        // taps の先頭が一番小さい行番号（端で重なった分は同じ番号）。それより前の行は、もう使わない。split_off(&k) は、k 以上の行だけを返す。
         cache = cache.split_off(&taps[0].0);
         for &(row, _) in taps {
+            // entry(row).or_insert_with(..) は、まだ無いときだけ作って入れる。
             cache
                 .entry(row)
                 .or_insert_with(|| horizontal_row(src, plan, &cols, row));
@@ -285,6 +292,7 @@ fn sample_pixels(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Vec
     })
 }
 
+// 縦に混ぜる。出力の 1 行ぶん（幅 out_w）を、cache にある横に混ぜた行から作り、sRGB の 8 ビットにして pixels に足す。
 fn mix_row(
     cache: &BTreeMap<usize, Vec<f32>>,
     taps: &[(usize, f32)],
@@ -841,6 +849,8 @@ mod tests {
         assert_eq!(pixel(&out, 0, 0), [0, 0, 255, 255]);
     }
 
+    // 固定の値と比べる（縮小・拡大・半透明）。期待値は、別に書いた Python の実装（同じ式を倍精度で計算）の結果と一致することを確かめて固定した。
+    // 実装を変えて、出力のバイト列が 1 つでも変わったら落ちる（環境や版で結果が変わらないことの確認）。
     #[test]
     fn ランツォシュの縮小は固定の値と一致する() {
         let image = make(6, 2, |x, y| {
@@ -907,6 +917,7 @@ mod tests {
 
     #[test]
     fn 縦に並べても横に並べても同じ結果になる() {
+        // 横 1 行の画像と、同じ画素を縦 1 列に並べた画像を同じ倍率で変えると、結果の並びも同じになる（縦の混ぜ方が横と同じ式で、行の入れ替えで崩れない）。
         let value = |i: u32| {
             [
                 u8::try_from(i * 13 % 256).unwrap_or(0),
@@ -922,6 +933,7 @@ mod tests {
             let across = run(&row, whole(&row), scale, Sampling::Lanczos);
             let down = run(&column, whole(&column), scale, Sampling::Lanczos);
 
+            // 細い方の軸も同じ倍率で変わる（最小 1 px）ので、横の画像は 1 行目、縦の画像は 1 列目だけを比べる。
             let first_row: Vec<u8> = (0..across.width())
                 .flat_map(|x| pixel(&across, x, 0))
                 .collect();
