@@ -515,3 +515,17 @@ fn run() {
 
     assert_eq!(lines(source), [6]);
 }
+
+#[test]
+// ! で作った値は新しい値。! で書き換えても外は変わらない。
+fn 単項の否定で作った変数は自分の値() {
+    let source = "
+fn run(a: bool) -> bool {
+    let mut flag = !a;
+    flag = !flag;
+    let y = flag;
+    y
+}";
+
+    assert!(check(source).is_empty());
+}
