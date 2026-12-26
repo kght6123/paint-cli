@@ -298,6 +298,52 @@ fn a() {
 }
 
 #[test]
+fn マクロの中の理由の無い_expect_は違反する() {
+    let source = "
+fn a() {
+    wrap!(#[expect(dead_code)] fn b() {});
+    wrap!(#[expect(dead_code, reason = \"\")] fn c() {});
+    wrap!(#![expect] fn d() {});
+    wrap!(#[expect(dead_code, reason = \"テストだけで使う\")] fn e() {});
+}";
+
+    assert_eq!(lines(source), [3, 4, 5]);
+}
+
+#[test]
+fn マクロの中の_cfg_attr_の中も見る() {
+    let source = "
+macro_rules! m {
+    () => {
+        #[cfg_attr(test, allow(dead_code))]
+        fn a() {}
+    };
+}
+
+fn b() {
+    wrap!(#[cfg_attr(test, ignore)] fn c() {});
+    wrap!(#[cfg_attr(test, expect(dead_code))] fn d() {});
+    wrap!(#[cfg_attr(test, expect(dead_code, reason = \"テストだけで使う\"))] fn e() {});
+    wrap!(#[cfg_attr(test, derive(Debug))] struct S;);
+}";
+
+    assert_eq!(lines(source), [4, 10, 11]);
+}
+
+#[test]
+fn マクロの中の読めない属性は違反にしない() {
+    let source = "
+macro_rules! m {
+    ($meta:meta) => {
+        #[$meta]
+        fn a() {}
+    };
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
 // 文字列の中と、todo という名前の変数（todo != 1）は、違反にしない。
 fn マクロの中の文字列と_todo_という名前の変数は違反しない() {
     let source = "

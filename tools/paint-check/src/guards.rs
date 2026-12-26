@@ -9,7 +9,7 @@ use syn::visit::{self, Visit};
 use syn::punctuated::Punctuated;
 use syn::{
     Attribute, Block, ExprUnsafe, Ident, ImplItemFn, ItemFn, ItemImpl, ItemTrait, LitStr, Macro,
-    Meta, Signature, Token, TraitItemFn, UseName, UseRename, parse_file,
+    Meta, Signature, Token, TraitItemFn, UseName, UseRename, parse_file, parse2,
 };
 
 // 抜け道の検査の途中の状態。check.rs の Checker と同じ作り。
@@ -126,7 +126,6 @@ impl GuardChecker {
         }
     }
 
-    // # の次が [ ] か、! と [ ]（#![...]）のとき、中の最初の名前が allow か ignore なら違反。
     // [A, ..] は並びの先頭の形を取り出すパターン。.. は残り全部。_ は、それ以外。
     fn scan_attribute(&mut self, rest: &[TokenTree], line: usize) {
         let body = match rest {
@@ -134,16 +133,11 @@ impl GuardChecker {
             [TokenTree::Group(group), ..] => group,
             _ => return,
         };
-        let first = body.stream().into_iter().next();
 
         if body.delimiter() == Delimiter::Bracket
-            && let Some(TokenTree::Ident(name)) = first
-            && (name == "allow" || name == "ignore")
+            && let Ok(meta) = parse2::<Meta>(body.stream())
         {
-            self.report(
-                line,
-                format!("マクロの中の #[{name}] は使えません（コードを直してください）"),
-            );
+            self.check_meta(line, &meta);
         }
     }
 }

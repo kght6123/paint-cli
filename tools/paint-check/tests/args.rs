@@ -36,6 +36,14 @@ fn orderのあとに余分な引数があれば断る() {
 }
 
 #[test]
+fn guardsのあとに余分な引数があれば断る() {
+    let (code, stderr) = run(&["guards", "extra"]);
+
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("余分な引数: extra"), "{stderr}");
+}
+
+#[test]
 fn 知らない引数は断る() {
     let (code, stderr) = run(&["unknown"]);
 
