@@ -13,6 +13,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+// type は、型に別の名前を付ける。fn(&str, &str) -> ... は「関数の型」。
+// 順番の検査（check_source）とテスト名の検査（check_names）を、同じ scan に渡すために使う。
 type SourceCheck = fn(&str, &str) -> Result<Vec<Violation>, syn::Error>;
 
 // /// は次の項目の説明（ドキュメントコメント）。# Errors は「どんなとき Err を返すか」を書く見出し（clippy が求める）。
@@ -20,15 +22,18 @@ type SourceCheck = fn(&str, &str) -> Result<Vec<Violation>, syn::Error>;
 /// ディレクトリやファイルを読めなかったときに返す。
 // &Path は借りたパス。Vec<Violation> は、違反を並べた伸びる配列。
 pub fn check_dir(root: &Path) -> io::Result<Vec<Violation>> {
+    // false は、tests/ の中を見ない（テストは宣言の順番の対象外）。
     scan(root, false, check_source)
 }
 
 /// # Errors
 /// ディレクトリやファイルを読めなかったときに返す。
 pub fn check_test_names(root: &Path) -> io::Result<Vec<Violation>> {
+    // true は、tests/ の中も見る。テスト名の検査は、tests/ のテストも対象。
     scan(root, true, names::check_names)
 }
 
+// どちらの検査も、フォルダをたどって .rs を読むところは同じ。何を検査するかだけを check で受け取る。
 fn scan(root: &Path, with_tests: bool, check: SourceCheck) -> io::Result<Vec<Violation>> {
     // parent() は1つ上のフォルダで、Option。unwrap_or(既定) は、値があればそれ、無ければ既定。（unwrap と違い、止まらない）
     // 表示するパスを crates/... の形にするために使う。
@@ -42,7 +47,7 @@ fn scan(root: &Path, with_tests: bool, check: SourceCheck) -> io::Result<Vec<Vio
         // strip_prefix は、先頭の部分を取り除く。crates/... の形で表示するため。取り除けなければ、そのままのパス。
         let relative = path.strip_prefix(base).unwrap_or(&path);
         let shown = relative.display().to_string();
-        // check_source は、読めれば Ok(違反の並び)、構文として読めなければ Err。
+        // check は、読めれば Ok(違反の並び)、構文として読めなければ Err を返す。
         match check(&shown, &source) {
             // extend は、別の並びの中身を全部足す。
             Ok(found) => violations.extend(found),
@@ -66,7 +71,7 @@ fn rust_files(dir: &Path, with_tests: bool) -> io::Result<Vec<PathBuf>> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         // && は「かつ」。is_none_or(条件) は、値が無いか、あれば条件を満たすか。target（ビルドの置き場）は飛ばす。
-        // tests/ の中は、テストなので検査しない。
+        // target は飛ばす。tests/ は、with_tests が false のときだけ飛ばす。
         if path.is_dir()
             && path
                 .file_name()

@@ -2,15 +2,21 @@ use crate::check::Violation;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ItemFn, parse_file};
 
+// テスト名の検査の途中の状態。check.rs の Checker と同じ作り。
 struct NameChecker {
     file: String,
     violations: Vec<Violation>,
 }
 
+// Visit と 'ast の説明は check.rs。ここでは、関数だけを見る。
 impl<'ast> Visit<'ast> for NameChecker {
+    // ふつうの関数。mod の中の関数も、tests/ の関数も、ここに来る。
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        // sig は関数の宣言の部分（名前・引数・戻り値）。ident はその名前。日本語の名前も、そのまま文字になる。
         let name = node.sig.ident.to_string();
         let line = node.sig.ident.span().start().line;
+        // chars() は文字を1つずつ出す。any(is_japanese) は、1文字でも日本語なら true。関数をそのまま渡している。
+        // #[test] の関数だけを見る（補助関数は見ない）。
         if is_test_fn(&node.attrs) && !name.chars().any(is_japanese) {
             self.violations.push(Violation {
                 file: self.file.clone(),
@@ -20,6 +26,7 @@ impl<'ast> Visit<'ast> for NameChecker {
                 ),
             });
         }
+        // 関数の中にある関数も見るために、続きをたどる。
         visit::visit_item_fn(self, node);
     }
 }
@@ -38,6 +45,8 @@ pub fn check_names(file: &str, source: &str) -> Result<Vec<Violation>, syn::Erro
     Ok(checker.violations)
 }
 
+// char は1文字の型。範囲は '\u{3041}'..='\u{3096}' のように「ここからここまで」。'\u{...}' は文字を番号で書く書き方。
+// ひらがな 3041-3096、カタカナ 30A1-30FA と 31F0-31FF、漢字 3400-4DBF と 4E00-9FFF。
 fn is_japanese(c: char) -> bool {
     matches!(
         c,
@@ -49,6 +58,7 @@ fn is_japanese(c: char) -> bool {
     )
 }
 
+// 属性のパスの最後の名前が test なら、テスト関数。#[test] も #[tokio::test] も当てはまる。last() は並びの最後の1つ。
 fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         let last = attr.path().segments.last();

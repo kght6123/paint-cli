@@ -1,4 +1,5 @@
 use paint_check::check::Violation;
+// テスト名の検査のテスト。fixture（検査される側のコード）は、文字で渡す。
 use paint_check::check_test_names;
 use paint_check::names::check_names;
 use std::fs;
@@ -109,6 +110,8 @@ mod tests {
 }
 
 #[test]
+// temp_dir は OS の一時フォルダ。プロセス番号を付けて、ほかのテストと重ならないようにする。
+// 作って、書いて、検査して、消す。
 fn testsフォルダの中のテストも見る() {
     let root = std::env::temp_dir().join(format!("paint-check-names-{}", std::process::id()));
     fs::create_dir_all(root.join("crate/tests")).expect("作れる");
@@ -134,6 +137,7 @@ fn 本物のcratesとtoolsは今は違反が0件() {
 
     let shown: Vec<String> = crates
         .iter()
+        // chain は、2つの並びを続けて1つにする。
         .chain(&tools)
         .map(ToString::to_string)
         .collect();
