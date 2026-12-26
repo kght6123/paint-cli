@@ -364,7 +364,7 @@ fn remove_if_orphaned(dir: &Path) {
 // 作成から STALE_AFTER 以上たっているか。作った直後の持ち主が lock を取る前に、横取りしないため。
 // 最後に変えた時刻を作成時刻とみなす。lock には作ったあと何も書かない（書くと時刻が新しくなり、古さが分からなくなる）。
 // 時刻が未来のとき（時計が戻った、時刻を進めて作られた）は、経過時間を出せず Err になる。その場合は「古くない」として、消さない。
-fn is_old(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_old(meta: &fs::Metadata) -> bool {
     meta.modified()
         .ok()
         .and_then(|modified| modified.elapsed().ok())
