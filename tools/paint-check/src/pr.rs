@@ -5,12 +5,13 @@ use std::io;
 use std::path::Path;
 // Command は、外のプログラム（ここでは git）を動かす。paint-check は検査ツールなので、git を呼んでよい（domain ではない）。
 use std::process::Command;
-use syn::visit::{self, Visit};
-use syn::{Attribute, ImplItemFn, ItemFn, TraitItemFn, parse_file};
+use syn::visit::Visit;
+use syn::{Attribute, parse_file};
 
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
 const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
+const GUARDED_TABLES: &str = "[lints [workspace.lints [patch [replace [profile";
 const MAX_ADDED_LINES: usize = 300;
 
 // 見つけたもの1件。message は説明、label は通すために人が付けるラベル名。'static は、プログラムの最後まで生きる文字（直接書いた文字）。
@@ -50,9 +51,15 @@ impl Git<'_> {
     }
 
     // ある commit の、あるファイルの中身。無ければ（新しいファイルなど）空の文字。unwrap_or_default() は、Err なら空にする。
-    fn show(&self, rev: &str, path: &str) -> String {
+    fn show(&self, rev: &str, path: &str) -> io::Result<String> {
+        if self
+            .run(&["ls-tree", "--name-only", rev, "--", path])?
+            .is_empty()
+        {
+            return Ok(String::new());
+        }
+
         self.run(&["show", &format!("{rev}:{path}")])
-            .unwrap_or_default()
     }
 
     // ある commit にあるファイルの一覧（ls-tree）。
@@ -71,35 +78,16 @@ impl Git<'_> {
 }
 
 #[derive(Default)]
-// #[test] の関数の数を数える。derive(Default) で、count は 0 から始まる。
 struct TestCounter {
     count: usize,
 }
 
-// 属性の並びに #[test] の仲間があれば、1つ数える。is_test_fn は names.rs と同じ判定（tokio::test なども含む）。
-impl TestCounter {
-    fn add(&mut self, attrs: &[Attribute]) {
-        if is_test_fn(attrs) {
-            self.count += 1;
-        }
-    }
-}
-
 // Visit と 'ast の説明は check.rs。fn・impl のメソッド・trait のメソッドを、中の fn も含めてたどる。
 impl<'ast> Visit<'ast> for TestCounter {
-    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        self.add(&node.attrs);
-        visit::visit_item_fn(self, node);
-    }
-
-    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        self.add(&node.attrs);
-        visit::visit_impl_item_fn(self, node);
-    }
-
-    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
-        self.add(&node.attrs);
-        visit::visit_trait_item_fn(self, node);
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        if is_test_fn(std::slice::from_ref(node)) {
+            self.count += 1;
+        }
     }
 }
 
@@ -110,11 +98,17 @@ impl<'ast> Visit<'ast> for TestCounter {
 pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrReport> {
     // merge-base は、base と HEAD の共通の祖先。ここから HEAD までが、このPRの変更。
     // Git { ... }.run(...) は、値を作ってすぐメソッドを呼ぶ書き方。
+    if base.starts_with('-') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "base が - で始まっています",
+        ));
+    }
     let merge_base = Git {
         repo,
         base: String::new(),
     }
-    .run(&["merge-base", base, "HEAD"])?;
+    .run(&["merge-base", "--end-of-options", base, "HEAD"])?;
     let git = Git {
         repo,
         base: merge_base.trim().to_string(),
@@ -126,7 +120,7 @@ pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrRepo
         .collect();
     let mut findings = Vec::new();
 
-    findings.extend(config_finding(&git, &changed));
+    findings.extend(config_finding(&git, &changed)?);
     findings.extend(size_finding(&git)?);
     findings.extend(test_count_finding(&git)?);
     findings.extend(dependency_finding(&git, &changed)?);
@@ -141,30 +135,30 @@ pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrRepo
 
 // 検査の設定を触っていないか。設定ファイルの名前、ルート Cargo.toml の [workspace.lints]、acceptance.json の passes 以外。
 // then(|| ...) は、条件が true のときだけ Some(値) にする。|| は引数なしのクロージャ。
-fn config_finding(git: &Git, changed: &[String]) -> Option<Finding> {
+fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> {
     let mut hits: Vec<String> = changed
         .iter()
         .filter(|path| is_config_path(path))
         .cloned()
         .collect();
-    // touched は、そのファイルが変わっていて、かつ中身（lines で整えたあと）が base と HEAD で違うか。
-    // fn(&str) -> Vec<String> は「文字を受けて行の並びを返す関数」の型。
-    let touched = |path: &str, lines: fn(&str) -> Vec<String>| {
-        changed.iter().any(|name| name == path)
-            && lines(&git.show(&git.base, path)) != lines(&git.show("HEAD", path))
-    };
 
-    if touched("Cargo.toml", lints_lines) {
-        hits.push("Cargo.toml の [workspace.lints]".to_string());
-    }
-    if touched("acceptance.json", criteria_lines) {
-        hits.push("acceptance.json（passes 以外）".to_string());
+    for path in changed {
+        let (lines, note): (fn(&str) -> Vec<String>, &str) = if is_cargo_toml(path) {
+            (guarded_lines, "[lints]・[patch]・[replace]・[profile]")
+        } else if path == "acceptance.json" {
+            (criteria_lines, "passes 以外")
+        } else {
+            continue;
+        };
+        if lines(&git.show(&git.base, path)?) != lines(&git.show("HEAD", path)?) {
+            hits.push(format!("{path}（{note}）"));
+        }
     }
 
-    (!hits.is_empty()).then(|| Finding {
+    Ok((!hits.is_empty()).then(|| Finding {
         message: format!("検査の設定を触っています: {}", hits.join("、")),
         label: "allow-config",
-    })
+    }))
 }
 
 // PR が大きすぎないか。
@@ -214,6 +208,8 @@ fn is_config_path(path: &str) -> bool {
         || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
         || path.contains("/tests/golden/")
+        || path.ends_with(".cargo/config.toml")
+        || path.ends_with(".cargo/config")
 }
 
 // ファイル名が Cargo.toml か。
@@ -221,16 +217,17 @@ fn is_cargo_toml(path: &str) -> bool {
     path.rsplit('/').next() == Some("Cargo.toml")
 }
 
-// Cargo.toml の [workspace.lints...] の中の行（コメントと空行を除く）。ほかの場所の変更では変わらない。
-fn lints_lines(text: &str) -> Vec<String> {
-    let mut in_lints = false;
+fn guarded_lines(text: &str) -> Vec<String> {
+    let mut guarded = false;
     let mut lines = Vec::new();
 
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
-            in_lints = line.starts_with("[workspace.lints");
+            guarded = GUARDED_TABLES
+                .split(' ')
+                .any(|table| line.starts_with(table));
         }
-        if in_lints && !line.is_empty() && !line.starts_with('#') {
+        if (guarded || line.starts_with("lints")) && !line.is_empty() && !line.starts_with('#') {
             lines.push(line.to_string());
         }
     }
@@ -293,7 +290,7 @@ fn count_tests(git: &Git, rev: &str) -> io::Result<usize> {
         let in_scope = path.starts_with("crates/") || path.starts_with("tools/paint-check/");
         if in_scope
             && path.ends_with(".rs")
-            && let Ok(syntax) = parse_file(&git.show(rev, &path))
+            && let Ok(syntax) = parse_file(&git.show(rev, &path)?)
         {
             counter.visit_file(&syntax);
         }
@@ -308,7 +305,7 @@ fn dependency_names(git: &Git, rev: &str) -> io::Result<BTreeSet<String>> {
 
     for path in git.files(rev)? {
         if is_cargo_toml(&path) {
-            names.extend(names_in(&git.show(rev, &path)));
+            names.extend(names_in(&git.show(rev, &path)?));
         }
     }
 

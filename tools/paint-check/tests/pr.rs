@@ -109,6 +109,8 @@ fn 検査の設定ファイルを触ると赤() {
         "deny.toml",
         ".github/workflows/ci.yml",
         "tests/golden/a.txt",
+        ".cargo/config.toml",
+        ".cargo/config",
     ] {
         let repo = TempRepo::new("config", &[("a.txt", "1\n")], &[(name, "a = 1\n")]);
 
@@ -379,6 +381,73 @@ fn 基準の_ref_が無ければ失敗する() {
 fn base_の指定が無い呼び出しは使い方を出して失敗する() {
     let output = Command::new(env!("CARGO_BIN_EXE_paint-check"))
         .arg("pr")
+        .output()
+        .unwrap_or_else(|error| panic!("動かせません: {error}"));
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("使い方: paint-check pr --base"));
+}
+
+#[test]
+// クレートの Cargo.toml の [lints] を消す（ルートの lints を使わなくなる）と赤。lints の外の変更は通る。
+fn クレート側の_lints_を消すと赤() {
+    let base = "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n";
+    let no_lints = "[package]\nname = \"a\"\n";
+    let renamed = base.replace("\"a\"", "\"b\"");
+    let removed = TempRepo::new(
+        "crate-lints-removed",
+        &[("crates/a/Cargo.toml", base)],
+        &[("crates/a/Cargo.toml", no_lints)],
+    );
+    let other = TempRepo::new(
+        "crate-lints-renamed",
+        &[("crates/a/Cargo.toml", base)],
+        &[("crates/a/Cargo.toml", &renamed)],
+    );
+
+    let report = run(&removed, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-config"]);
+    assert!(report.failed[0].message.contains("crates/a/Cargo.toml"));
+    assert!(run(&other, &[]).failed.is_empty());
+}
+
+#[test]
+// [patch]・[replace]・[profile] は、依存の差し替えやビルドの設定。allow-config に決めた。
+fn patch_と_replace_と_profile_の変更は赤() {
+    let base = "[package]\nname = \"a\"\n";
+    for added in [
+        "[patch.crates-io]\nfoo = { path = \"../foo\" }\n",
+        "[replace]\n\"foo:1.0.0\" = { path = \"../foo\" }\n",
+        "[profile.release]\nopt-level = 0\n",
+    ] {
+        let head = format!("{base}\n{added}");
+        let repo = TempRepo::new("tables", &[("Cargo.toml", base)], &[("Cargo.toml", &head)]);
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-config"], "{added}");
+        assert!(run(&repo, &["allow-config"]).failed.is_empty());
+    }
+}
+
+#[test]
+// - で始まる base は、git のオプションと取り違えないよう、実行前に断る。
+fn 基準がハイフンで始まるなら断る() {
+    let repo = TempRepo::new("dash", &[("a.txt", "1\n")], &[("clippy.toml", "a = 1\n")]);
+
+    for base in ["--independent", "-x"] {
+        let result = check_pr(repo.path(), base, &[]);
+
+        assert!(result.is_err(), "{base}");
+    }
+}
+
+#[test]
+// 実行ファイルに --base --independent を渡すと、使い方を出して終了コード 1。
+fn base_にハイフン始まりを渡した呼び出しは使い方を出して失敗する() {
+    let output = Command::new(env!("CARGO_BIN_EXE_paint-check"))
+        .args(["pr", "--base", "--independent"])
         .output()
         .unwrap_or_else(|error| panic!("動かせません: {error}"));
 

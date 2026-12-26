@@ -93,7 +93,7 @@ fn run_pr(repo: &Path) -> ExitCode {
         .collect();
     // as_slice() は Vec を [T]（並びの借り）として見る。[flag, base] は、ちょうど2つの並びのパターン。if flag == ... は、条件が合うときだけその枝に入る（ガード）。
     let base = match args.as_slice() {
-        [flag, base] if flag == "--base" => base,
+        [flag, base] if flag == "--base" && !base.starts_with('-') => base,
         _ => {
             eprintln!("使い方: paint-check pr --base <git の ref>");
             return ExitCode::FAILURE;
