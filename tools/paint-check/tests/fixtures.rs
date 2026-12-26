@@ -281,3 +281,222 @@ fn run(n: i32) -> i32 {
 
     assert!(check(source).is_empty());
 }
+
+#[test]
+fn 同じ名前で作り直す前の書き込みは実行で_後の書き込みは中だけ() {
+    let source = "
+fn run(out: &mut Vec<i32>) {
+    out.push(1);
+    let mut out = Vec::new();
+    out.push(2);
+}";
+
+    assert_eq!(lines(source), [4]);
+}
+
+#[test]
+fn 引数と同じ名前で作り直した後の書き込みはローカル() {
+    let source = "
+fn run(out: &mut Vec<i32>) {
+    let mut out = Vec::new();
+    out.push(2);
+    let z = out.len();
+    z
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn 可変でない_let_で作り直した名前はローカルから外す() {
+    let source = "
+fn run(other: &mut Vec<i32>) {
+    let mut out = Vec::new();
+    out.push(1);
+    let out = other;
+    out.push(2);
+    let z = 1;
+}";
+
+    assert_eq!(lines(source), [7]);
+}
+
+#[test]
+fn 値が自分で作ったものでない再束縛はローカルから外す() {
+    let source = "
+fn run(other: &mut Vec<i32>) {
+    let mut out = Vec::new();
+    out.push(1);
+    let mut out = other;
+    out.push(2);
+    let z = 1;
+}";
+
+    assert_eq!(lines(source), [7]);
+}
+
+#[test]
+fn タプルで束縛し直した名前はローカルから外す() {
+    let source = "
+fn run(pair: (&mut Vec<i32>, i32)) {
+    let mut out = Vec::new();
+    out.push(1);
+    let (out, n) = pair;
+    out.push(n);
+    let z = 1;
+}";
+
+    assert_eq!(lines(source), [7]);
+}
+
+#[test]
+fn 内側のブロックで作り直した名前は外に漏れない() {
+    let source = "
+fn run(out: &mut Vec<i32>, flag: bool) {
+    if flag {
+        let mut out = Vec::new();
+        out.push(1);
+    }
+    let z = 1;
+    out.push(2);
+    let w = 1;
+}";
+
+    assert_eq!(lines(source), [9]);
+}
+
+#[test]
+fn ループの中で作り直した同名の変数は外の引数を変えない() {
+    let source = "
+fn run(out: &mut Vec<i32>, items: &[i32]) {
+    for item in items {
+        let mut out = Vec::new();
+        out.push(*item);
+        let z = 1;
+    }
+    let w = 1;
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn クロージャの中で作り直した同名の変数は外の引数を変えない() {
+    let source = "
+fn run(out: &mut Vec<i32>) {
+    let f = || {
+        let mut out = Vec::new();
+        out.push(1);
+        out
+    };
+    let z = 1;
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn 単項のマイナスで作った変数は自分の値() {
+    let source = "
+fn run() -> i32 {
+    let mut min = -1;
+    min += 1;
+    let y = min;
+    y
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn 参照を外した値は借りたものを指すのでローカルに数えない() {
+    let source = "
+fn run(r: &mut i32) {
+    let mut m = *r;
+    m += 1;
+    let y = 2;
+}";
+
+    assert_eq!(lines(source), [5]);
+}
+
+#[test]
+fn かっこで包んだ自分の値もローカルに数える() {
+    let source = "
+fn run() -> Vec<i32> {
+    let mut v = (Vec::new());
+    v.push(1);
+    let y = v;
+    y
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn トレイトの既定メソッドの中のローカルな操作は違反しない() {
+    let source = "
+trait T {
+    fn run(&self) -> usize {
+        let mut v = Vec::new();
+        v.push(1);
+        let n = v.len();
+        n
+    }
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn トレイトの既定メソッドの違反も見つける() {
+    let source = "
+trait T {
+    fn run(&self, store: &Store) {
+        store.save(1);
+        let x = 2;
+    }
+}";
+
+    assert_eq!(lines(source), [5]);
+}
+
+#[test]
+fn テスト用の_impl_は丸ごと対象外() {
+    let source = "
+#[cfg(test)]
+impl S {
+    fn run(&self, store: &Store) {
+        store.save(1);
+        let x = 2;
+    }
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn 型を付けて捨てた呼び出しも実行として数える() {
+    let source = "
+fn run(store: &Store) {
+    let _: () = store.save(1);
+    let x = 2;
+}";
+
+    assert_eq!(lines(source), [4]);
+}
+
+#[test]
+fn 入れ子の関数は外の関数のローカルを引き継がない() {
+    let source = "
+fn run() {
+    let mut out = Vec::new();
+    fn inner(out: &mut Vec<i32>) {
+        out.push(1);
+        let z = 1;
+    }
+    out.push(2);
+}";
+
+    assert_eq!(lines(source), [6]);
+}

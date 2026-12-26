@@ -1,16 +1,31 @@
 use std::collections::HashSet;
 // BinOp は二項演算（+= など）、Macro は マクロの呼び出し。
-use syn::{BinOp, Block, Expr, Macro, Pat, Stmt};
+use syn::visit::{self, Visit};
+use syn::{BinOp, Block, Expr, Local, Macro, Pat, PatIdent, Stmt, UnOp};
 
 // 自分で作った Vec や String の中身を変えるだけのメソッド名（空白で区切る）。
 // ここに無い名前（write_all など）は、外に書くかもしれないので「実行」と数える。
 const LOCAL_MUTATORS: &str = "append clear dedup extend extend_from_slice insert pop push push_back push_front push_str remove resize retain reverse sort sort_by sort_by_key swap_remove truncate";
 
 // 外を変えないマクロ。検証や、止めるだけのもの。println! や write! などは入れない（実行と数える）。
+const OWNED_METHODS: &str = "clone collect to_owned to_string to_vec";
+
 const PURE_MACROS: &str = "assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne format matches panic todo unimplemented unreachable vec";
 
-#[must_use]
 // 文が「関数の外を変える」なら true（＝実行）。locals は、この関数の中で作った変数の名前。
+#[derive(Default)]
+struct Bound {
+    names: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for Bound {
+    fn visit_pat_ident(&mut self, node: &'ast PatIdent) {
+        self.names.push(node.ident.to_string());
+        visit::visit_pat_ident(self, node);
+    }
+}
+
+#[must_use]
 pub fn stmt_writes(stmt: &Stmt, locals: &HashSet<String>) -> bool {
     match stmt {
         Stmt::Expr(expr, _) => expr_writes(expr, locals),
@@ -19,7 +34,7 @@ pub fn stmt_writes(stmt: &Stmt, locals: &HashSet<String>) -> bool {
         // let x = ...; のように名前に入れる let は、実行ではない（matches! が false になる）。
         Stmt::Local(local) => {
             let init = local.init.as_ref();
-            matches!(local.pat, Pat::Wild(_))
+            matches!(without_type(&local.pat), Pat::Wild(_))
                 && init.is_some_and(|init| expr_writes(&init.expr, locals))
         }
         // 中に書いた fn などは実行ではない。
@@ -27,14 +42,38 @@ pub fn stmt_writes(stmt: &Stmt, locals: &HashSet<String>) -> bool {
     }
 }
 
+pub fn declare(locals: &mut HashSet<String>, local: &Local) {
+    let mut bound = Bound::default();
+    bound.visit_pat(&local.pat);
+    for name in &bound.names {
+        locals.remove(name);
+    }
+    if let (Pat::Ident(ident), Some(init)) = (without_type(&local.pat), &local.init)
+        && ident.mutability.is_some()
+        && is_owned(&init.expr)
+    {
+        locals.insert(ident.ident.to_string());
+    }
+}
+
 fn block_writes(block: &Block, locals: &HashSet<String>) -> bool {
+    let mut scope = locals.clone();
+    let mut writes = false;
+
     // 中の文が1つでも実行なら、その { } は実行。
-    block.stmts.iter().any(|stmt| stmt_writes(stmt, locals))
+    for stmt in &block.stmts {
+        writes |= stmt_writes(stmt, &scope);
+        if let Stmt::Local(local) = stmt {
+            declare(&mut scope, local);
+        }
+    }
+
+    writes
 }
 
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "check.rs の is_owned と同じ理由（syn::Expr は non_exhaustive）"
+    reason = "syn::Expr は non_exhaustive で _ が必須。判定に関係する形だけを名前で書く"
 )]
 // 式の文が外を変えるか。設計書どおり、ローカルの変数だけを変えると分かるものだけ、宣言に入れる。
 fn expr_writes(expr: &Expr, locals: &HashSet<String>) -> bool {
@@ -116,7 +155,7 @@ fn macro_writes(mac: &Macro) -> bool {
 
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "check.rs の is_owned と同じ理由（syn::Expr は non_exhaustive）"
+    reason = "expr_writes と同じ理由（syn::Expr は non_exhaustive）"
 )]
 // a.b[0] の a を取り出す。根元が1つの名前でなければ None（保守的に、ローカルと認めない）。
 fn root_ident(expr: &Expr) -> Option<String> {
@@ -126,5 +165,30 @@ fn root_ident(expr: &Expr) -> Option<String> {
         Expr::Field(field) => root_ident(&field.base),
         Expr::Index(index) => root_ident(&index.expr),
         _ => None,
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "expr_writes と同じ理由（syn::Expr は non_exhaustive）"
+)]
+fn is_owned(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Call(_) | Expr::Macro(_) | Expr::Struct(_) | Expr::Array(_) => true,
+        Expr::Tuple(_) | Expr::Repeat(_) | Expr::Cast(_) | Expr::Binary(_) => true,
+        Expr::MethodCall(call) => has_word(OWNED_METHODS, &call.method.to_string()),
+        Expr::Path(path) => path.path.segments.len() > 1 || path.path.is_ident("None"),
+        Expr::Unary(unary) => matches!(unary.op, UnOp::Neg(_) | UnOp::Not(_)),
+        Expr::Paren(inner) => is_owned(&inner.expr),
+        Expr::Try(inner) => is_owned(&inner.expr),
+        _ => false,
+    }
+}
+
+fn without_type(pat: &Pat) -> &Pat {
+    if let Pat::Type(typed) = pat {
+        &typed.pat
+    } else {
+        pat
     }
 }
