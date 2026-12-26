@@ -15,6 +15,13 @@ struct Allowed {
 }
 
 // 実際の1つのクレート。名前と、Cargo.toml に書いてある依存を、自作と外部に分けたもの。
+#[derive(Debug, PartialEq)]
+enum Violation {
+    Unlisted { member: String },
+    Direction { from: String, to: String },
+    External { member: String, dep: String },
+}
+
 struct Member {
     name: String,
     internal: BTreeSet<String>,
@@ -30,6 +37,11 @@ fn members() -> Vec<Member> {
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap_or_else(|error| panic!("cargo metadata を動かせません: {error}"));
+    assert!(
+        output.status.success(),
+        "cargo metadata が失敗しました: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let json: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("cargo metadata の出力を読めません: {error}"));
     let packages = json["packages"].as_array().cloned().unwrap_or_default();
@@ -68,6 +80,7 @@ fn table() -> BTreeMap<String, Allowed> {
         fs::read_to_string(&path).unwrap_or_else(|error| panic!("許可表を読めません: {error}"));
     let mut table = BTreeMap::new();
     let mut current = String::new();
+    let mut seen = BTreeSet::new();
 
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
@@ -78,12 +91,13 @@ fn table() -> BTreeMap<String, Allowed> {
             .and_then(|rest| rest.strip_suffix(']'))
         {
             current = name.to_string();
-            table.insert(
-                current.clone(),
-                Allowed {
-                    internal: BTreeSet::new(),
-                    external: BTreeSet::new(),
-                },
+            let empty = Allowed {
+                internal: BTreeSet::new(),
+                external: BTreeSet::new(),
+            };
+            assert!(
+                table.insert(current.clone(), empty).is_none(),
+                "見出しが重複しています: {name}"
             );
         } else if let Some((key, list)) = line.split_once('=') {
             let items = list
@@ -97,6 +111,11 @@ fn table() -> BTreeMap<String, Allowed> {
             let entry = table
                 .get_mut(&current)
                 .unwrap_or_else(|| panic!("見出しの前の行: {line}"));
+            assert!(
+                seen.insert((current.clone(), key.trim().to_string())),
+                "キーが重複しています: [{current}] {}",
+                key.trim()
+            );
             match key.trim() {
                 "internal" => entry.internal = items,
                 "external" => entry.external = items,
@@ -112,32 +131,45 @@ fn table() -> BTreeMap<String, Allowed> {
 
 // 実際のクレートを許可表と比べて、違反を説明の文で返す。表に無いクレート、許されていない自作クレートへの依存、表に無い外部クレートを見つける。
 // let Some(..) = .. else { .. } は、Some でなければ else の中に入る。continue は次の繰り返しへ進む。
-fn violations(members: &[Member], table: &BTreeMap<String, Allowed>) -> Vec<String> {
+fn violations(members: &[Member], table: &BTreeMap<String, Allowed>) -> Vec<Violation> {
     let mut found = Vec::new();
 
     for member in members {
         let Some(allowed) = table.get(&member.name) else {
-            found.push(format!("{} が許可表にありません", member.name));
+            found.push(Violation::Unlisted {
+                member: member.name.clone(),
+            });
             continue;
         };
         for dep in member.internal.difference(&allowed.internal) {
-            found.push(format!(
-                "{} → {dep} は許可された向きではありません",
-                member.name
-            ));
+            found.push(Violation::Direction {
+                from: member.name.clone(),
+                to: dep.clone(),
+            });
         }
         for dep in member.external.difference(&allowed.external) {
-            found.push(format!(
-                "{} が許可表に無い外部クレート {dep} を使っています",
-                member.name
-            ));
+            found.push(Violation::External {
+                member: member.name.clone(),
+                dep: dep.clone(),
+            });
         }
     }
 
     found
 }
 
-// テスト用に、Member を作る。
+fn edges(table: &BTreeMap<String, Allowed>) -> BTreeSet<(String, String)> {
+    table
+        .iter()
+        .flat_map(|(from, allowed)| {
+            allowed
+                .internal
+                .iter()
+                .map(move |to| (from.clone(), to.clone()))
+        })
+        .collect()
+}
+
 fn member(name: &str, internal: &[&str], external: &[&str]) -> Member {
     let set = |names: &[&str]| names.iter().map(ToString::to_string).collect();
 
@@ -152,18 +184,21 @@ fn member(name: &str, internal: &[&str], external: &[&str]) -> Member {
 // cli→domain や web→infra のような、許可表に無い向きがあれば赤。
 fn 自作クレートの依存は許可表の向きだけ() {
     let found = violations(&members(), &table());
-    let internal: Vec<&String> = found.iter().filter(|line| line.contains('→')).collect();
+    let directions: Vec<&Violation> = found
+        .iter()
+        .filter(|violation| matches!(violation, Violation::Direction { .. }))
+        .collect();
 
-    assert!(internal.is_empty(), "{internal:#?}");
+    assert!(directions.is_empty(), "{directions:#?}");
 }
 
 #[test]
 // 新しい外部クレートを足したら、先に許可表（deps-allowed.toml）へ足す。表の変更は pr 検査で allow-config のラベルが要る。
 fn 外部クレートは許可表に載っているものだけ() {
     let found = violations(&members(), &table());
-    let external: Vec<&String> = found
+    let external: Vec<&Violation> = found
         .iter()
-        .filter(|line| line.contains("外部クレート"))
+        .filter(|violation| matches!(violation, Violation::External { .. }))
         .collect();
 
     assert!(external.is_empty(), "{external:#?}");
@@ -194,39 +229,50 @@ fn 許可表と実際のクレートの一覧が一致する() {
 }
 
 #[test]
-// 表そのものが、禁止の向き（cli→domain、web↔infra、domain→usecase、usecase→cli）を許していないことを確かめる。
-fn 許可表は逆向きと横向きの依存を許していない() {
-    let table = table();
-    let internal = |name: &str| {
-        table
-            .get(name)
-            .map(|allowed| allowed.internal.clone())
-            .unwrap_or_default()
-    };
+fn 許可表の自作クレート間の辺は決めた全体と完全に一致する() {
+    let expected: BTreeSet<(String, String)> = [
+        ("paint-cli", "paint-infra"),
+        ("paint-cli", "paint-usecase"),
+        ("paint-cli", "paint-web"),
+        ("paint-web", "paint-usecase"),
+        ("paint-infra", "paint-usecase"),
+        ("paint-usecase", "paint-domain"),
+    ]
+    .iter()
+    .map(|(from, to)| (from.to_string(), to.to_string()))
+    .collect();
 
-    assert!(!internal("paint-cli").contains("paint-domain"));
-    assert!(!internal("paint-web").contains("paint-infra"));
-    assert!(!internal("paint-infra").contains("paint-web"));
-    assert!(!internal("paint-domain").contains("paint-usecase"));
-    assert!(!internal("paint-usecase").contains("paint-cli"));
+    assert_eq!(edges(&table()), expected);
 }
 
 #[test]
 // わざと違反するクレートを作って、violations が3件とも見つけることを確かめる（赤になる確認）。
 fn 逆向きや横向きの依存と新しい外部クレートは違反として見つかる() {
-    let table = table();
     let bad = [
         member("paint-cli", &["paint-domain"], &[]),
         member("paint-web", &["paint-infra"], &[]),
         member("paint-domain", &[], &["rand"]),
     ];
 
-    let found = violations(&bad, &table);
+    let found = violations(&bad, &table());
 
-    assert_eq!(found.len(), 3, "{found:#?}");
-    assert!(found[0].contains("paint-cli → paint-domain"));
-    assert!(found[1].contains("paint-web → paint-infra"));
-    assert!(found[2].contains("paint-domain が許可表に無い外部クレート rand"));
+    assert_eq!(
+        found,
+        [
+            Violation::Direction {
+                from: "paint-cli".to_string(),
+                to: "paint-domain".to_string()
+            },
+            Violation::Direction {
+                from: "paint-web".to_string(),
+                to: "paint-infra".to_string()
+            },
+            Violation::External {
+                member: "paint-domain".to_string(),
+                dep: "rand".to_string()
+            },
+        ]
+    );
 }
 
 #[test]
@@ -234,5 +280,10 @@ fn 逆向きや横向きの依存と新しい外部クレートは違反とし�
 fn 許可表に無いクレートは違反として見つかる() {
     let found = violations(&[member("paint-new", &[], &[])], &table());
 
-    assert_eq!(found, ["paint-new が許可表にありません"]);
+    assert_eq!(
+        found,
+        [Violation::Unlisted {
+            member: "paint-new".to_string()
+        }]
+    );
 }
