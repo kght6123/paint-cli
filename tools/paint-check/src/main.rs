@@ -1,6 +1,6 @@
 // paint_check は、同じパッケージの lib.rs（ライブラリ側）。パッケージ名の - は _ になる。
 use paint_check::check::Violation;
-use paint_check::{check_dir, check_test_names};
+use paint_check::{check_dir, check_guards, check_test_names};
 // env は、実行時の引数や環境変数を扱うモジュール。
 use std::env;
 // io は入出力のモジュール。io::Error は入出力の失敗を表す型。
@@ -9,8 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-// cargo run -p paint-check で動く。引数なしなら、宣言の順番の検査とテスト名の検査をどちらも流す。
-// 引数 order なら順番だけ、names ならテスト名だけ。違反があれば終了コード 1。
+// cargo run -p paint-check で動く。引数なしなら、宣言の順番・テスト名・抜け道の3つの検査をすべて流す。
+// 引数 order なら順番だけ、names ならテスト名だけ、guards なら抜け道だけ。違反があれば終了コード 1。
 fn main() -> ExitCode {
     // args() は引数を順に出す。nth(1) は1番目（0番目は自分の名前）で、Option（無いかもしれない値）。
     let mode = env::args().nth(1);
@@ -20,18 +20,20 @@ fn main() -> ExitCode {
     // join は、パスの後ろにつなぐ。ここは、リポジトリの一番上になる。
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     // as_deref() は、Option<String> を Option<&str>（借りた文字）にする。
-    // パターンの中の | は「どちらか」。None（引数なし）か、order か names なら検査を流す。
-    // 条件つきの枝（ガード）。order か names のあとに余分な引数があれば、検査を流さず失敗にする。
+    // パターンの中の | は「どちらか」。None（引数なし）か、order か names か guards なら検査を流す。
+    // 条件つきの枝（ガード）。order か names か guards のあとに余分な引数があれば、検査を流さず失敗にする。
     let result = match mode.as_deref() {
         // extra.join(" ") は、余分な引数を空白でつないで1つの文にする。
-        None | Some("order" | "names") if !extra.is_empty() => Err(io::Error::other(format!(
-            "使い方: paint-check [order|names]（余分な引数: {}）",
-            extra.join(" ")
-        ))),
-        None | Some("order" | "names") => run(mode.as_deref(), &repo),
+        None | Some("order" | "names" | "guards") if !extra.is_empty() => {
+            Err(io::Error::other(format!(
+                "使い方: paint-check [order|names|guards]（余分な引数: {}）",
+                extra.join(" ")
+            )))
+        }
+        None | Some("order" | "names" | "guards") => run(mode.as_deref(), &repo),
         // io::Error::other(文) は、自分で決めた文を持つ io のエラーを作る。知らない引数は、ここで失敗にする。
         Some(other) => Err(io::Error::other(format!(
-            "使い方: paint-check [order|names]（知らない引数: {other}）"
+            "使い方: paint-check [order|names|guards]（知らない引数: {other}）"
         ))),
     };
     // 結果を、画面に出す文の並びにそろえる。Ok なら違反を1件1行、Err なら失敗を1行。
@@ -56,21 +58,26 @@ fn main() -> ExitCode {
 }
 
 // mode に合わせて検査を流す。順番の検査は crates/ だけ（tools/ は対象外）。
-// テスト名の検査は crates/ と tools/ の両方で、tests/ の中も見る。
+// テスト名と抜け道の検査は crates/ と tools/ の両方で、tests/ の中も見る。
 fn run(mode: Option<&str>, repo: &Path) -> io::Result<Vec<Violation>> {
     // canonicalize() は、.. などを解いた絶対パスにする（失敗するかもしれないので Result）。? は、Err ならその場で関数を抜けて、そのエラーを返す。
     let crates = repo.join("crates").canonicalize()?;
     let tools = repo.join("tools").canonicalize()?;
     let mut found = Vec::new();
 
-    // Option<&str> どうしは != で比べられる。names のときだけ、順番の検査を飛ばす。
-    if mode != Some("names") {
-        // extend は、別の並びの中身を全部足す。
+    // mode が None なら、3つとも流す。Some(名前) なら、その検査だけ。
+    // is_none_or(条件) は、値が無いか、あれば条件を満たすか。|m| m == "order" は closure（その場で書く名前の無い関数）。
+    // extend は、別の並びの中身を全部足す。
+    if mode.is_none_or(|m| m == "order") {
         found.extend(check_dir(&crates)?);
     }
-    if mode != Some("order") {
+    if mode.is_none_or(|m| m == "names") {
         found.extend(check_test_names(&crates)?);
         found.extend(check_test_names(&tools)?);
+    }
+    if mode.is_none_or(|m| m == "guards") {
+        found.extend(check_guards(&crates)?);
+        found.extend(check_guards(&tools)?);
     }
 
     Ok(found)

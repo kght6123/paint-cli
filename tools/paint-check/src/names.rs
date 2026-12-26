@@ -83,8 +83,9 @@ fn is_japanese(c: char) -> bool {
 
 // 属性のパスの最後の名前が test で終わるか、rstest か test_case ならテスト関数。
 // #[test]・#[tokio::test]・#[tokio_test]・#[rstest]・#[test_case(..)] が当てはまる。last() は並びの最後の1つ。
+// pub(crate) は、このクレートの中のほかのファイル（guards.rs）からも使えるが、外には出さない。
 // #[cfg_attr(条件, test)] のように、条件つきで付く属性の中も見る（is_test_meta が辿る）。
-fn is_test_fn(attrs: &[Attribute]) -> bool {
+pub(crate) fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| is_test_meta(&attr.meta))
 }
 
