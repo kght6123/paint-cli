@@ -3,9 +3,9 @@
 name: CI
 
 on:
-  # labeled と unlabeled を足してあるのは、あとからラベルを付けても pr-guard が流れ直すようにするため。
+  # ラベルの付け外し（labeled・unlabeled）では、この check を流さない。ラベルで流れ直すのは pr-guard.yml だけ。
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
@@ -39,37 +39,3 @@ jobs:
           rustup default "$version"
       - name: check.sh
         run: ./check.sh
-
-  # ジョブ2: PR のときだけ、PR の差分の検査（設定・大きさ・テスト数・依存）。ラベルがあれば、その検査は通す。
-  pr-guard:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      # ジョブ2は、ベース側（PR がマージされる先）の paint-check で、PR の作業ツリーを見る。PR 自身の paint-check は、PR が弱められるので信用しない。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          # 全部の履歴を取る（base との共通の祖先を求めるため）。
-          fetch-depth: 0
-          persist-credentials: false
-      # ベース側を base/ に取る。ref は、ベースのブランチ名。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.base_ref }}
-          path: base
-          persist-credentials: false
-      - name: Rust を入れる
-        run: |
-          version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          [ -n "$version" ] || { echo "rust-toolchain.toml の channel を読めません" >&2; exit 1; }
-          rustup toolchain install "$version" --profile minimal --no-self-update
-          rustup default "$version"
-      - name: PR の差分の検査
-        env:
-          # ${{ }} の値は、シェルに直接書かず、環境変数に入れて渡す。ブランチ名やラベル名にシェルの記号が入っていても、命令として動かない。
-          BASE_REF: ${{ github.base_ref }}
-          # join(..., ',') は、ラベル名をカンマでつなぐ（PAINT_PR_LABELS の形）。
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        # --manifest-path base/Cargo.toml は、ベース側のワークスペースで paint-check をビルドして動かす指定。動かす場所（いまのフォルダ）は PR の作業ツリーのまま。
-        # paint-check pr は、置いてある場所ではなく、いまのフォルダのリポジトリを見る。
-        run: PAINT_PR_LABELS="$PR_LABELS" cargo run -q --manifest-path base/Cargo.toml -p paint-check -- pr --base "origin/$BASE_REF"

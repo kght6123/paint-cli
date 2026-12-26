@@ -16,7 +16,7 @@ Paint CLI: エージェント向けの Rust 製レタッチ CLI。正本は GitH
 - `rust-toolchain.toml` Rust の版の固定。手元で版をそろえるには `~/.cargo/bin/cargo`（rustup の cargo）を使う
 - `deps-allowed.toml` 依存の許可表（`tools/paint-check/tests/deps.rs` が比べる）
 - `tests/` E2E とゴールデン画像
-- `.github/` CI（`workflows/ci.yml`）
+- `.github/` CI（`workflows/ci.yml` は check.sh、`workflows/pr-guard.yml` は PR の差分の検査。ベース側の paint-check を使う）
 
 ## 守ること
 - 1つの変更は 300 行（コメントとテストを除く）まで。1PR = 1コマンドか1部品
