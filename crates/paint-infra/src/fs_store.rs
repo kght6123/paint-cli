@@ -18,7 +18,7 @@ pub struct FsStore {
 }
 
 impl FsStore {
-    /// プロジェクトのフォルダに保存を組み立て始める。組み立ては .paint.tmp-<プロセス番号> で行い、commit で .paint にする。
+    /// プロジェクトのフォルダに保存を組み立て始める。組み立ては .paint.tmp-<プロセス番号>-<連番> で行い、commit で .paint にする。
     /// 途中で止まっても、壊れた .paint は残らない（確定前に捨てれば一時フォルダも消す）。
     /// # Errors
     /// すでに .paint があるとき、またはロックを取れないとき（`Error::Conflict`）、作れないとき。
@@ -94,9 +94,10 @@ impl Store for FsStore {
     }
 }
 
-// blob の置き場所を作る。ハッシュは 16 進の64文字だけ許す。../ などを含む名前で、.paint の外に書かれないようにする。
+// blob の置き場所を作る。ハッシュは小文字の 16 進（0-9 a-f）の64文字だけ許す。大文字は同じ blob の別名になってしまうので断る。../ などを含む名前で、.paint の外に書かれないようにする。
 fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
     // && は「かつ」。bytes() は文字をバイトにして並べ、all(条件) は全部が条件を満たすか。is_ascii_hexdigit は 0-9 a-f A-F か。
+    // matches!(値, 形) は、値がその形かを返す。b'0'..=b'9' は、文字 0 から 9 までの範囲（バイトで書く）。| は「または」。大文字の A-F は入れない。
     let is_hash = hash.len() == 64
         && hash
             .bytes()
@@ -256,6 +257,7 @@ mod tests {
     }
 
     #[test]
+    // "A" は 16 進として読めるが、blake3 の名前は小文字なので、大文字は断る。
     fn 大文字の16進の名前の_blob_は書かない() {
         let dir = TestDir::new("fs_store_upper_blob");
         let mut store = FsStore::create(dir.path()).expect("作れる");
@@ -267,6 +269,7 @@ mod tests {
     }
 
     #[test]
+    // 同じ project_dir に2つ続けて作る。名前に連番が付くので、後から作っても先の一時フォルダを消さない。
     fn 同じプロセスで並べて作っても先の作業中フォルダを消さない() {
         let dir = TestDir::new("fs_store_two_creates");
         let mut first = FsStore::create(dir.path()).expect("作れる");
@@ -323,6 +326,7 @@ mod tests {
         assert!(!dir.path().join(".paint/project.json.tmp").exists());
     }
 
+    // dir の中にある一時フォルダ（.paint.tmp-...）の一覧。
     fn temp_dirs(dir: &TestDir) -> Vec<String> {
         fs::read_dir(dir.path())
             .unwrap_or_else(|error| panic!("読めません: {error}"))

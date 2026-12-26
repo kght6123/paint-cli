@@ -122,8 +122,10 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     File::open(parent)?.sync_all()
 }
 
+/// 一時ファイルや一時フォルダの名前に付ける、「<プロセス番号>-<連番>」。呼ぶたびに違う値になる。
 #[must_use]
 pub fn unique_suffix() -> String {
+    // fetch_add(1) は、1 足して、足す前の値を返す。呼ぶたびに違う番号になる。
     let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
     format!("{}-{serial}", process::id())
 }
