@@ -24,3 +24,8 @@ paint-infra.workspace = true
 paint-usecase.workspace = true
 paint-web.workspace = true
 serde_json.workspace = true
+
+# [dev-dependencies] は、テストのときだけ使うクレート。
+[dev-dependencies]
+# png は、E2E（tests/e2e.rs）で入力の PNG を作るために使う。paint 本体は png を直接は使わない（読み書きは paint-infra）。
+png.workspace = true

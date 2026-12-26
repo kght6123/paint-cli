@@ -27,6 +27,8 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 21. **crates/paint-infra/src/{lib,fs_io,test_dir}.rs:** ファイルの読み書きの補助。`std::fs` と `std::io`、`Path` と `PathBuf`、`map_err`、`?` をまとめて使うクロージャ、一時ファイル経由の rename（`write_atomic`）、テスト用の一時フォルダと `Drop`。
 22. **crates/paint-infra/src/{project_json,fs_store}.rs:** 保存する JSON の形と、`.paint/` への保存。`json!`、`impl Trait for 型`（`Store` の実装）、`File::try_lock` の排他（`TryLockError`）、`OpenOptions`、保存の順番を支える作り方。
 23. **crates/paint-infra/src/png_codec.rs:** PNG の読み込み。外のクレート `png`、`Cursor`、`Option` の `filter` と `ok_or_else`、`as_chunks` と `flat_map`、色の種類ごとの `match`、`let .. else`、テストで PNG を作る補助。
+24. **crates/paint-cli/src/{commands.rs,main.rs の変更,failure.rs の変更}:** `paint init` の組み立て。`Subcommand` と `#[arg(long)]`、`match` の入れ子、`From` で `?` が Failure に変える、`println!`、本物の部品（paint-infra）を usecase に渡す。
+25. **crates/paint-cli/tests/e2e.rs:** 本物の `paint` を空の一時フォルダで動かす E2E。`current_dir`、`Drop` で片付ける、JSON を読む補助、`for` と範囲 `0..n`、`copy_from_slice`、`iter().map()`。
 
 ## よく出てくる記号
 

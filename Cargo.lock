@@ -272,6 +272,7 @@ dependencies = [
  "paint-infra",
  "paint-usecase",
  "paint-web",
+ "png",
  "serde_json",
 ]
 
