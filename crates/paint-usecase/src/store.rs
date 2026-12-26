@@ -60,6 +60,12 @@ pub trait Store {
     // Result<(), Error> の () は、成功しても返す値は無いという意味。
     fn append_log(&mut self, line: &LogLine) -> Result<(), Error>;
 
+    /// 組み立てた保存を確定する。init の最後（project.json のあと）に呼ぶ。
+    /// 確定の前に失敗したときは、できかけの保存を残さない。確定した後でだけ、本物の名前で見える。
+    /// # Errors
+    /// 確定できないとき。
+    fn commit(&mut self) -> Result<(), Error>;
+
     /// 画素を、ハッシュの名前で blobs に置く。
     /// # Errors
     /// 書き込めないとき。
