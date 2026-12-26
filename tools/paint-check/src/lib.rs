@@ -51,6 +51,7 @@ fn scan(root: &Path, with_tests: bool, check: SourceCheck) -> io::Result<Vec<Vio
     let mut violations = Vec::new();
 
     // ? は、Err ならその場で関数を抜けて、そのエラーを返す。Ok なら中の値を取り出す。
+    // 見本置き場の場所（絶対パス）。canonicalize() は、.. や記号リンクを解いた絶対パスにする。ok() は Err を None にして捨てる。
     let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
         .canonicalize()
@@ -104,6 +105,8 @@ fn rust_files(dir: &Path, with_tests: bool, sample: Option<&Path>) -> io::Result
     Ok(files)
 }
 
+// このフォルダが、見本置き場そのものか。同じ名前の tests/data が別のクレートにあっても、場所が違えば false。
+// is_ok_and(条件) は、Ok で、かつ中身が条件を満たすか。
 fn is_sample(path: &Path, sample: Option<&Path>) -> bool {
     sample.is_some_and(|sample| path.canonicalize().is_ok_and(|real| real == sample))
 }

@@ -209,6 +209,7 @@ fn a() -> &'static str {
 }
 
 #[test]
+// tests/ の中は見る。tests/data も、paint-check のもの以外は見る（ここで違反を隠せないように）。
 fn testsフォルダの中も見て_ほかのクレートの_tests_data_も見る() {
     let temp = TempDir::new("paint-check-guards");
     let root = temp.path();
@@ -232,6 +233,7 @@ fn testsフォルダの中も見て_ほかのクレートの_tests_data_も見�
 }
 
 #[test]
+// paint-check 自身の見本（tests/data/guards_bad.rs）は、違反を含むが、tools を検査しても出ない。
 fn paint_check_の見本置き場だけは見ない() {
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/guards_bad.rs");
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -248,6 +250,7 @@ fn paint_check_の見本置き場だけは見ない() {
 }
 
 #[test]
+// cfg_attr の中の expect も、理由が無ければ、空の理由でも違反。
 fn cfg_attr_の中の_expect_も理由を見る() {
     let source = "
 #[cfg_attr(test, expect(dead_code))]
@@ -263,6 +266,7 @@ fn c() {}";
 }
 
 #[test]
+// syn が木にしない、マクロの引数の中も見る。
 fn マクロの引数の中の書きかけも違反する() {
     let source = "
 fn a() {
@@ -276,6 +280,7 @@ fn a() {
 }
 
 #[test]
+// macro_rules! の本体の unsafe と、マクロの中の #[allow] と #![ignore]。
 fn マクロの本体の_unsafe_と_allow_も違反する() {
     let source = "
 macro_rules! m {
@@ -293,6 +298,7 @@ fn a() {
 }
 
 #[test]
+// 文字列の中と、todo という名前の変数（todo != 1）は、違反にしない。
 fn マクロの中の文字列と_todo_という名前の変数は違反しない() {
     let source = "
 fn a(todo: i32) {
@@ -305,6 +311,7 @@ fn a(todo: i32) {
 }
 
 #[test]
+// use std::todo as t; のような別名も、元の名前で見つける。
 fn use_で_todo_などを持ち込むのも違反する() {
     let source = "
 use std::todo as t;
