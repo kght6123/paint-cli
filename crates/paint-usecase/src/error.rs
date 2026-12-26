@@ -73,6 +73,7 @@ impl From<ImageError> for Error {
     }
 }
 
+// view の誤りも、頼み方の誤り（入力の誤り、終了コード2）にそろえる。Image の中身は、画像の型の変換に任せる。
 impl From<ViewError> for Error {
     fn from(error: ViewError) -> Self {
         match error {

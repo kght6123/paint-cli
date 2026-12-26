@@ -55,6 +55,7 @@ pub enum ViewError {
 type Taps = Vec<Vec<(usize, f32)>>;
 
 impl Sampling {
+    /// 引数や記録に使う名前から、拡大・縮小のやり方を選ぶ。知らない名前なら None。
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -64,6 +65,7 @@ impl Sampling {
         }
     }
 
+    /// 引数や記録に使う名前。from_name の逆。
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {

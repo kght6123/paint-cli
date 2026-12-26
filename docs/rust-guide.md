@@ -62,3 +62,4 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 | `Option<T>` | 値がある（`Some(値)`）か、無い（`None`） |
 | `&mut self` | メソッドを呼んだ値を、書き換える借り方 |
 34. **view の計算と色の変換（crates/paint-domain/src/{view,color}.rs）:** キャンバスの一部を切り出して拡大・縮小する計算。`f32`/`f64`（小数）、`as`（型の変換）、`const`、`type`（別名）、`(0..n).map(..).collect()`（範囲から作る）、`zip`・`iter_mut`、`BTreeMap` の `entry`・`split_off`（使い終わった行を捨てる）、`clamp`、`#[derive(Clone, Copy)]`。数学の関数は std ではなく `libm`（どの環境でも同じ結果）。色は線形に直し、透明度で重みづけ（premultiplied）してから混ぜる。
+35. **view のユースケース（crates/paint-usecase/src/view.rs、error.rs の `From<ViewError>`）:** 読む約束（`ProjectReader`）と記録の約束（`ViewSink`）だけを受け取るので、project.json とログは書き換えられない（`project_revision` は上がらない）。範囲と倍率は画像の大きさだけで決まるので、blob を読む前に断る。`..request()`（残りを別の値から引き継ぐ書き方）と `RefCell`（借りたままでも中身を書き換えられる入れ物。テストの偽物が呼ばれた記録を持つ）を使う。`pub(crate)` は、同じクレートの中だけに見せる。
