@@ -46,7 +46,7 @@ fn block_writes(block: &Block, locals: &HashSet<String>) -> bool {
 
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "syn::Expr は non_exhaustive で _ が必須。判定に関係する形だけを名前で書く"
+    reason = "check.rs の is_owned と同じ理由（syn::Expr は non_exhaustive）"
 )]
 // 式の文が外を変えるか。設計書どおり、ローカルの変数だけを変えると分かるものだけ、宣言に入れる。
 // 式の文が外を変えるか。設計書どおり、ローカルの変数だけを変えると分かるものだけ、宣言に入れる。
@@ -166,7 +166,7 @@ fn macro_writes(mac: &Macro) -> bool {
 
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "syn::Expr は non_exhaustive で _ が必須。判定に関係する形だけを名前で書く"
+    reason = "check.rs の is_owned と同じ理由（syn::Expr は non_exhaustive）"
 )]
 // a.b[0] の a を取り出す。根元が1つの名前でなければ None（保守的に、ローカルと認めない）。
 // a.b[0] の a を取り出す。根元が1つの名前でなければ None（保守的に、ローカルと認めない）。
