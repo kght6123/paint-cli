@@ -41,6 +41,7 @@ pub fn linear_to_oklab(linear: [f64; 3]) -> [f64; 3] {
     TO_OKLAB.map(|row| dot(row, lms))
 }
 
+/// 座標 (x, y) が、幅 width・高さ height の画像の中か確かめる。画素の番号なので、width と height ちょうどは外。画像を読む前に確かめるために、画像なしで呼べるようにしている。
 /// # Errors
 /// 座標が画像の外のとき。
 pub fn check_point(width: u32, height: u32, x: u32, y: u32) -> Result<(), PickError> {
@@ -67,6 +68,7 @@ pub fn pick(image: &Image, x: u32, y: u32) -> Result<Picked, PickError> {
     })
 }
 
+// 画素 (x, y) の先頭のバイトの位置。画像の外ならエラー。
 fn pixel_offset(image: &Image, x: u32, y: u32) -> Result<usize, PickError> {
     check_point(image.width(), image.height(), x, y)?;
     Ok((y as usize * image.width() as usize + x as usize) * 4)

@@ -28,7 +28,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export と view。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export と pick と view。
 enum Command {
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
@@ -40,6 +40,7 @@ enum Command {
         #[arg(long)]
         from: PathBuf,
     },
+    // Pick は、画像の 1 画素の色を sRGB・線形・OKLab で返す。位置で受け取る引数 x,y（paint pick 3,4）。
     Pick {
         #[arg(value_parser = commands::parse_point)]
         point: (u32, u32),

@@ -129,7 +129,9 @@ fn parse_digits(part: &str) -> Option<u32> {
     part.parse().ok()
 }
 
+/// 位置で受け取る座標 x,y（カンマで区切った 2 つの 0 以上の整数。空白や符号は許さない）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
 /// # Errors
+/// 2 つの整数でないとき。
 pub fn parse_point(text: &str) -> Result<(u32, u32), String> {
     let parts: Option<Vec<u32>> = text.split(',').map(parse_digits).collect();
     match parts.as_deref() {
@@ -148,7 +150,10 @@ pub fn parse_sampling(text: &str) -> Result<Sampling, String> {
         .ok_or_else(|| format!("lanczos か nearest を指定してください（受け取った値: {text}）"))
 }
 
+/// paint pick x,y: 画素 (x, y) の色を sRGB・線形・OKLab で標準出力に 1 行の JSON で出す。座標は 0 から数える。何も書かない。
 /// # Errors
+/// .paint が無い・blob が無い（3）、座標が画像の外（2）、blob の長さか中身が合わない（5）、ロックを取れない（4）、読めない（1）。
+// 読むだけなので、export と同じ読む側（FsReader、共有ロック）で開く。views への記録はしない。
 pub fn run_pick(x: u32, y: u32) -> Result<(), Failure> {
     let store = FsReader::open(Path::new("."))?;
     let result = pick(&store, x, y)?;
@@ -157,6 +162,7 @@ pub fn run_pick(x: u32, y: u32) -> Result<(), Failure> {
     Ok(())
 }
 
+// pick の結果の 1 行。linear と oklab は、小数 6 桁に丸める（計算の末尾の細かい誤差を出さない）。
 fn pick_line(result: &PickResult) -> Value {
     let picked = &result.picked;
     let [r, g, b] = picked.srgb;
@@ -175,6 +181,7 @@ fn pick_line(result: &PickResult) -> Value {
     })
 }
 
+// 小数 6 桁に丸める。+ 0.0 は、-0.0（符号つきのゼロ）を 0.0 にするため。
 fn round6(value: f64) -> f64 {
     (value * 1e6).round() / 1e6 + 0.0
 }

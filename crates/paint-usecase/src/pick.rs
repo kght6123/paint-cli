@@ -3,6 +3,7 @@ use crate::export::{expected_len, verified_image};
 use crate::store::{ImageRef, ProjectReader};
 use paint_domain::pick::{Picked, check_point, pick as pick_pixel};
 
+// 色を取った結果。座標と、その画素の色、取った時点の project_revision。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickResult {
     pub picked: Picked,
@@ -11,6 +12,10 @@ pub struct PickResult {
     pub y: u32,
 }
 
+/// 画像の (x, y) の画素の色を、sRGB・線形・OKLab で返す。読むだけで、何も書かない。
+/// 順番は、project.json を読む → 座標が画像の中か確かめる → blob を読む → ハッシュを確かめる → 色を取る。座標の誤りは、blob を読む前に断る。
+/// # Errors
+/// プロジェクトか blob が無いとき（3）、blob の中身がハッシュと違うとき（5）、座標が画像の外のとき（2）、project.json と blob が合わないとき（1）。
 pub fn pick(source: &impl ProjectReader, x: u32, y: u32) -> Result<PickResult, Error> {
     let project = source.read_project()?;
     let reference = &project.image;
@@ -28,6 +33,7 @@ pub fn pick(source: &impl ProjectReader, x: u32, y: u32) -> Result<PickResult, E
     })
 }
 
+// 座標が画像の中かを先に確かめてから、画素列の長さ（幅×高さ×4）を数える。外なら入力の誤り（2）。blob は読まない。
 fn checked_len(reference: &ImageRef, x: u32, y: u32) -> Result<usize, Error> {
     check_point(reference.width, reference.height, x, y).map_err(|_| {
         Error::InvalidInput(format!(
@@ -46,6 +52,7 @@ mod tests {
     use paint_domain::hash::blake3_hex;
     use std::cell::Cell;
 
+    // 読む側の偽物。read_blob に渡された長さを覚える。
     struct FakeSource {
         asked_len: Cell<Option<usize>>,
         blob: Vec<u8>,
@@ -63,6 +70,7 @@ mod tests {
         }
     }
 
+    // 2×1 画素。左は赤（不透明）、右は緑（透明度 10）。
     fn source() -> FakeSource {
         let pixels = vec![255, 0, 0, 255, 0, 255, 0, 10];
         FakeSource {

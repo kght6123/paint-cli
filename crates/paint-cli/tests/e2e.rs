@@ -1160,6 +1160,7 @@ fn 巨大な余白や幅でも_view_は画像の範囲に切り詰めて成功�
     );
 }
 
+// 先頭の画素 (0, 0) を不透明な赤にした、4×3 の見本。
 fn red_first_pixels() -> Vec<u8> {
     let mut pixels = sample_pixels();
     pixels[..4].copy_from_slice(&[255, 0, 0, 255]);
@@ -1167,6 +1168,7 @@ fn red_first_pixels() -> Vec<u8> {
 }
 
 #[test]
+// 赤 (255, 0, 0) の OKLab は、公開されている値（L=0.627955, a=0.224863, b=0.125846）。linear は 1, 0, 0。
 fn pick_は赤の画素を_srgb_線形_oklab_で標準出力に1行だけ出す() {
     let dir = Workdir::new("pick_red");
     init_sample(&dir, &red_first_pixels());
@@ -1195,6 +1197,7 @@ fn pick_は赤の画素を_srgb_線形_oklab_で標準出力に1行だけ出す(
 }
 
 #[test]
+// (1, 1) は 5 番目の画素（番号は y*幅+x）。値 105、透明度 128（半透明）。色は透明度を掛けずに返り、透明度は別の項目。
 fn pick_は座標の画素を選び透明度は色に掛けず別に返す() {
     let dir = Workdir::new("pick_alpha");
     init_sample(&dir, &sample_pixels());
@@ -1207,11 +1210,13 @@ fn pick_は座標の画素を選び透明度は色に掛けず別に返す() {
         serde_json::json!({ "r": 105, "g": 150, "b": 200 })
     );
     assert_eq!(line["alpha"], 128);
+    // 105 の線形は約 0.1413。透明度 128/255 を掛けた値ではない。
     let red = line["linear"]["r"].as_f64().unwrap_or_default();
     assert!((red - 0.1413).abs() < 1e-3);
 }
 
 #[test]
+// 右下の端 (3, 2) も取れる。透明度 0 の画素でも、色は保存されたまま返る（11 番目の画素。値 231、透明度 0）。
 fn pick_は画像の端の画素も取れる() {
     let dir = Workdir::new("pick_edge");
     init_sample(&dir, &sample_pixels());
@@ -1228,6 +1233,7 @@ fn pick_は画像の端の画素も取れる() {
 }
 
 #[test]
+// pick は読むだけ。.paint の中は 1 バイトも変わらず、views も作らない。
 fn pick_はプロジェクトを書き換えず_views_も作らない() {
     let dir = Workdir::new("pick_readonly");
     init_sample(&dir, &sample_pixels());
@@ -1292,6 +1298,7 @@ fn blob_が壊れていれば_pick_は終了コード5で何も出さない() {
 }
 
 #[test]
+// 画像の外の座標（幅 4・高さ 3 なので x は 0〜3、y は 0〜2）と、読めない書き方は、どれも引数の誤り（2）。何も出さず、何も書かない。
 fn pick_の座標の誤りは終了コード2で何も出さない() {
     let dir = Workdir::new("pick_bad_args");
     init_sample(&dir, &sample_pixels());
@@ -1316,6 +1323,7 @@ fn pick_の座標の誤りは終了コード2で何も出さない() {
 
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
+        // 書き方の誤りは usage、画像の外は invalid_input（どちらも終了コード 2）。
         let kind = error_json(&output)["error"]["kind"].clone();
         assert!(
             kind == "usage" || kind == "invalid_input",
