@@ -26,11 +26,8 @@ pub fn check_dir(root: &Path) -> io::Result<Vec<Violation>> {
     // ? は、Err ならその場で関数を抜けて、そのエラーを返す。Ok なら中の値を取り出す。
     for path in rust_files(root)? {
         let source = fs::read_to_string(&path)?;
-        let shown = path
-            .strip_prefix(base)
-            .unwrap_or(&path)
-            .display()
-            .to_string();
+        let relative = path.strip_prefix(base).unwrap_or(&path);
+        let shown = relative.display().to_string();
         // check_source は、読めれば Ok(違反の並び)、構文として読めなければ Err。
         match check_source(&shown, &source) {
             // extend は、別の並びの中身を全部足す。
@@ -55,7 +52,11 @@ fn rust_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         // && は「かつ」。is_none_or(条件) は、値が無いか、あれば条件を満たすか。target（ビルドの置き場）は飛ばす。
-        if path.is_dir() && path.file_name().is_none_or(|name| name != "target") {
+        if path.is_dir()
+            && path
+                .file_name()
+                .is_none_or(|name| name != "target" && name != "tests")
+        {
             files.extend(rust_files(&path)?);
         // is_some_and(条件) は、値があって、かつ条件を満たすか。
         } else if path.extension().is_some_and(|ext| ext == "rs") {

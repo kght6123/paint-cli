@@ -230,3 +230,55 @@ fn a() {
 
     assert_eq!(lines(source), [5]);
 }
+
+#[test]
+fn 型を付けた_let_mut_と_none_と定数で作った変数も宣言に入れてよい() {
+    let source = "
+fn run() -> usize {
+    let mut v: Vec<u8> = Vec::new();
+    let mut found = None;
+    let mut max = i32::MAX;
+    v.push(1);
+    found = Some(1);
+    max += 1;
+    let n = v.len();
+    n
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn 引数をそのまま受けた変数への書き込みは宣言に入れない() {
+    let source = "
+fn run(out: &mut Vec<i32>) {
+    let mut w = out;
+    w.push(1);
+    let x = 2;
+}";
+
+    assert_eq!(lines(source), [5]);
+}
+
+#[test]
+fn let_アンダースコアで捨てた呼び出しは実行として数える() {
+    let source = "
+fn run(store: &Store) {
+    let _ = store.save(1);
+    let x = 2;
+}";
+
+    assert_eq!(lines(source), [4]);
+}
+
+#[test]
+fn let_アンダースコアで捨てただけの値は実行に数えない() {
+    let source = "
+fn run(n: i32) -> i32 {
+    let _ = n;
+    let x = 2;
+    x
+}";
+
+    assert!(check(source).is_empty());
+}

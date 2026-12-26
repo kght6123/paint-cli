@@ -12,7 +12,7 @@ use syn::spanned::Spanned;
 // self は、syn::visit そのものを visit という名前で使う。Visit は「木を順にたどる」ためのトレイト。
 use syn::visit::{self, Visit};
 // syn の構造の型。Block は { } のまとまり、Stmt は文、Expr は式、Local は let の文、Pat は let の左側の形。
-use syn::{Attribute, Block, Expr, ImplItemFn, ItemFn, ItemMod, Local, Pat, Stmt};
+use syn::{Attribute, Block, Expr, ImplItemFn, ItemFn, ItemMod, Local, Meta, Pat, Stmt};
 
 // const は定数。[型; 個数] は、個数が決まった配列。
 // let mut x = a.clone() のように、新しい値を作るメソッド。x を変えても、もとの a は変わらない。
@@ -41,6 +41,7 @@ struct Checker {
 }
 
 // 関数の中の let を探して、locals に入れる名前を集める。
+#[derive(Default)]
 struct LocalFinder {
     names: HashSet<String>,
 }
@@ -58,13 +59,13 @@ impl Checker {
         for (index, stmt) in block.stmts.iter().enumerate() {
             // 最後の文で、; が無い式なら「返す」部分。matches! は、形が合えば true を返すマクロ。
             let tail = index == last && matches!(stmt, Stmt::Expr(_, None));
-            let line = stmt.span().start().line;
             // if let は、形が合うときだけ中身を取り出して実行する。Stmt::Local は let の文。
             if let Stmt::Local(local) = stmt {
                 self.check_local(local, executed);
-            // ! は「でない」。まだ実行が無く、この文が外を変えるなら、ここが最初の実行。
-            } else if !tail && executed.is_none() && stmt_writes(stmt, &self.locals) {
-                executed = Some(line);
+                // ! は「でない」。まだ実行が無く、この文が外を変えるなら、ここが最初の実行。
+            }
+            if !tail && executed.is_none() && stmt_writes(stmt, &self.locals) {
+                executed = Some(stmt.span().start().line);
             }
         }
     }
@@ -90,9 +91,7 @@ impl Checker {
 
     // 関数に入るとき、その関数の locals を作って入れ替える。古い locals を返すので、出るときに戻せる。
     fn enter(&mut self, block: &Block) -> HashSet<String> {
-        let mut finder = LocalFinder {
-            names: HashSet::new(),
-        };
+        let mut finder = LocalFinder::default();
 
         finder.visit_block(block);
 
@@ -145,7 +144,12 @@ impl<'ast> Visit<'ast> for LocalFinder {
     fn visit_local(&mut self, node: &'ast Local) {
         // let の左が mut の1つの名前で、右（値）があるとき。
         // if let に && で条件を続けて書ける（let chains。edition 2024 で使える）。
-        if let (Pat::Ident(ident), Some(init)) = (&node.pat, &node.init)
+        let pat = if let Pat::Type(typed) = &node.pat {
+            &*typed.pat
+        } else {
+            &node.pat
+        };
+        if let (Pat::Ident(ident), Some(init)) = (pat, &node.init)
             && ident.mutability.is_some()
             // 右の値が、この関数の中で新しく作る値のときだけ。
             && is_owned(&init.expr)
@@ -186,8 +190,8 @@ fn is_owned(expr: &Expr) -> bool {
         Expr::Lit(_) | Expr::Call(_) | Expr::Macro(_) | Expr::Struct(_) | Expr::Array(_) => true,
         Expr::Tuple(_) | Expr::Repeat(_) | Expr::Cast(_) | Expr::Binary(_) => true,
         Expr::MethodCall(call) => OWNED_METHODS.contains(&call.method.to_string().as_str()),
+        Expr::Path(path) => path.path.segments.len() > 1 || path.path.is_ident("None"),
         Expr::Try(inner) => is_owned(&inner.expr),
-        Expr::Paren(inner) => is_owned(&inner.expr),
         // _ は「それ以外」。
         _ => false,
     }
@@ -196,12 +200,9 @@ fn is_owned(expr: &Expr) -> bool {
 // &[T] は、T の並びを借りたもの。#[test] か #[cfg(test)] が付いているかを見る。
 fn is_test(attrs: &[Attribute]) -> bool {
     // any は、1つでも条件に合えば true。
-    attrs.iter().any(|attr| {
-        let cfg_test = attr.path().is_ident("cfg")
-            && attr
-                .meta
-                .require_list()
-                .is_ok_and(|list| list.tokens.to_string() == "test");
-        attr.path().is_ident("test") || cfg_test
+    attrs.iter().any(|attr| match &attr.meta {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) => list.path.is_ident("cfg") && list.tokens.to_string() == "test",
+        Meta::NameValue(_) => false,
     })
 }

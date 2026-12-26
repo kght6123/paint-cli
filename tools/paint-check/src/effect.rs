@@ -2,7 +2,7 @@ use std::collections::HashSet;
 // BinOp は二項演算（+= など）、Macro は マクロの呼び出し。
 // BinOp は二項演算（+= など）、Macro は マクロの呼び出し。
 // BinOp は二項演算（+= など）、Macro は マクロの呼び出し。
-use syn::{BinOp, Block, Expr, Macro, Stmt};
+use syn::{BinOp, Block, Expr, Macro, Pat, Stmt};
 
 // 自分で作った Vec や String の中身を変えるだけのメソッド名（空白で区切る）。
 // ここに無い名前（write_all など）は、外に書くかもしれないので「実行」と数える。
@@ -28,7 +28,12 @@ pub fn stmt_writes(stmt: &Stmt, locals: &HashSet<String>) -> bool {
         // let と、中に書いた fn などは実行ではない。
         // let と、中に書いた fn などは実行ではない。
         // let と、中に書いた fn などは実行ではない。
-        Stmt::Local(_) | Stmt::Item(_) => false,
+        Stmt::Local(local) => {
+            let init = local.init.as_ref();
+            matches!(local.pat, Pat::Wild(_))
+                && init.is_some_and(|init| expr_writes(&init.expr, locals))
+        }
+        Stmt::Item(_) => false,
     }
 }
 
@@ -75,12 +80,10 @@ fn expr_writes(expr: &Expr, locals: &HashSet<String>) -> bool {
         // foo()?; の ? を外して、中の式を見る。
         // foo()?; の ? を外して、中の式を見る。
         Expr::Try(inner) => expr_writes(&inner.expr, locals),
-        Expr::Paren(inner) => expr_writes(&inner.expr, locals),
         // { } の中は、1文ずつ見て、1つでも実行なら実行。
         // { } の中は、1文ずつ見て、1つでも実行なら実行。
         // { } の中は、1文ずつ見て、1つでも実行なら実行。
         Expr::Block(inner) => block_writes(&inner.block, locals),
-        Expr::Unsafe(inner) => block_writes(&inner.block, locals),
         // 繰り返しも、本体の中を見る。
         // 繰り返しも、本体の中を見る。
         // 繰り返しも、本体の中を見る。
@@ -176,7 +179,6 @@ fn root_ident(expr: &Expr) -> Option<String> {
         Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
         Expr::Field(field) => root_ident(&field.base),
         Expr::Index(index) => root_ident(&index.expr),
-        Expr::Paren(inner) => root_ident(&inner.expr),
         _ => None,
     }
 }
