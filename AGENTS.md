@@ -1,0 +1,26 @@
+# AGENTS.md（地図だけ）
+
+Paint CLI: エージェント向けの Rust 製レタッチ CLI。正本は GitHub kght6123/ToDo の Issue #207。
+
+## 読む順番
+1. `DESIGN.md` — 何を作るか（設計書）
+2. `docs/harness-design.md` — どう作るか（作り方の決まり）
+3. `docs/react-rules.md` — React の禁止リスト（フロントを作るときだけ）
+4. `docs/rust-guide.md` — Rust の読む順番と記号の表（学習用）
+5. `acceptance.json` — 合格基準。変えてよいのは `passes` だけ
+
+## 置き場所
+- `crates/` Rust の5クレート（paint-domain / usecase / infra / web / cli）
+- `tools/` 自作の検査
+- `check.sh` 手元と CI で同じ検査（書式 → 静的解析 → ユニット → 自作チェック）
+- `tests/` E2E とゴールデン画像
+- `.github/` CI
+
+## 守ること
+- 1つの変更は 300 行（コメントとテストを除く）まで。1PR = 1コマンドか1部品
+- テストの名前は全部日本語
+- 関数は「宣言 → 実行 → 返す」の順
+- `#[allow]`、`unwrap`（テスト以外）、`unsafe`、`todo!`、`dbg!`、`#[ignore]` は禁止
+- 検査の設定（`clippy.toml`、`check.sh`、CI など）を緩めない
+- コードとコメント（構文コメント）はコミットを分ける
+- 設計書と食い違うときは、設計書を変えずに報告する

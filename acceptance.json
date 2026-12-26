@@ -1,0 +1,16 @@
+{
+  "note": "合格基準。実装側が変えてよいのは passes だけ（設計書 §8）。",
+  "criteria": [
+    {"id": "A1", "design": "§8-1", "text": "Canvas と Viewport の往復誤差が 1e-9 以下", "passes": false},
+    {"id": "A2", "design": "§8-2", "text": "region の内外判定（被覆率 50% 以上を当たりとする）", "passes": false},
+    {"id": "A3", "design": "§8-3", "text": "--region 外（フェザー半径 ceil(3σ) 外）の画素差分が 8bit 出力後 0", "passes": false},
+    {"id": "A4", "design": "§8-4", "text": "sRGB 8bit の PNG 書き出しで、透過の縁に黒縁が出ない", "passes": false},
+    {"id": "A5", "design": "§8-5", "text": "空のディレクトリで --blobs を使うリプレイが一致し、blob 欠落は終了コード 3、改変は 5 で止まる", "passes": false},
+    {"id": "C1", "design": "§8 完了の条件1", "text": "9_retouch.py 相当（余分な指を布の写し貼りで消す）を CLI だけで再現", "passes": false},
+    {"id": "C2", "design": "§8 完了の条件2", "text": "10_retouch.py 相当（床の指と浮いた白い毛玉を消す）を CLI だけで再現", "passes": false},
+    {"id": "C3", "design": "§8 完了の条件3", "text": "顔の切り抜き → 外部で描き直し → --place で縮小して縁をぼかして戻す", "passes": false},
+    {"id": "B1", "design": "ハーネス §1", "text": "5クレートの依存の向きが許可表と一致する（逆向きはコンパイルエラー、cargo metadata のテストで確認）", "passes": false},
+    {"id": "B2", "design": "ハーネス §4", "text": "./check.sh が書式・静的解析・ユニット・自作チェックを1分以内で通す", "passes": false},
+    {"id": "B3", "design": "ハーネス §3", "text": "paint init → export のE2Eが、画素と終了コードを確かめて通る", "passes": false}
+  ]
+}
