@@ -1,11 +1,19 @@
 use crate::error::Error;
 use crate::store::{ImageRef, LogLine, Project, Store};
 
+// 新しく書く blob。名前（ハッシュ）と画素。
+// 'a は、借りた値が生きている長さの名前（ライフタイム）。hash と pixels は、呼ぶ側の持ち物を借りるだけで、コピーしない。
 pub struct NewBlob<'a> {
     pub hash: &'a str,
     pub pixels: &'a [u8],
 }
 
+/// 操作を1つ記録する。保存の順番は、blob → ログ（次の通し番号つき）→ project.json。
+/// 通し番号は、いまの last_seq に 1 を足したもの。project_revision も 1 上がる。
+/// # Errors
+/// 通し番号があふれるとき（`Error::Internal`。何も書かない）、保存に失敗したとき（そこから先は書かない）。
+// impl Store は「Store の約束を守る何か」。&mut は書き換える借り方。&[NewBlob<'_>] は、NewBlob の並び（スライス）を借りる。'_ は「借りる長さは推論に任せる」の意味。
+// impl FnOnce(u64) -> LogLine は「1回だけ呼べる、u64 を受け取って LogLine を返す関数」。通し番号を決めてから、ログの行を作らせるために渡す。
 pub fn record(
     store: &mut impl Store,
     project: &Project,
@@ -13,22 +21,28 @@ pub fn record(
     image: ImageRef,
     make_line: impl FnOnce(u64) -> LogLine,
 ) -> Result<Project, Error> {
+    // 通し番号を先に決める。あふれるなら、ここで抜けて、何も書かない。
     let seq = next_seq(project)?;
+    // project.json の新しい中身。last_seq は、これから書くログの行の通し番号と同じ。saturating_add は、あふれたら最大値で止まる足し算（revision は実際にはあふれない）。
     let next = Project {
         image,
         last_seq: seq,
         project_revision: project.project_revision.saturating_add(1),
     };
 
+    // for は、並びの要素を順に取り出して繰り返す。1) blob を全部書く。どれかが失敗したら、? でそこで抜ける。
     for blob in blobs {
         store.put_blob(blob.hash, blob.pixels)?;
     }
+    // 2) ログに1行足す。make_line(seq) で、通し番号つきの行を作る。
     store.append_log(&make_line(seq))?;
+    // 3) 最後に project.json。これが書けて初めて、「この操作は確定」になる。ここまでで止まっても、last_seq が古いままなので、起動時リカバリが後ろのログ行を捨てる。
     store.write_project(&next)?;
 
     Ok(next)
 }
 
+// いまの last_seq に 1 を足す。checked_add は、あふれたら None を返す足し算。ok_or_else は、None のときだけエラーを作る。
 fn next_seq(project: &Project) -> Result<u64, Error> {
     project
         .last_seq
@@ -51,6 +65,7 @@ mod tests {
     }
 
     impl FakeStore {
+        // 呼ばれた段を記録して、fail_on と同じ名前なら失敗を返す（init.rs のテストの偽物と同じ形）。
         fn step(&mut self, name: &'static str) -> Result<(), Error> {
             self.calls.push(name);
             if self.fail_on == Some(name) {
@@ -98,6 +113,7 @@ mod tests {
         }
     }
 
+    // 通し番号を受け取って Init の行を作る関数を返す。move は、image をクロージャの中へ移す指定。
     fn line(image: ImageRef) -> impl FnOnce(u64) -> LogLine {
         move |seq| LogLine::Init { image, seq }
     }
@@ -212,6 +228,7 @@ mod tests {
     }
 
     #[test]
+    // ..current() は、残りのフィールドを current() の値で埋める。
     fn 通し番号があふれるときは何も書かず内部エラーになる() {
         let mut store = FakeStore::default();
         let full = Project {

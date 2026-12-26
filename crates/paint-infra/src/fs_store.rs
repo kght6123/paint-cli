@@ -567,6 +567,7 @@ mod tests {
     }
 
     #[test]
+    // init で作ったあと、書く側で開き直して、record で2つ目の操作を足す。ログは「ヘッダ・init・足した操作」の3行になり、project.json の last_seq は 2 になる。
     fn 記録した操作はログの末尾に通し番号つきで足され_last_seq_が進む() {
         let dir = TestDir::new("fs_store_record");
         let mut created = FsStore::create(dir.path()).expect("作れる");
