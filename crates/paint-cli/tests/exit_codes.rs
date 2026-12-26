@@ -9,7 +9,7 @@ fn paint(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_paint"))
         .args(args)
         .output()
-        .expect("paint を起動できる")
+        .unwrap_or_else(|error| panic!("paint を起動できません: {error}"))
 }
 
 #[test]
@@ -23,6 +23,7 @@ fn 知らない引数は終了コード2でエラーを標準エラーに出す(
     // code() は Option<i32>。Some(値) は値がある、None はない（シグナルで終わったときなど）。
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+    assert_eq!(stderr.lines().count(), 1);
     assert_eq!(value["error"]["code"], 2);
     assert_eq!(value["error"]["kind"], "usage");
     assert!(
@@ -40,14 +41,16 @@ fn バージョン表示は終了コード0で標準出力に出る() {
 
     assert_eq!(output.status.code(), Some(0));
     // from_utf8_lossy は、読めない bytes があっても止まらず文字にする。
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "paint 0.1.0\n");
+    let expected = format!("paint {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     assert!(output.stderr.is_empty());
 }
 
 #[test]
-fn ヘルプ表示は終了コード0になる() {
+fn ヘルプ表示は終了コード0で標準出力に出る() {
     let output = paint(&["--help"]);
 
     assert_eq!(output.status.code(), Some(0));
+    assert!(!output.stdout.is_empty());
     assert!(output.stderr.is_empty());
 }
