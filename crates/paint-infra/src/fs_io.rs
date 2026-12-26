@@ -122,13 +122,19 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     File::open(parent)?.sync_all()
 }
 
+/// 一時ファイルや一時フォルダの名前に付ける、「<プロセス番号>-<連番>」。呼ぶたびに違う値になる。
+#[must_use]
+pub fn unique_suffix() -> String {
+    // fetch_add(1) は、1 足して、足す前の値を返す。呼ぶたびに違う番号になる。
+    let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{serial}", process::id())
+}
+
 // 一時ファイルの名前を作る。project.json なら project.json.tmp-<プロセス番号>-<連番>。
 // プロセス番号と連番で、他のプロセスや利用者のファイル（out.png.tmp など）とぶつからないようにする。
 fn temp_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
-    // fetch_add(1) は、1 足して、足す前の値を返す。呼ぶたびに違う番号になる。
-    let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
-    name.push(format!(".tmp-{}-{serial}", process::id()));
+    name.push(format!(".tmp-{}", unique_suffix()));
     PathBuf::from(name)
 }
 

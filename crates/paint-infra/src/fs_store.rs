@@ -1,4 +1,4 @@
-use crate::fs_io::{io_error, sync_parent, write_atomic};
+use crate::fs_io::{io_error, sync_parent, unique_suffix, write_atomic};
 use crate::project_json::{log_line_json, project_json};
 use paint_usecase::error::Error;
 use paint_usecase::store::{LogLine, Project, Store};
@@ -6,7 +6,6 @@ use paint_usecase::store::{LogLine, Project, Store};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process;
 
 // .paint/ フォルダへの保存（Store の実装）。dir は .paint の場所。
 // _lock はロックをかけたファイル。使わないが、持っている間だけロックが続くので、FsStore と一緒に持ち回る（先頭の _ は「使わない」印）。
@@ -19,14 +18,14 @@ pub struct FsStore {
 }
 
 impl FsStore {
-    /// プロジェクトのフォルダに保存を組み立て始める。組み立ては .paint.tmp-<プロセス番号> で行い、commit で .paint にする。
+    /// プロジェクトのフォルダに保存を組み立て始める。組み立ては .paint.tmp-<プロセス番号>-<連番> で行い、commit で .paint にする。
     /// 途中で止まっても、壊れた .paint は残らない（確定前に捨てれば一時フォルダも消す）。
     /// # Errors
     /// すでに .paint があるとき、またはロックを取れないとき（`Error::Conflict`）、作れないとき。
     // join は、パスをつなぐ。
     pub fn create(project_dir: &Path) -> Result<Self, Error> {
         let final_dir = project_dir.join(".paint");
-        let temp_dir = project_dir.join(format!(".paint.tmp-{}", process::id()));
+        let temp_dir = project_dir.join(format!(".paint.tmp-{}", unique_suffix()));
         let lock = create_layout(&final_dir, &temp_dir)?;
 
         // Self { 名前: 値, ... } で作る。dir は、いま書き込む場所（確定前は一時フォルダ）。pending は、確定したときの名前（Some なら、まだ確定していない）。
@@ -95,10 +94,14 @@ impl Store for FsStore {
     }
 }
 
-// blob の置き場所を作る。ハッシュは 16 進の64文字だけ許す。../ などを含む名前で、.paint の外に書かれないようにする。
+// blob の置き場所を作る。ハッシュは小文字の 16 進（0-9 a-f）の64文字だけ許す。大文字は同じ blob の別名になってしまうので断る。../ などを含む名前で、.paint の外に書かれないようにする。
 fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
     // && は「かつ」。bytes() は文字をバイトにして並べ、all(条件) は全部が条件を満たすか。is_ascii_hexdigit は 0-9 a-f A-F か。
-    let is_hash = hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit());
+    // matches!(値, 形) は、値がその形かを返す。b'0'..=b'9' は、文字 0 から 9 までの範囲（バイトで書く）。| は「または」。大文字の A-F は入れない。
+    let is_hash = hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     // ! は「でない」。
     if !is_hash {
         return Err(Error::Internal(format!("blob の名前が不正です: {hash}")));
@@ -171,7 +174,6 @@ mod tests {
     use paint_usecase::init::init;
     use paint_usecase::store::{ImageRef, LogLine, Project, Store};
     use std::fs::{self, File};
-    use std::process;
 
     // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
     fn project() -> Project {
@@ -255,6 +257,36 @@ mod tests {
     }
 
     #[test]
+    // "A" は 16 進として読めるが、blake3 の名前は小文字なので、大文字は断る。
+    fn 大文字の16進の名前の_blob_は書かない() {
+        let dir = TestDir::new("fs_store_upper_blob");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+
+        let result = store.put_blob(&"A".repeat(64), &[0]);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert!(!store.dir.join("blobs").join("A".repeat(64)).exists());
+    }
+
+    #[test]
+    // 同じ project_dir に2つ続けて作る。名前に連番が付くので、後から作っても先の一時フォルダを消さない。
+    fn 同じプロセスで並べて作っても先の作業中フォルダを消さない() {
+        let dir = TestDir::new("fs_store_two_creates");
+        let mut first = FsStore::create(dir.path()).expect("作れる");
+        first.put_blob(&"c".repeat(64), &[9]).expect("書ける");
+
+        let mut second = FsStore::create(dir.path()).expect("並べて作れる");
+
+        assert_eq!(temp_dirs(&dir).len(), 2);
+        assert_eq!(
+            fs::read(first.dir.join("blobs").join("c".repeat(64))).expect("残っている"),
+            [9]
+        );
+        first.commit().expect("先のほうは確定できる");
+        assert!(matches!(second.commit(), Err(Error::Conflict(_))));
+    }
+
+    #[test]
     fn ログは1行ずつ足されて改行で終わる() {
         let dir = TestDir::new("fs_store_log");
         let mut store = FsStore::create(dir.path()).expect("作れる");
@@ -294,9 +326,14 @@ mod tests {
         assert!(!dir.path().join(".paint/project.json.tmp").exists());
     }
 
-    // このテストのプロセスで使う一時フォルダの場所（名前に、プロセス番号が入る）。
-    fn temp_dir_of(dir: &TestDir) -> std::path::PathBuf {
-        dir.path().join(format!(".paint.tmp-{}", process::id()))
+    // dir の中にある一時フォルダ（.paint.tmp-...）の一覧。
+    fn temp_dirs(dir: &TestDir) -> Vec<String> {
+        fs::read_dir(dir.path())
+            .unwrap_or_else(|error| panic!("読めません: {error}"))
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".paint.tmp-"))
+            .collect()
     }
 
     // 1×1 画素の画像。init の入力に使う。
@@ -313,10 +350,11 @@ mod tests {
         store.put_blob(&"e".repeat(64), &[0]).expect("書ける");
 
         assert!(!dir.path().join(".paint").exists());
-        assert!(temp_dir_of(&dir).join("blobs").is_dir());
+        assert!(store.dir.join("blobs").is_dir());
+        assert_eq!(temp_dirs(&dir).len(), 1);
         store.commit().expect("確定できる");
         assert!(dir.path().join(".paint/blobs").is_dir());
-        assert!(!temp_dir_of(&dir).exists());
+        assert!(temp_dirs(&dir).is_empty());
     }
 
     #[test]
@@ -328,7 +366,7 @@ mod tests {
         drop(store);
 
         assert!(!dir.path().join(".paint").exists());
-        assert!(!temp_dir_of(&dir).exists());
+        assert!(temp_dirs(&dir).is_empty());
     }
 
     #[test]
@@ -360,7 +398,7 @@ mod tests {
 
         assert!(result.is_err());
         assert!(!dir.path().join(".paint").exists());
-        assert!(!temp_dir_of(&dir).exists());
+        assert!(temp_dirs(&dir).is_empty());
         let mut again = FsStore::create(dir.path()).expect("やり直せる");
         init(&mut again, "0.1.0", &one_pixel()).expect("やり直しで作れる");
     }
@@ -378,6 +416,6 @@ mod tests {
 
         assert!(matches!(result, Err(Error::Conflict(_))));
         assert!(dir.path().join(".paint/other").is_file());
-        assert!(!temp_dir_of(&dir).exists());
+        assert!(temp_dirs(&dir).is_empty());
     }
 }
