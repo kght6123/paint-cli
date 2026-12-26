@@ -111,6 +111,8 @@ fn 検査の設定ファイルを触ると赤() {
         ".github/workflows/ci.yml",
         "tests/golden/a.txt",
         ".cargo/config.toml",
+        "tools/paint-check/src/pr.rs",
+        "tools/paint-check/Cargo.toml",
         ".cargo/config",
     ] {
         let repo = TempRepo::new("config", &[("a.txt", "1\n")], &[(name, "a = 1\n")]);
@@ -454,6 +456,37 @@ fn base_にハイフン始まりを渡した呼び出しは使い方を出して
 
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("使い方: paint-check pr --base"));
+}
+
+#[test]
+// 実行ファイルは、置いてある場所ではなく、いまのフォルダのリポジトリを見る（CI は、ベース側でビルドした checker で PR の作業ツリーを見る）。
+// サブフォルダから動かしても、リポジトリの一番上を基準にして同じ結果になる。ラベルを渡せば、標準出力に通したことが出る。
+fn 実行ファイルはいまのフォルダのリポジトリを見る() {
+    let repo = TempRepo::new(
+        "cwd",
+        &[("crates/a/src/lib.rs", "#[test]\nfn a() {}\n")],
+        &[("clippy.toml", "a = 1\n"), ("crates/a/src/lib.rs", "")],
+    );
+    let sub = repo.path().join("crates/a");
+    let run_in = |dir: &Path, labels: &str| {
+        Command::new(env!("CARGO_BIN_EXE_paint-check"))
+            .current_dir(dir)
+            .env("PAINT_PR_LABELS", labels)
+            .args(["pr", "--base", "main"])
+            .output()
+            .unwrap_or_else(|error| panic!("動かせません: {error}"))
+    };
+
+    let red = run_in(repo.path(), "");
+    let red_sub = run_in(&sub, "");
+    let green = run_in(&sub, "allow-config,allow-test-decrease");
+
+    assert_eq!(red.status.code(), Some(1));
+    assert_eq!(red_sub.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&red.stderr).contains("allow-config"));
+    assert!(String::from_utf8_lossy(&red_sub.stderr).contains("allow-test-decrease"));
+    assert_eq!(green.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&green.stdout).contains("ラベル allow-config で通しました"));
 }
 
 // ROOT_CARGO（そのまま）に、lints を弱める表を、いろいろな見出しの書き方で足したもの。base の lints は消えていないので、行ごとの比べ方だと見逃す。
