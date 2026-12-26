@@ -33,7 +33,7 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 27. **crates/paint-infra/src/{project_json,fs_store,png_codec}.rs の足した部分:** `parse_project`（JSON の項目を取り出して型を確かめる）、`FsStore::open`（`.paint` が無ければ対象なし、ロックを取れなければ競合）、PNG の書き出し（`Encoder`、sRGB の印、ライフタイム `'a`）。
 28. **crates/paint-cli/src/{commands,main}.rs の足した部分と tests/e2e.rs の export のテスト:** `paint export out.png`（位置で受け取る引数）、書き出した PNG の画素を入力と比べる、blob を壊す・消す・ロックを持つ、といった E2E。
 29. **保存の確定と大きさの確認（fs_store.rs の `commit`・`Drop`・`check_len`、fs_io.rs の `write_atomic`・`read_file_limited`・`is_inside`、png_codec.rs の `buffer_size`・`to_eight`）:** 一時フォルダに組み立てて rename で確定する、`Drop` で後始末する、読む前に長さを見る、16 ビットを四捨五入で 8 ビットにする、出力先が `.paint` の中かを `canonicalize` で調べる。
-30. **読む側と書く側のロック（fs_store.rs の `FsReader`・`Lock`・`try_lock`）:** 書く側（`FsStore`）は排他ロック、読む側（`FsReader`）は共有ロックを取る。共有どうしは同時に持てるが、排他とは同時に持てない（取れなければ競合、終了コード4）。`enum` の形ごとに `match` で処理を分ける。
+30. **読む側と書く側のロック（fs_store.rs の `FsReader`・`Lock`・`try_lock`）:** 書く側（`FsStore`）は排他ロック、読む側（`FsReader`）は共有ロックを取る。共有どうしは同時に持てるが、排他とは同時に持てない（取れなければ競合、終了コード4）。共有は lock を読み取りだけで開き、無くても作らない（読むだけの paint が .paint の中を書き換えない）。`enum` の形ごとに `match` で処理を分ける。
 31. **操作の記録（record.rs の `record`・`NewBlob`）:** blob → ログ（通し番号 +1）→ project.json の順で書く部品。`impl FnOnce(u64) -> LogLine` で「通し番号を決めてから行を作る関数」を受け取る。`'a` は借りる長さの名前。
 
 ## よく出てくる記号

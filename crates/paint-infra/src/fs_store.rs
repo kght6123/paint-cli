@@ -275,17 +275,12 @@ fn create_error(dir: &Path, error: &io::Error) -> Error {
     io_error(&format!("{} を作れません", dir.display()), error)
 }
 
-// ロック用のファイル（.paint/lock）を開いて、try_lock で排他ロックを試す。
-// 排他ロックは、同時に1つの paint しか持てない。ファイルがあるかどうかではなく、OS のロックを見るので、paint が異常終了しても自動で外れる。
+// ロック用のファイル（.paint/lock）を開いて、種類（排他か共有）に合わせたロックを試す。
+// 排他ロックは、同時に1つの paint しか持てない。共有ロックは、何人でも同時に持てるが、排他とは同時に持てない。ファイルがあるかどうかではなく、OS のロックを見るので、paint が異常終了しても自動で外れる。
 fn lock_file(dir: &Path, lock: Lock) -> Result<File, Error> {
     let path = dir.join("lock");
-    let file = OpenOptions::new()
-        .create(true)
-        // truncate(false) は、すでにあっても中身を空にしない。write(true) は書き込みで開く（ロックに必要）。
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|error| io_error("lock を開けません", &error))?;
+    let file =
+        open_lock_file(&path, &lock).map_err(|error| io_error("lock を開けません", &error))?;
 
     // try_lock は、待たずにロックを試す。取れたら Ok(())、他が持っていたら WouldBlock、それ以外の失敗は Error。
     // TryLockError の形は2つとも書く（_ で残りを括らない）。
@@ -295,6 +290,20 @@ fn lock_file(dir: &Path, lock: Lock) -> Result<File, Error> {
             "別の paint が使用中です（lock を取れません）".to_string(),
         )),
         Err(TryLockError::Error(error)) => Err(io_error("lock を取れません", &error)),
+    }
+}
+
+// 排他のときは、無ければ作って、書き込みで開く。共有のときは、読み取りだけで開き、無くても作らない。
+fn open_lock_file(path: &Path, lock: &Lock) -> io::Result<File> {
+    match lock {
+        Lock::Exclusive => OpenOptions::new()
+            .create(true)
+            // truncate(false) は、すでにあっても中身を空にしない。write(true) は書き込みで開く（ロックに必要）。
+            .truncate(false)
+            .write(true)
+            .open(path),
+        // File::open は、読み取りだけで開く（無ければ失敗して、作らない）。flock 系のロックは、読み取りで開いたファイルでも取れる。
+        Lock::Shared => File::open(path),
     }
 }
 
@@ -555,6 +564,19 @@ mod tests {
         assert!(matches!(result, Err(Error::Conflict(_))));
         drop(writer);
         assert!(FsReader::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    // .paint はあるが lock だけ消えた状態。読み取り用は、書く側のように作り直さず、失敗する（読むだけの paint が .paint の中を書き換えない）。
+    fn lock_が無ければ読み取り用は作らずに対象なしで失敗する() {
+        let dir = TestDir::new("fs_reader_no_lock");
+        committed(&dir);
+        fs::remove_file(dir.path().join(".paint/lock")).expect("消せる");
+
+        let result = FsReader::open(dir.path());
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(!dir.path().join(".paint/lock").exists());
     }
 
     #[test]
