@@ -759,3 +759,20 @@ fn project_json_の幅か高さが0なら終了コード1で何も書かない()
         assert!(!dir.file("out.png").exists());
     }
 }
+
+#[test]
+fn 未確定のログ行があっても_export_はログを書き換えない() {
+    let dir = Workdir::new("export_keeps_log");
+    init_sample(&dir, &sample_pixels());
+    let mut log = fs::read(dir.file(".paint/log.ndjson")).expect("読める");
+    log.extend_from_slice(b"{\"type\":\"op\",\"seq\":9}\n{\"seq\":10");
+    fs::write(dir.file(".paint/log.ndjson"), &log).expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        fs::read(dir.file(".paint/log.ndjson")).expect("読める"),
+        log
+    );
+}
