@@ -17,9 +17,9 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 11. **tools/paint-check/src/lib.rs:** フォルダをたどって検査する。`pub mod`、`?`、`for`、`let mut`、`unwrap_or`、再帰。
 12. **tools/paint-check/src/check.rs:** 検査の本体。`struct` と `impl`、`derive(Default)`、`Visit`（木をたどる）、ライフタイム `'ast`、`matches!`、`mem::take`、`impl FnOnce`、`Meta` の `match`。
 13. **tools/paint-check/src/effect.rs:** 「実行（外を変える文）」かの判定。`match` の `|` と `_`、`match` のガード（`Expr::Binary(..) if …`）、`any`、定数の文字の表、`derive(Default)`、`if let` と `&&`、`let _ = 式;` の扱い、`let` の作り直し（`declare`）。
-14. **tools/paint-check/src/names.rs:** テスト名に日本語があるかの検査。`char` と範囲 `'a'..='z'`、`any`、`last()`、`ends_with`、`&Signature` を受ける共通の関数。`Visit` は check.rs で説明済み。
+14. **tools/paint-check/src/names.rs:** テスト名に日本語があるかの検査。`char` と範囲 `'a'..='z'`、`any`、`last()`、`ends_with`、`&Signature` を受ける共通の関数、`cfg_attr( )` の中を `Punctuated` で読んで自分を呼ぶ（再帰）。`Visit` は check.rs で説明済み。
 15. **tools/paint-check/src/guards.rs:** 抜け道の検査。`#[allow]`・`#[ignore]`・`todo!` などを木で見つける。`parse_nested_meta` とクロージャ、`TokenTree` の再帰と `match` のガード、`let Ok(..) = .. else`、スライスのパターン、`if let Some(..)`、`matches!`。`Visit` は check.rs で説明済み。
-16. **tools/paint-check/tests/fixtures.rs、dirs.rs、real_crates.rs、names.rs、guards.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。一時フォルダは `Drop` で片付ける。
+16. **tools/paint-check/tests/fixtures.rs、dirs.rs、real_crates.rs、names.rs、guards.rs、args.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。一時フォルダは `Drop` で片付ける。args.rs は、ビルドした実行ファイルを `Command` で動かして終了コードを確かめる。
 
 ## よく出てくる記号
 
