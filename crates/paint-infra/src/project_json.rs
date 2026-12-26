@@ -80,23 +80,48 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
 /// # Errors
 /// 確定している範囲に、JSON として読めない行があるとき（`Error::Internal`）。
 pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
-    // split_inclusive は、区切り（改行）を行の末尾に含めたまま、バイト列を行ごとに分ける。|byte| *byte == b'\n' は、改行かどうかを調べるクロージャ。
     let mut len = 0;
+    let mut last = 0;
     for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
-        // 改行で終わらない行（書き途中）か、last_seq より後ろの行が最初に出たところで止める。それより後ろは、有効な行に見えても、全部捨てる。
-        if !chunk.ends_with(b"\n") || is_unconfirmed(chunk, last_seq)? {
+        if !chunk.ends_with(b"\n") {
             break;
+        }
+        let seq = line_seq(chunk)?;
+        if seq.is_some_and(|seq| seq > last_seq) {
+            break;
+        }
+        if let Some(seq) = seq {
+            ensure_next(last, seq)?;
+            last = seq;
         }
         len += chunk.len();
     }
+    ensure_reaches(last, last_seq)?;
     Ok(len)
 }
 
-// その行が未確定か（通し番号が last_seq より大きいか）。通し番号の無い行（ヘッダ）は、確定済みとして残す。is_some_and は、Some のときだけ条件を調べる。
-fn is_unconfirmed(line: &[u8], last_seq: u64) -> Result<bool, Error> {
+fn line_seq(line: &[u8]) -> Result<Option<u64>, Error> {
     let value: Value = serde_json::from_slice(line)
         .map_err(|error| Error::Internal(format!("log.ndjson の行を読めません: {error}")))?;
-    Ok(value["seq"].as_u64().is_some_and(|seq| seq > last_seq))
+    Ok(value["seq"].as_u64())
+}
+
+fn ensure_next(last: u64, seq: u64) -> Result<(), Error> {
+    if last.checked_add(1) != Some(seq) {
+        return Err(Error::Internal(format!(
+            "log.ndjson の通し番号が続いていません（{last} の次が {seq}）"
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_reaches(last: u64, last_seq: u64) -> Result<(), Error> {
+    if last != last_seq {
+        return Err(Error::Internal(format!(
+            "log.ndjson の最後の通し番号 {last} が project.json の last_seq {last_seq} と合いません"
+        )));
+    }
+    Ok(())
 }
 
 fn check_format(value: &Value) -> Result<(), Error> {
@@ -292,17 +317,17 @@ mod tests {
     fn 改行で終わらない最後の行は確定していないので切る() {
         let log = b"{\"seq\":1}\n{\"seq\":2";
 
-        assert_eq!(confirmed_log_len(log, 9), Ok(b"{\"seq\":1}\n".len()));
+        assert_eq!(confirmed_log_len(log, 1), Ok(b"{\"seq\":1}\n".len()));
     }
 
     #[test]
     fn 空のログは長さ0() {
-        assert_eq!(confirmed_log_len(b"", 5), Ok(0));
+        assert_eq!(confirmed_log_len(b"", 0), Ok(0));
     }
 
     #[test]
     fn 確定している範囲の壊れた行は内部エラーになる() {
-        let result = confirmed_log_len(b"{\"seq\":1}\nnot json\n", 9);
+        let result = confirmed_log_len(b"{\"seq\":1}\nnot json\n", 1);
 
         assert!(matches!(result, Err(Error::Internal(_))));
     }
@@ -312,5 +337,33 @@ mod tests {
         let log = b"{\"seq\":1}\n{\"seq\":2}\nnot json\n";
 
         assert_eq!(confirmed_log_len(log, 1), Ok(b"{\"seq\":1}\n".len()));
+    }
+
+    #[test]
+    fn 通し番号が欠けているログは内部エラーになる() {
+        let result = confirmed_log_len(b"{\"seq\":1}\n{\"seq\":3}\n", 3);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 通し番号が重なっているログは内部エラーになる() {
+        let result = confirmed_log_len(b"{\"seq\":1}\n{\"seq\":1}\n", 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 通し番号が1から始まらないログは内部エラーになる() {
+        let result = confirmed_log_len(b"{\"seq\":2}\n", 2);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 最後の通し番号が_last_seq_に届かないログは内部エラーになる() {
+        let result = confirmed_log_len(b"{\"type\":\"header\"}\n{\"seq\":1}\n", 2);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
     }
 }

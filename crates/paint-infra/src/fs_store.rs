@@ -149,6 +149,7 @@ impl Store for FsStore {
             }
             Ok(())
         };
+        reject_log_link(&path)?;
         append().map_err(|error| io_error(&context, &error))
     }
 
@@ -187,8 +188,21 @@ fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     Ok(())
 }
 
+fn reject_log_link(path: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(Error::Internal(format!(
+            "{} はリンクです（.paint の外を指せてしまうので使いません）",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error("log.ndjson を調べられません", &error)),
+    }
+}
+
 // log.ndjson を読む。無ければ None（まだ何も書いていない）。
 fn read_log(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    reject_log_link(path)?;
     // match の腕の if は「ガード」。エラーの種類が NotFound のときだけ、None（無い）にする。ErrorKind は種類が増えるので、== で1つだけ比べる。
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -201,7 +215,9 @@ fn read_log(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 fn truncate(path: &Path, len: usize) -> io::Result<()> {
     // set_len は、ファイルの大きさを変える（短くすれば、後ろが切り落とされる）。sync_all で、ディスクに書き出させる。u64::try_from は usize を u64 に直す（入らなければ最大値）。
     let file = OpenOptions::new().write(true).open(path)?;
-    file.set_len(u64::try_from(len).unwrap_or(u64::MAX))?;
+    let len =
+        u64::try_from(len).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    file.set_len(len)?;
     file.sync_all()
 }
 
@@ -795,6 +811,67 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, [None, Some(1), Some(2)]);
+    }
+
+    fn link_log_to_outside(dir: &TestDir) -> (std::path::PathBuf, Vec<u8>) {
+        let outside = dir.path().join("outside.ndjson");
+        let content = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":2}\n".to_vec();
+        fs::write(&outside, &content).unwrap_or_else(|error| panic!("書けません: {error}"));
+        let log = dir.path().join(".paint/log.ndjson");
+        fs::remove_file(&log).unwrap_or_else(|error| panic!("消せません: {error}"));
+        std::os::unix::fs::symlink(&outside, &log)
+            .unwrap_or_else(|error| panic!("リンクを作れません: {error}"));
+        (outside, content)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ログがリンクなら切り詰めず内部エラーで外のファイルは変わらない() {
+        let dir = TestDir::new("fs_log_link_truncate");
+        let first = initialized(&dir);
+        let (outside, content) = link_log_to_outside(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.discard_unconfirmed(first.last_seq);
+
+        assert!(matches!(&result, Err(Error::Internal(m)) if m.contains("リンク")));
+        assert_eq!(fs::read(outside).expect("読める"), content);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ログがリンクなら追記せず内部エラーで外のファイルは変わらない() {
+        let dir = TestDir::new("fs_log_link_append");
+        let first = initialized(&dir);
+        let (outside, content) = link_log_to_outside(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.append_log(&LogLine::Init {
+            image: first.image,
+            seq: 2,
+        });
+
+        assert!(matches!(&result, Err(Error::Internal(m)) if m.contains("リンク")));
+        assert_eq!(fs::read(outside).expect("読める"), content);
+    }
+
+    #[test]
+    fn 確定範囲に壊れた行があれば_record_は内部エラーでログは変わらない() {
+        let dir = TestDir::new("fs_record_broken_log");
+        let first = initialized(&dir);
+        let path = dir.path().join(".paint/log.ndjson");
+        let broken = format!("{}\nnot json\n{}\n", log_lines(&dir)[0], log_lines(&dir)[1]);
+        fs::write(&path, &broken).expect("書ける");
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+        let image = first.image.clone();
+
+        let result = record(&mut store, &first, &[], image.clone(), |seq| {
+            LogLine::Init { image, seq }
+        });
+        drop(store);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert_eq!(fs::read_to_string(&path).expect("読める"), broken);
     }
 
     #[test]
