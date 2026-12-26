@@ -3,6 +3,7 @@
 name: CI
 
 on:
+  # ラベルの付け外し（labeled・unlabeled）では、この check を流さない。ラベルで流れ直すのは pr-guard.yml だけ。
   pull_request:
     types: [opened, synchronize, reopened]
   push:
