@@ -45,7 +45,7 @@ pub trait ProjectReader {
     /// ハッシュの名前の blob を読む。中身が名前と合うかは、使う側（export）が確かめる。
     /// # Errors
     /// blob が無いとき（`Error::NotFound`）、読めないとき。
-    fn read_blob(&self, hash: &str) -> Result<Vec<u8>, Error>;
+    fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error>;
 
     /// project.json を読む。
     /// # Errors

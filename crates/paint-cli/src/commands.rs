@@ -1,11 +1,12 @@
 // crate:: は、このクレート（paint-cli）の一番上から数えたパス。
 use crate::failure::Failure;
 // paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。read_file_limited は、読む前にファイルの大きさを見る。
-use paint_infra::fs_io::{read_file_limited, write_atomic};
+use paint_infra::fs_io::{is_inside, read_file_limited, write_atomic};
 use paint_infra::fs_store::FsStore;
 use paint_infra::png_codec::PngCodec;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::codec::ImageCodec;
+use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::init::init;
 use paint_usecase::store::Project;
@@ -38,6 +39,16 @@ pub fn run_init(from: &Path) -> Result<(), Failure> {
 }
 
 // init の結果の1行。Value は JSON の値の型。組み立てと表示を分けて、組み立てだけを単体で確かめられるようにしている。
+fn checked_output(out: &Path) -> Result<&Path, Failure> {
+    if is_inside(out, Path::new(".paint")) {
+        return Err(Failure::Usecase(Error::InvalidInput(format!(
+            "出力先 {} は .paint の中です。.paint の外に書いてください",
+            out.display()
+        ))));
+    }
+    Ok(out)
+}
+
 fn init_line(project: &Project) -> Value {
     json!({
         "command": "init",
@@ -53,6 +64,7 @@ fn init_line(project: &Project) -> Value {
 /// .paint が無い・blob が無い（3）、blob の中身がハッシュと違う（5）、ロックを取れない（4）、読めない・書けない（1）。
 // 順番は、開く（ロックを取る）→ 読んで確かめて PNG にする → ファイルに書く。確かめに失敗したら、出力のファイルは作らない。
 pub fn run_export(out: &Path) -> Result<(), Failure> {
+    let out = checked_output(out)?;
     // export は読むだけなので、let mut ではなく let（書き換えない）。
     let store = FsStore::open(Path::new("."))?;
     // &store は、読む約束 ProjectReader を満たす値として渡す。

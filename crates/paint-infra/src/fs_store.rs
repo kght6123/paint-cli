@@ -64,9 +64,10 @@ impl Drop for FsStore {
 // 読む約束（usecase が決めた）を、ファイルで実装する。
 impl ProjectReader for FsStore {
     // blob_path で名前を確かめてから読む（project.json が書き換えられていても、.paint の外は読まない）。
-    fn read_blob(&self, hash: &str) -> Result<Vec<u8>, Error> {
+    fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
         let path = blob_path(&self.dir, hash)?;
 
+        check_len(&path, expected_len)?;
         read_file(&path)
     }
 
@@ -138,6 +139,19 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
 }
 
 // 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
+fn check_len(path: &Path, expected_len: usize) -> Result<(), Error> {
+    let context = format!("{} を調べられません", path.display());
+    let len = fs::metadata(path)
+        .map_err(|error| io_error(&context, &error))?
+        .len();
+    if len != u64::try_from(expected_len).unwrap_or(u64::MAX) {
+        return Err(Error::HashMismatch(format!(
+            "blob の長さが project.json と合いません（期待 {expected_len} バイト、実際 {len} バイト）"
+        )));
+    }
+    Ok(())
+}
+
 fn create_layout(final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
     ensure_absent(final_dir)?;
     remove_stale(temp_dir);
@@ -351,7 +365,7 @@ mod tests {
         let reopened = FsStore::open(dir.path()).expect("開ける");
 
         assert_eq!(reopened.read_project(), Ok(project()));
-        assert_eq!(reopened.read_blob(&hash), Ok(vec![9, 8, 7, 6]));
+        assert_eq!(reopened.read_blob(&hash, 4), Ok(vec![9, 8, 7, 6]));
     }
 
     #[test]
@@ -381,7 +395,7 @@ mod tests {
         let dir = TestDir::new("fs_store_blob_missing");
         let store = FsStore::create(dir.path()).expect("作れる");
 
-        let result = store.read_blob(&"d".repeat(64));
+        let result = store.read_blob(&"d".repeat(64), 4);
 
         assert!(matches!(result, Err(Error::NotFound(_))));
     }
@@ -391,7 +405,7 @@ mod tests {
         let dir = TestDir::new("fs_store_blob_bad_name");
         let store = FsStore::create(dir.path()).expect("作れる");
 
-        let result = store.read_blob("../project.json");
+        let result = store.read_blob("../project.json", 4);
 
         assert!(matches!(result, Err(Error::Internal(_))));
     }
@@ -481,5 +495,20 @@ mod tests {
         assert!(matches!(result, Err(Error::Conflict(_))));
         assert!(dir.path().join(".paint/other").is_file());
         assert!(!temp_dir_of(&dir).exists());
+    }
+
+    #[test]
+    fn 長さが合わない_blob_は読まずにハッシュ不一致になる() {
+        let dir = TestDir::new("fs_store_blob_len");
+        let hash = "f".repeat(64);
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        store.put_blob(&hash, &[1, 2, 3, 4]).expect("書ける");
+
+        let longer = store.read_blob(&hash, 8);
+        let shorter = store.read_blob(&hash, 3);
+
+        assert!(matches!(longer, Err(Error::HashMismatch(_))));
+        assert!(matches!(shorter, Err(Error::HashMismatch(_))));
+        assert_eq!(store.read_blob(&hash, 4), Ok(vec![1, 2, 3, 4]));
     }
 }

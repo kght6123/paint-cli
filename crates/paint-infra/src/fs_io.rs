@@ -32,6 +32,20 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
 /// 大きさを先に調べて、上限を超えていれば読まずに断る。巨大なファイルでメモリを使い切らないため。
 /// # Errors
 /// 上限より大きいとき（`Error::InvalidInput`）、ファイルが無いとき（`Error::NotFound`）、読めないとき。
+pub fn is_inside(path: &Path, dir: &Path) -> bool {
+    let Ok(dir) = fs::canonicalize(dir) else {
+        return false;
+    };
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Ok(parent) = fs::canonicalize(parent) else {
+        return false;
+    };
+    parent.starts_with(dir)
+}
+
 pub fn read_file_limited(path: &Path, max_len: u64) -> Result<Vec<u8>, Error> {
     let context = format!("{} を調べられません", path.display());
     // fs::metadata は、ファイルの情報（大きさなど）。中身は読まない。.len() が大きさ（バイト）。
@@ -97,7 +111,7 @@ fn temp_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     // テストは、使う関数を上のファイルから読み込む。
-    use super::{io_error, read_file, read_file_limited, write_atomic};
+    use super::{io_error, is_inside, read_file, read_file_limited, write_atomic};
     // crate:: は、このクレートの一番上から数えたパス。
     use crate::test_dir::TestDir;
     use paint_usecase::error::Error;
@@ -189,5 +203,48 @@ mod tests {
         let result = read_file_limited(&dir.path().join("none"), 4);
 
         assert!(matches!(result, Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn フォルダの中の出力先は中にあると判定する() {
+        let dir = TestDir::new("fs_io_inside_yes");
+        fs::create_dir_all(dir.path().join(".paint/blobs")).expect("作れる");
+
+        assert!(is_inside(
+            &dir.path().join(".paint/out.png"),
+            &dir.path().join(".paint")
+        ));
+        assert!(is_inside(
+            &dir.path().join(".paint/blobs/x"),
+            &dir.path().join(".paint")
+        ));
+    }
+
+    #[test]
+    fn 一つ上を指す名前を通っても中にあると判定する() {
+        let dir = TestDir::new("fs_io_inside_dotdot");
+        fs::create_dir_all(dir.path().join(".paint/blobs")).expect("作れる");
+        let sneaky = dir.path().join(".paint/blobs/../out.png");
+
+        assert!(is_inside(&sneaky, &dir.path().join(".paint")));
+    }
+
+    #[test]
+    fn フォルダの外の出力先や無いフォルダは中にないと判定する() {
+        let dir = TestDir::new("fs_io_inside_no");
+        fs::create_dir_all(dir.path().join(".paint")).expect("作れる");
+
+        assert!(!is_inside(
+            &dir.path().join("out.png"),
+            &dir.path().join(".paint")
+        ));
+        assert!(!is_inside(
+            &dir.path().join(".paint.tmp/out.png"),
+            &dir.path().join(".paint")
+        ));
+        assert!(!is_inside(
+            &dir.path().join("a.png"),
+            &dir.path().join("no_such_dir")
+        ));
     }
 }

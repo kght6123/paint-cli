@@ -485,3 +485,63 @@ fn 出力先を付けない_export_は引数エラーで終了コード2() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(error_json(&output)["error"]["kind"], "usage");
 }
+
+#[test]
+fn 出力先が_paint_の中なら終了コード2で何も書かない() {
+    let dir = Workdir::new("export_inside_paint");
+    init_sample(&dir, &sample_pixels());
+    let before = fs::read(dir.file(".paint/project.json")).expect("読める");
+
+    let direct = dir.paint(&["export", ".paint/out.png"]);
+    let sneaky = dir.paint(&["export", ".paint/blobs/../out2.png"]);
+
+    assert_eq!(direct.status.code(), Some(2));
+    assert_eq!(sneaky.status.code(), Some(2));
+    assert_eq!(error_json(&direct)["error"]["kind"], "invalid_input");
+    assert!(!dir.file(".paint/out.png").exists());
+    assert!(!dir.file(".paint/out2.png").exists());
+    assert_eq!(
+        fs::read(dir.file(".paint/project.json")).expect("読める"),
+        before
+    );
+}
+
+#[test]
+fn blob_が長くなっていても終了コード5で何も書かない() {
+    let dir = Workdir::new("export_longer_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    let mut blob = fs::read(blob_path(&dir, &init)).expect("読める");
+    blob.extend_from_slice(&[0; 16]);
+    fs::write(blob_path(&dir, &init), blob).expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(
+        error_json(&output)["error"]["message"]
+            .to_string()
+            .contains("長さ")
+    );
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn 出力先のフォルダが無ければ終了コード3のまま() {
+    let dir = Workdir::new("export_no_out_dir");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["export", "no_such_dir/out.png"]);
+
+    assert_eq!(output.status.code(), Some(3));
+}
+
+#[test]
+fn 出力のあとに一時ファイルが残らない() {
+    let dir = Workdir::new("export_no_temp");
+    init_sample(&dir, &sample_pixels());
+
+    dir.paint(&["export", "out.png"]);
+
+    assert!(dir.file("out.png").is_file());
+    assert!(!dir.file("out.png.tmp").exists());
+}

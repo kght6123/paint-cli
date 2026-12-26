@@ -18,7 +18,8 @@ pub struct Exported {
 /// プロジェクトか blob が無いとき（3）、blob の中身がハッシュと違うとき（5）、project.json の大きさと blob が合わないとき（1）。
 pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Exported, Error> {
     let project = source.read_project()?;
-    let pixels = source.read_blob(&project.image.blob)?;
+    let expected = expected_len(&project.image)?;
+    let pixels = source.read_blob(&project.image.blob, expected)?;
     // 画像は、ハッシュを確かめてから作る。
     let image = verified_image(&project.image, pixels)?;
     let png = codec.encode(&image)?;
@@ -32,6 +33,11 @@ pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Ex
 
 // 画素の BLAKE3 が、blob の名前（project.json に書いてあるハッシュ）と同じかを確かめて、同じなら画像にする。
 // 違えば HashMismatch（終了コード5）。ファイルが書き換わった、途中で切れた、などをここで見つける。
+fn expected_len(reference: &ImageRef) -> Result<usize, Error> {
+    Image::byte_len(reference.width, reference.height)
+        .map_err(|error| Error::Internal(format!("project.json の大きさが不正です: {error:?}")))
+}
+
 fn verified_image(reference: &ImageRef, pixels: Vec<u8>) -> Result<Image, Error> {
     let actual = blake3_hex(&pixels);
     if actual != reference.blob {
@@ -57,12 +63,14 @@ mod tests {
     use crate::store::{ImageRef, Project, ProjectReader};
     use paint_domain::hash::blake3_hex;
     use paint_domain::image::Image;
+    use std::cell::Cell;
 
     // 中身の無い偽物。encode は、画素の前に幅と高さの下位1バイトを付けただけのバイト列にする（受け取った画像を確かめるため）。
     struct FakeCodec;
 
     // blob と project.json の読み込み結果を、そのまま返す偽物。成功も失敗も入れられる。
     struct FakeSource {
+        asked_len: Cell<Option<usize>>,
         blob: Result<Vec<u8>, Error>,
         project: Result<Project, Error>,
     }
@@ -85,7 +93,8 @@ mod tests {
     }
 
     impl ProjectReader for FakeSource {
-        fn read_blob(&self, _hash: &str) -> Result<Vec<u8>, Error> {
+        fn read_blob(&self, _hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
+            self.asked_len.set(Some(expected_len));
             // clone() で、持っている結果を複製して返す。
             self.blob.clone()
         }
@@ -110,6 +119,7 @@ mod tests {
 
     fn source(project: Project, pixels: &[u8]) -> FakeSource {
         FakeSource {
+            asked_len: Cell::new(None),
             blob: Ok(pixels.to_vec()),
             project: Ok(project),
         }
@@ -142,6 +152,7 @@ mod tests {
     fn blob_が無ければそのエラーを返しエンコードしない() {
         let pixels = [0; 8];
         let source = FakeSource {
+            asked_len: Cell::new(None),
             blob: Err(Error::NotFound("blob がありません".to_string())),
             project: Ok(project_for(&pixels)),
         };
@@ -154,6 +165,7 @@ mod tests {
     #[test]
     fn プロジェクトを読めなければそのエラーを返す() {
         let source = FakeSource {
+            asked_len: Cell::new(None),
             blob: Ok(Vec::new()),
             project: Err(Error::NotFound("プロジェクトがありません".to_string())),
         };
@@ -172,5 +184,28 @@ mod tests {
         let result = export(&source, &FakeCodec);
 
         assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn blob_を読むとき_project_json_の幅かける高さかける4を長さとして渡す() {
+        let pixels = [1, 2, 3, 4, 5, 6, 7, 8];
+        let source = source(project_for(&pixels), &pixels);
+
+        export(&source, &FakeCodec).expect("書き出せる");
+
+        assert_eq!(source.asked_len.get(), Some(8));
+    }
+
+    #[test]
+    fn 大きさを数えられない_project_json_はblobを読まずに内部エラーになる() {
+        let mut project = project_for(&[0; 8]);
+        project.image.width = u32::MAX;
+        project.image.height = u32::MAX;
+        let source = source(project, &[0; 8]);
+
+        let result = export(&source, &FakeCodec);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert_eq!(source.asked_len.get(), None);
     }
 }
