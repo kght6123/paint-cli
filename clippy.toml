@@ -1,3 +1,7 @@
+# clippy の設定ファイル。クレートごとに、いちばん近い clippy.toml が1つだけ読まれる（paint-domain は専用の設定を持つ）。
+# テストの中の unwrap は許す。
 allow-unwrap-in-tests = true
+# 項目の並び順を、モジュールの中身について見る。
 source-item-ordering = ["module"]
+# 関数の最大の行数。
 too-many-lines-threshold = 60

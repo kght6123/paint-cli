@@ -1,8 +1,16 @@
+# paint-domain 専用の clippy 設定。
+#
+# clippy は「いちばん近い clippy.toml」を1つだけ読み、ルート直下のファイルとは合体しない。
+# クレート直下のこのファイルがあると、ルートの clippy.toml は paint-domain では使われない。
+# だから、ルートの3つの設定をここにも同じ値で書く。ルートを変えたら、こちらも変えること。
 allow-unwrap-in-tests = true
 source-item-ordering = ["module"]
 too-many-lines-threshold = 60
 
+# 計算は libm（どの環境でも同じ結果になる）を使う。std の f32/f64 の関数は環境で結果がずれうる。
+# ファイル・時刻・環境変数・通信・プロセスは paint-infra で扱い、paint-domain には持ち込まない。
 disallowed-methods = [
+    # f32 の計算
     { path = "f32::powf", reason = "代わりに libm::powf を使う（環境で結果がずれないようにする）" },
     { path = "f32::sin", reason = "代わりに libm::sinf を使う（環境で結果がずれないようにする）" },
     { path = "f32::cos", reason = "代わりに libm::cosf を使う（環境で結果がずれないようにする）" },
@@ -29,6 +37,7 @@ disallowed-methods = [
     { path = "f32::mul_add", reason = "代わりに libm::fmaf を使う（環境で結果がずれないようにする）" },
     { path = "f32::powi", reason = "代わりに libm::powf を使う（環境で結果がずれないようにする）" },
     { path = "f32::sin_cos", reason = "代わりに libm::sinf と libm::cosf を使う" },
+    # f64 の計算
     { path = "f64::powf", reason = "代わりに libm::pow を使う（環境で結果がずれないようにする）" },
     { path = "f64::sin", reason = "代わりに libm::sin を使う（環境で結果がずれないようにする）" },
     { path = "f64::cos", reason = "代わりに libm::cos を使う（環境で結果がずれないようにする）" },
@@ -55,6 +64,7 @@ disallowed-methods = [
     { path = "f64::mul_add", reason = "代わりに libm::fma を使う（環境で結果がずれないようにする）" },
     { path = "f64::powi", reason = "代わりに libm::pow を使う（環境で結果がずれないようにする）" },
     { path = "f64::sin_cos", reason = "代わりに libm::sin と libm::cos を使う" },
+    # ファイル
     { path = "std::fs::read", reason = "paint-domain はファイルに触れない。保存と読み込みは paint-infra に置く" },
     { path = "std::fs::read_to_string", reason = "paint-domain はファイルに触れない。保存と読み込みは paint-infra に置く" },
     { path = "std::fs::write", reason = "paint-domain はファイルに触れない。保存と読み込みは paint-infra に置く" },
@@ -86,9 +96,11 @@ disallowed-methods = [
     { path = "std::path::Path::metadata", reason = "paint-domain はファイルに触れない。調べるのは paint-infra に置く" },
     { path = "std::path::Path::read_dir", reason = "paint-domain はファイルに触れない。調べるのは paint-infra に置く" },
     { path = "std::path::Path::canonicalize", reason = "paint-domain はファイルに触れない。調べるのは paint-infra に置く" },
+    # 時計・待ち
     { path = "std::time::SystemTime::now", reason = "paint-domain は現在時刻を読まない。時計は paint-usecase の trait 経由で paint-infra から受け取る" },
     { path = "std::time::Instant::now", reason = "paint-domain は現在時刻を読まない。時計は paint-usecase の trait 経由で paint-infra から受け取る" },
     { path = "std::thread::sleep", reason = "paint-domain は待たない。待ちは paint-infra に置く" },
+    # 環境変数・実行環境
     { path = "std::env::var", reason = "paint-domain は環境に触れない。必要な値は引数で受け取る" },
     { path = "std::env::var_os", reason = "paint-domain は環境に触れない。必要な値は引数で受け取る" },
     { path = "std::env::vars", reason = "paint-domain は環境に触れない。必要な値は引数で受け取る" },
@@ -102,13 +114,16 @@ disallowed-methods = [
     { path = "std::env::temp_dir", reason = "paint-domain は環境に触れない。必要な値は引数で受け取る" },
     { path = "std::env::set_var", reason = "paint-domain は環境に触れない。必要な値は引数で受け取る" },
     { path = "std::env::remove_var", reason = "paint-domain は環境に触れない。必要な値は引数で受け取る" },
+    # 通信
     { path = "std::net::TcpStream::connect", reason = "paint-domain は通信しない。通信は paint-infra か paint-web に置く" },
     { path = "std::net::TcpStream::connect_timeout", reason = "paint-domain は通信しない。通信は paint-infra か paint-web に置く" },
     { path = "std::net::TcpListener::bind", reason = "paint-domain は通信しない。通信は paint-infra か paint-web に置く" },
     { path = "std::net::UdpSocket::bind", reason = "paint-domain は通信しない。通信は paint-infra か paint-web に置く" },
+    # プロセス
     { path = "std::process::Command::new", reason = "paint-domain は別のプロセスを起動しない。必要なら paint-infra に置く" },
 ]
 
+# 型そのものも止める。値を持ち回るだけでも、ファイルや時刻に触れる入口になるため。
 disallowed-types = [
     { path = "std::fs::File", reason = "paint-domain はファイルに触れない。保存と読み込みは paint-infra に置く" },
     { path = "std::time::SystemTime", reason = "paint-domain は現在時刻を扱わない。時刻は paint-usecase の trait 経由で受け取る" },
