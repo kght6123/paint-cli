@@ -501,6 +501,7 @@ fn project_json_が壊れていれば終了コード1になる() {
 }
 
 #[test]
+// 別の手が共有ロック（読むためのロック）を持っていても、export は同じく共有ロックを取れるので、書き出せる。
 fn 別の手が読み取りのロックを持っていても_export_はできる() {
     let dir = Workdir::new("export_shared");
     init_sample(&dir, &sample_pixels());

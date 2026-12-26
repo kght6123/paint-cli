@@ -80,7 +80,7 @@ fn init_line(project: &Project) -> Value {
 pub fn run_export(out: &Path) -> Result<(), Failure> {
     // 同じ名前 out で作り直す（let の作り直し）。出力先が .paint の中なら、ここで引数エラーとして止まる。
     let out = checked_output(out)?;
-    // export は読むだけなので、let mut ではなく let（書き換えない）。
+    // export は読むだけなので、書く側（FsStore）ではなく読む側（FsReader）で開く。共有ロックなので、他の読む paint と同時に動かせる。let mut ではなく let（書き換えない）。
     let store = FsReader::open(Path::new("."))?;
     // &store は、読む約束 ProjectReader を満たす値として渡す。
     let exported = export(&store, &PngCodec)?;

@@ -9,11 +9,13 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+// 読むだけで開いた .paint/。共有ロックを持つので、読む paint どうしは同時に開ける。書く paint（FsStore）とは同時に開けない。
 pub struct FsReader {
     dir: PathBuf,
     _lock: File,
 }
 
+// ロックの種類。Exclusive は排他（書く側。1つだけ）、Shared は共有（読む側。何人でも）。
 enum Lock {
     Exclusive,
     Shared,
@@ -48,7 +50,7 @@ impl FsStore {
         })
     }
 
-    /// すでにある .paint/ を開き、ロックを取る（読むときも、他の paint と同時には開かない）。
+    /// すでにある .paint/ を、書くために開き、排他ロックを取る（他の paint が読み書きしている間は開けない）。
     /// # Errors
     /// .paint が無いとき（`Error::NotFound`）、ロックを取れないとき（`Error::Conflict`）。
     pub fn open(project_dir: &Path) -> Result<Self, Error> {
@@ -64,7 +66,9 @@ impl FsStore {
 }
 
 impl FsReader {
+    /// すでにある .paint/ を、読むために開く。共有ロックを取る。
     /// # Errors
+    /// .paint が無いとき（`Error::NotFound`）、書く paint がロックを持っているとき（`Error::Conflict`）。
     pub fn open(project_dir: &Path) -> Result<Self, Error> {
         let dir = project_dir.join(".paint");
         let lock = open_layout(&dir, Lock::Shared)?;
@@ -73,6 +77,7 @@ impl FsReader {
     }
 }
 
+// 読む約束を、ファイルで実装する。FsStore と同じ読み方を使う。
 impl ProjectReader for FsReader {
     fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
         read_blob_in(&self.dir, hash, expected_len)
@@ -151,8 +156,12 @@ impl Store for FsStore {
     }
 }
 
+// dir（.paint）の blob を読む。
+// blob_path で名前を確かめ（project.json が書き換えられていても、.paint の外は読まない）、reject_link でリンクを断り、read_file_limited で「通常のファイルか」と「あるべき長さを超えないか」を見ながら読み、check_len で長さが合うかを確かめる。
+// FsStore と FsReader の両方が使うので、self ではなく、.paint の場所（dir）を受け取る。
 fn read_blob_in(dir: &Path, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
     let path = blob_path(dir, hash)?;
+    // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、上限なしと同じ扱いにする）。
     let limit = u64::try_from(expected_len).unwrap_or(u64::MAX);
 
     let bytes = read_blob_file(&path, limit)?;
@@ -160,7 +169,9 @@ fn read_blob_in(dir: &Path, hash: &str, expected_len: usize) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
+// dir（.paint）の project.json を読む。
 fn read_project_in(dir: &Path) -> Result<Project, Error> {
+    // 読んだバイト列を、project_json.rs の parse_project で Project にする。
     let bytes = read_file(&dir.join("project.json"))?;
 
     parse_project(&bytes)
@@ -287,7 +298,9 @@ fn lock_file(dir: &Path, lock: Lock) -> Result<File, Error> {
     }
 }
 
+// ロックの種類に合わせて、待たずに試す。
 fn try_lock(file: &File, lock: &Lock) -> Result<(), TryLockError> {
+    // match は、Lock の形ごとに別の処理をする。try_lock は排他（他は誰も持てない）、try_lock_shared は共有（他の共有とは同時に持てる）。どちらも待たずに、取れなければ WouldBlock を返す。
     match lock {
         Lock::Exclusive => file.try_lock(),
         Lock::Shared => file.try_lock_shared(),
@@ -495,6 +508,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Conflict(_))));
     }
 
+    // 確定した .paint を作って、ロックを外した状態（drop のあと）で返す。
     fn committed(dir: &TestDir) {
         let mut store = FsStore::create(dir.path()).expect("作れる");
         store.write_project(&project()).expect("書ける");
@@ -502,6 +516,7 @@ mod tests {
     }
 
     #[test]
+    // first と second は、どちらも共有ロックを持つ。共有どうしは、同時に持てる。
     fn 読み取り用には同時にいくつでも開けて同じ中身が読める() {
         let dir = TestDir::new("fs_reader_shared");
         committed(&dir);
@@ -517,6 +532,7 @@ mod tests {
     fn 読み取り用に開いている間は書き込み用に開けず競合になる() {
         let dir = TestDir::new("fs_reader_blocks_writer");
         committed(&dir);
+        // reader を持っている間は共有ロックが続く。drop(reader) で外れる。
         let reader = FsReader::open(dir.path()).expect("開ける");
 
         let result = FsStore::open(dir.path());
@@ -530,6 +546,7 @@ mod tests {
     fn 書き込み用に開いている間は読み取り用に開けず競合になる() {
         let dir = TestDir::new("fs_reader_blocked_by_writer");
         committed(&dir);
+        // writer を持っている間は排他ロックが続く。
         let writer = FsStore::open(dir.path()).expect("開ける");
 
         let result = FsReader::open(dir.path());
