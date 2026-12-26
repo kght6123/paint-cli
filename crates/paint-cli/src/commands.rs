@@ -1,19 +1,26 @@
 // crate:: は、このクレート（paint-cli）の一番上から数えたパス。
 use crate::failure::Failure;
 // paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。read_file_limited は、読む前にファイルの大きさを見る。
-use paint_infra::fs_io::read_file_limited;
+use paint_infra::fs_io::{is_inside, read_file_limited, write_atomic};
 use paint_infra::fs_store::FsStore;
 use paint_infra::png_codec::PngCodec;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::codec::ImageCodec;
+// 出力先の誤りを、paint-usecase の Error（入力の誤り）にするために使う。
+use paint_usecase::MAX_BYTES;
+use paint_usecase::error::Error;
+use paint_usecase::export::export;
 use paint_usecase::init::init;
 use paint_usecase::store::Project;
 // json! で標準出力に出す1行を作る。
 use serde_json::{Value, json};
 use std::path::Path;
 
-// --from に渡せるファイルの大きさの上限（512 MiB）。u64 は、ファイルの大きさを表す整数。巨大なファイルで、メモリを使い切らないための歯止め。
-const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+// --from に渡せる PNG ファイルの大きさの上限。
+// --from に渡せる PNG ファイルの大きさの上限。意味は MAX_BYTES（画素列＝幅×高さ×4 の上限）とは違うが、同じ 512 MiB にそろえる。値は MAX_BYTES から作り、2か所に同じ数を書かない。u64::try_from は、usize を u64 に直す（入らなければ最大値）。const では try_from を使えないので、関数にしている。
+fn max_input_bytes() -> u64 {
+    u64::try_from(MAX_BYTES).unwrap_or(u64::MAX)
+}
 
 /// paint init --from <PNG>: PNG を読んで、いまのフォルダに .paint/ を作る。
 /// # Errors
@@ -21,7 +28,7 @@ const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 // 順番は、入力を読む → PNG を読む → 保存を組み立てる（一時フォルダ）→ 確定（.paint）。入力の失敗では何も作らず、保存の途中の失敗でも .paint は残らない。
 pub fn run_init(from: &Path) -> Result<(), Failure> {
     // ? は、Err ならその場で返す。エラーは From で Failure に変わる。
-    let bytes = read_file_limited(from, MAX_INPUT_BYTES)?;
+    let bytes = read_file_limited(from, max_input_bytes())?;
     // PngCodec は中身の無い型。PngCodec.decode(...) で、そのまま呼べる。
     let image = PngCodec.decode(&bytes)?;
     // Path::new(".") は、いまのフォルダ。すでに .paint があれば、ここで競合（終了コード4）になる。この時点では一時フォルダに組み立てるだけで、確定は init の最後（commit）。
@@ -36,6 +43,25 @@ pub fn run_init(from: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+// 出力先が .paint の中でも、既存のフォルダ（.paint 自体を含む）でもないことを確かめて、そのまま返す。.paint の中に書くと、保存の中身（blob や project.json）を壊しかねない。フォルダには、ファイルを書けない。&Path を借りて返すので、コピーしない。
+fn checked_output(out: &Path) -> Result<&Path, Failure> {
+    if is_inside(out, Path::new(".paint")) {
+        // InvalidInput は、入力の誤り（終了コード2）。Failure::Usecase に包んで返す。
+        return Err(Failure::Usecase(Error::InvalidInput(format!(
+            "出力先 {} は .paint の中です。.paint の外に書いてください",
+            out.display()
+        ))));
+    }
+    // is_dir は、フォルダ（フォルダへのリンクも含む）かどうか。.paint、.paint/、./.paint、それらへのリンクもここで断る。書く前なので、中身は変わらない。
+    if out.is_dir() {
+        return Err(Failure::Usecase(Error::InvalidInput(format!(
+            "出力先 {} はフォルダです。ファイルの名前を指定してください",
+            out.display()
+        ))));
+    }
+    Ok(out)
+}
+
 // init の結果の1行。Value は JSON の値の型。組み立てと表示を分けて、組み立てだけを単体で確かめられるようにしている。
 fn init_line(project: &Project) -> Value {
     json!({
@@ -47,12 +73,42 @@ fn init_line(project: &Project) -> Value {
     })
 }
 
+/// paint export <出力の PNG>: いまのフォルダのプロジェクトの画像を PNG に書く。
+/// # Errors
+/// .paint が無い・blob が無い・出力先のフォルダが無い（3）、blob の長さか中身が合わない（5）、出力先が .paint の中か既存のフォルダ（2）、ロックを取れない（4）、読めない・書けない（1）。
+// 順番は、出力先を確かめる → 開く（ロックを取る）→ 読んで確かめて PNG にする → ファイルに書く。確かめに失敗したら、出力のファイルは作らない。
+pub fn run_export(out: &Path) -> Result<(), Failure> {
+    // 同じ名前 out で作り直す（let の作り直し）。出力先が .paint の中なら、ここで引数エラーとして止まる。
+    let out = checked_output(out)?;
+    // export は読むだけなので、let mut ではなく let（書き換えない）。
+    let store = FsStore::open(Path::new("."))?;
+    // &store は、読む約束 ProjectReader を満たす値として渡す。
+    let exported = export(&store, &PngCodec)?;
+    let line = json!({
+        "command": "export",
+        "out": out.display().to_string(),
+        "width": exported.width,
+        "height": exported.height,
+    });
+
+    // 出力の PNG は、一時ファイル経由の rename で置く（途中で止まっても、半分の PNG が残らない）。
+    write_atomic(out, &exported.png)?;
+    println!("{line}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
-    use super::init_line;
+    use super::{init_line, max_input_bytes};
     use paint_usecase::store::{ImageRef, Project};
     use serde_json::json;
+
+    #[test]
+    // 536_870_912 は 512 × 1024 × 1024。
+    fn 入力の上限は画素列の上限と同じ値から作る() {
+        assert_eq!(max_input_bytes(), 536_870_912);
+    }
 
     #[test]
     fn init_の結果の行は_blob_と大きさと版を持つ() {

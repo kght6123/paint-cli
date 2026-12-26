@@ -1,7 +1,9 @@
-use crate::fs_io::{io_error, sync_parent, unique_suffix, write_atomic};
-use crate::project_json::{log_line_json, project_json};
+use crate::fs_io::{
+    io_error, read_file, read_file_limited, sync_parent, unique_suffix, write_atomic,
+};
+use crate::project_json::{log_line_json, parse_project, project_json};
 use paint_usecase::error::Error;
-use paint_usecase::store::{LogLine, Project, Store};
+use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
 // OpenOptions は、ファイルを開くときの細かい指定（追記・新規作成など）。TryLockError は、ロックを試して失敗したときの理由（std 1.89 から）。
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -35,6 +37,20 @@ impl FsStore {
             _lock: lock,
         })
     }
+
+    /// すでにある .paint/ を開き、ロックを取る（読むときも、他の paint と同時には開かない）。
+    /// # Errors
+    /// .paint が無いとき（`Error::NotFound`）、ロックを取れないとき（`Error::Conflict`）。
+    pub fn open(project_dir: &Path) -> Result<Self, Error> {
+        let dir = project_dir.join(".paint");
+        let lock = open_layout(&dir)?;
+
+        Ok(Self {
+            dir,
+            pending: None,
+            _lock: lock,
+        })
+    }
 }
 
 // 確定しないまま FsStore が無くなるとき（失敗で途中で抜けたときなど）、できかけの一時フォルダを消す。確定済みなら何もしない。
@@ -43,6 +59,27 @@ impl Drop for FsStore {
         if self.pending.is_some() {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+}
+
+// 読む約束（usecase が決めた）を、ファイルで実装する。
+impl ProjectReader for FsStore {
+    // blob_path で名前を確かめ（project.json が書き換えられていても、.paint の外は読まない）、reject_link でリンクを断り、read_file_limited で「通常のファイルか」と「あるべき長さを超えないか」を見ながら読み、check_len で長さが合うかを確かめる。
+    fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
+        let path = blob_path(&self.dir, hash)?;
+        // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、上限なしと同じ扱いにする）。
+        let limit = u64::try_from(expected_len).unwrap_or(u64::MAX);
+
+        let bytes = read_blob_file(&path, limit)?;
+        check_len(&bytes, expected_len)?;
+        Ok(bytes)
+    }
+
+    fn read_project(&self) -> Result<Project, Error> {
+        // 読んだバイト列を、project_json.rs の parse_project で Project にする。
+        let bytes = read_file(&self.dir.join("project.json"))?;
+
+        parse_project(&bytes)
     }
 }
 
@@ -109,6 +146,45 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
     Ok(dir.join("blobs").join(hash))
 }
 
+// 読んだ blob の長さが、あるべき長さと同じかを確かめる。違えば HashMismatch（終了コード5）。途中で切れたファイルを断る（長すぎるものは、読む前に read_file_limited が断っている）。
+fn check_len(bytes: &[u8], expected_len: usize) -> Result<(), Error> {
+    if bytes.len() != expected_len {
+        return Err(Error::HashMismatch(format!(
+            "blob の長さが project.json と合いません（期待 {expected_len} バイト、実際 {} バイト）",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
+// read_file_limited は、大きすぎるものと通常のファイルでないものを InvalidInput（終了コード2）で断る。blob では、保存の中身が project.json と合わないことなので、HashMismatch（終了コード5）にそろえる。見つからない（3）などは、そのまま返す。
+// if let は、形が合うときだけ中の処理をする。&error は借りるだけなので、合わなかったとき error をそのまま返せる。
+// blob を読む。リンクは先に断り、そのあと上限つきで読む。
+fn read_blob_file(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
+    reject_link(path)?;
+    read_file_limited(path, limit).map_err(blob_error)
+}
+
+// blob がリンク（シンボリックリンク）なら HashMismatch（終了コード5）で断る。fs::metadata はリンクの先を見てしまうので、リンクそのものを見る fs::symlink_metadata を使う。リンクを許すと、blob が .paint の外のファイルを指して、その中身を読めてしまう。--from の入力は、利用者が自分で選ぶファイルなので、リンクでも読む。
+fn reject_link(path: &Path) -> Result<(), Error> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|error| io_error(&format!("{} を調べられません", path.display()), &error))?;
+    if meta.file_type().is_symlink() {
+        return Err(Error::HashMismatch(format!(
+            "blob {} はリンクです（.paint の外を指せてしまうので読みません）",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn blob_error(error: Error) -> Error {
+    if let Error::InvalidInput(message) = &error {
+        return Error::HashMismatch(format!("blob を読めません: {message}"));
+    }
+    error
+}
+
 // 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
 fn create_layout(final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
     ensure_absent(final_dir)?;
@@ -132,6 +208,18 @@ fn ensure_absent(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+// .paint/ があるか見て、あればロックを取る。無ければ対象なし（終了コード3）。is_dir() は、フォルダかどうか。
+fn open_layout(dir: &Path) -> Result<File, Error> {
+    if !dir.is_dir() {
+        return Err(Error::NotFound(format!(
+            "{} がありません。先に paint init を実行してください",
+            dir.display()
+        )));
+    }
+    lock_file(dir)
+}
+
+// .paint がすでにあるなら競合（終了コード4）、それ以外は io_error と同じ。
 fn create_error(dir: &Path, error: &io::Error) -> Error {
     if error.kind() == io::ErrorKind::AlreadyExists
         || error.kind() == io::ErrorKind::DirectoryNotEmpty
@@ -172,7 +260,7 @@ mod tests {
     use paint_usecase::Image;
     use paint_usecase::error::Error;
     use paint_usecase::init::init;
-    use paint_usecase::store::{ImageRef, LogLine, Project, Store};
+    use paint_usecase::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     use std::fs::{self, File};
 
     // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
@@ -326,6 +414,65 @@ mod tests {
         assert!(!dir.path().join(".paint/project.json.tmp").exists());
     }
 
+    #[test]
+    // 書いたあとに drop でロックを外し、開き直して、同じ中身が読めることを見る。vec![...] は Vec を作るマクロ。
+    fn 書いたプロジェクトと_blob_は開き直して読める() {
+        let dir = TestDir::new("fs_store_reopen");
+        let hash = "c".repeat(64);
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        store.put_blob(&hash, &[9, 8, 7, 6]).expect("書ける");
+        store.write_project(&project()).expect("書ける");
+        store.commit().expect("確定できる");
+        drop(store);
+
+        let reopened = FsStore::open(dir.path()).expect("開ける");
+
+        assert_eq!(reopened.read_project(), Ok(project()));
+        assert_eq!(reopened.read_blob(&hash, 4), Ok(vec![9, 8, 7, 6]));
+    }
+
+    #[test]
+    fn paint_が無ければ開けず対象なしになる() {
+        let dir = TestDir::new("fs_store_open_missing");
+
+        let result = FsStore::open(dir.path());
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(!dir.path().join(".paint").exists());
+    }
+
+    #[test]
+    fn 他の手がロックを持っていれば開けず競合になる() {
+        let dir = TestDir::new("fs_store_open_locked");
+        // holder は、ロックを持ち続けるために変数に入れておく（確定して .paint にしてから、別の手で開く）。
+        let mut holder = FsStore::create(dir.path()).expect("作れる");
+        holder.commit().expect("確定できる");
+
+        let result = FsStore::open(dir.path());
+
+        assert!(matches!(result, Err(Error::Conflict(_))));
+    }
+
+    #[test]
+    fn 無い_blob_を読むと対象なしになる() {
+        let dir = TestDir::new("fs_store_blob_missing");
+        let store = FsStore::create(dir.path()).expect("作れる");
+
+        let result = store.read_blob(&"d".repeat(64), 4);
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn ハッシュでない名前の_blob_は読まない() {
+        let dir = TestDir::new("fs_store_blob_bad_name");
+        let store = FsStore::create(dir.path()).expect("作れる");
+
+        let result = store.read_blob("../project.json", 4);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
     // dir の中にある一時フォルダ（.paint.tmp-...）の一覧。
     fn temp_dirs(dir: &TestDir) -> Vec<String> {
         fs::read_dir(dir.path())
@@ -417,5 +564,64 @@ mod tests {
         assert!(matches!(result, Err(Error::Conflict(_))));
         assert!(dir.path().join(".paint/other").is_file());
         assert!(temp_dirs(&dir).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // 外のファイルは、長さも中身も正しい blob のように見える。リンクを許していれば読めてしまうが、断られる。
+    fn 外のファイルを指すリンクの_blob_は読まずにハッシュ不一致になる() {
+        let dir = TestDir::new("fs_store_blob_link");
+        let hash = "f".repeat(64);
+        let store = FsStore::create(dir.path()).expect("作れる");
+        let outside = dir.path().join("outside");
+        fs::write(&outside, [1, 2, 3, 4]).expect("書ける");
+        std::os::unix::fs::symlink(&outside, store.dir.join("blobs").join(&hash))
+            .expect("リンクを作れる");
+
+        let result = store.read_blob(&hash, 4);
+
+        assert!(matches!(&result, Err(Error::HashMismatch(m)) if m.contains("リンク")));
+    }
+
+    #[test]
+    fn 通常のファイルでない_blob_は読まずにハッシュ不一致になる() {
+        let dir = TestDir::new("fs_store_blob_dir");
+        let hash = "f".repeat(64);
+        let store = FsStore::create(dir.path()).expect("作れる");
+        fs::create_dir(store.dir.join("blobs").join(&hash)).expect("作れる");
+
+        let result = store.read_blob(&hash, 4);
+
+        assert!(matches!(result, Err(Error::HashMismatch(_))));
+    }
+
+    #[test]
+    // 穴あきファイルで、4 バイトのはずの blob を 1 GiB にする。上限つきで読むので、中身は読まれずに断られる。
+    fn 長さが大きく違う_blob_は読まずにハッシュ不一致になる() {
+        let dir = TestDir::new("fs_store_blob_huge");
+        let hash = "f".repeat(64);
+        let store = FsStore::create(dir.path()).expect("作れる");
+        let file = File::create(store.dir.join("blobs").join(&hash)).expect("作れる");
+        file.set_len(1 << 30).expect("伸ばせる");
+
+        let result = store.read_blob(&hash, 4);
+
+        assert!(matches!(&result, Err(Error::HashMismatch(m)) if m.contains("大きすぎ")));
+    }
+
+    #[test]
+    // 4 バイトの blob に、8 と 3 の長さを求める。どちらも合わないので断られ、4 なら読める。
+    fn 長さが合わない_blob_は読まずにハッシュ不一致になる() {
+        let dir = TestDir::new("fs_store_blob_len");
+        let hash = "f".repeat(64);
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        store.put_blob(&hash, &[1, 2, 3, 4]).expect("書ける");
+
+        let longer = store.read_blob(&hash, 8);
+        let shorter = store.read_blob(&hash, 3);
+
+        assert!(matches!(longer, Err(Error::HashMismatch(_))));
+        assert!(matches!(shorter, Err(Error::HashMismatch(_))));
+        assert_eq!(store.read_blob(&hash, 4), Ok(vec![1, 2, 3, 4]));
     }
 }

@@ -25,8 +25,12 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init だけ。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export。
 enum Command {
+    // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
+    Export {
+        out: PathBuf,
+    },
     // Init { from: ... } のように名前つきの値を持つ。from が、--from に渡すファイルのパス。
     Init {
         // arg(long) は、--from のように「--名前」で受け取る引数にする。
@@ -62,6 +66,7 @@ fn run() -> Result<(), Failure> {
     match parsed {
         // match の中に match を入れて、サブコマンドごとの処理を呼ぶ。コマンドを足すときは、ここに腕を足す。
         Ok(cli) => match cli.command {
+            Command::Export { out } => commands::run_export(&out),
             Command::Init { from } => commands::run_init(&from),
         },
         // if のついた腕（ガード）は、形が合って、さらに条件も true のときだけ選ばれる。

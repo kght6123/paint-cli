@@ -3,7 +3,10 @@ use paint_usecase::codec::ImageCodec;
 use paint_usecase::error::Error;
 use paint_usecase::{Image, MAX_BYTES};
 // png は外のクレート。Decoder は PNG を読む部品、Transformations は読むときの変換の指定、ColorType は色の並びの種類。
-use png::{BitDepth, ColorType, Decoder, Reader, Transformations};
+// Encoder と Writer は PNG を書く部品、BitDepth は1色あたりのビット数、SrgbRenderingIntent は sRGB の印（sRGB チャンク）に書く「見せ方の意図」。
+use png::{
+    BitDepth, ColorType, Decoder, Encoder, Reader, SrgbRenderingIntent, Transformations, Writer,
+};
 // Cursor は、メモリ上のバイト列を「ファイルのように」読めるようにする。
 use std::io::Cursor;
 
@@ -30,6 +33,38 @@ impl ImageCodec for PngCodec {
         // Image::new の失敗（ImageError）は、? が From で paint の Error（入力の誤り）に変える。
         Ok(Image::new(info.width, info.height, rgba)?)
     }
+
+    // 画像を PNG のバイト列にする。赤・緑・青・透明度の4バイトを、そのまま書く（straight alpha を変えない）。
+    fn encode(&self, image: &Image) -> Result<Vec<u8>, Error> {
+        // 書き出し先は、メモリ上の Vec。ファイルに書くのは paint-cli の側。
+        let mut out = Vec::new();
+        // &mut out で、out を書き換える形で貸す。writer が使われなくなるまで、out は他から使えない。
+        let mut writer = header_writer(&mut out, image)?;
+
+        // 画素を書く。finish() で PNG の終わりを書く。finish は writer を消費する（使い終わる）ので、そのあと out を返せる。
+        writer.write_image_data(image.pixels()).map_err(failed)?;
+        writer.finish().map_err(failed)?;
+
+        Ok(out)
+    }
+}
+
+// ヘッダ（大きさ・色の種類）を書いて、画素を書く Writer を返す。'a は、Writer が out を借りている間の長さを表す名前（ライフタイム）。
+fn header_writer<'a>(
+    out: &'a mut Vec<u8>,
+    image: &Image,
+) -> Result<Writer<&'a mut Vec<u8>>, Error> {
+    let mut encoder = Encoder::new(out, image.width(), image.height());
+    encoder.set_color(ColorType::Rgba);
+    encoder.set_depth(BitDepth::Eight);
+    // sRGB の印を付ける。この画像の色が sRGB であることを、見る側に伝える。
+    encoder.set_source_srgb(SrgbRenderingIntent::Perceptual);
+    encoder.write_header().map_err(failed)
+}
+
+// 書き出しの失敗は、利用者の入力のせいではないので、内部エラー（1）にする。
+fn failed(error: png::EncodingError) -> Error {
+    Error::Internal(format!("PNG を書けません: {error}"))
 }
 
 // ヘッダまで読んで、画素を取り出す Reader を返す。Reader<...> の < > は、中で使う型（ジェネリクス）。
@@ -123,6 +158,7 @@ fn too_large() -> Error {
 mod tests {
     // テストでは、png のエンコーダで PNG を作って、読み込みに渡す。
     use super::PngCodec;
+    use paint_usecase::Image;
     use paint_usecase::codec::ImageCodec;
     use paint_usecase::error::Error;
     use png::{BitDepth, ColorType, Encoder};
@@ -298,6 +334,47 @@ mod tests {
             panic!("入力の誤りになるはずです: {result:?}");
         };
         assert!(message.contains("大きすぎ"), "{message}");
+    }
+
+    // 透明（alpha 0）の白、ほぼ透明、半透明、不透明を1つずつ持つ 2×2 の画像。
+    fn sample_image() -> Image {
+        let pixels = vec![
+            255, 255, 255, 0, 250, 240, 230, 1, 10, 20, 30, 128, 1, 2, 3, 255,
+        ];
+        Image::new(2, 2, pixels).expect("長さは合っている")
+    }
+
+    #[test]
+    // Ok(image) は、Result の成功の値。assert_eq! で Result ごと比べる。
+    fn 書き出した_png_を読み戻すと同じ画素になる() {
+        let image = sample_image();
+
+        let bytes = PngCodec.encode(&image).expect("書ける");
+
+        assert_eq!(PngCodec.decode(&bytes), Ok(image));
+    }
+
+    #[test]
+    fn 書き出す_png_は_rgba_の8ビットで_srgb_の印を持つ() {
+        let bytes = PngCodec.encode(&sample_image()).expect("書ける");
+
+        // reader.info() は、PNG のヘッダの情報（色の種類・ビット数・sRGB の印など）。
+        let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+        let reader = decoder.read_info().expect("読める");
+        let info = reader.info();
+        assert_eq!(info.color_type, ColorType::Rgba);
+        assert_eq!(info.bit_depth, BitDepth::Eight);
+        assert!(info.srgb.is_some());
+    }
+
+    #[test]
+    fn 同じ画像を2回書き出すと同じバイト列になる() {
+        let image = sample_image();
+
+        let first = PngCodec.encode(&image).expect("書ける");
+        let second = PngCodec.encode(&image).expect("書ける");
+
+        assert_eq!(first, second);
     }
 
     #[test]

@@ -98,6 +98,61 @@ fn blob_name(output: &Output) -> String {
     value["blob"].as_str().unwrap_or_default().to_string()
 }
 
+// 書き出された PNG を読んで、幅・高さ・画素を返す。読み方は paint-infra の png_codec.rs と同じ。ここでは、色の種類と深さも確かめる（RGBA の8ビットのはず）。
+// (u32, u32, Vec<u8>) は3つの値の組（タプル）を返す型。
+fn read_png(path: &Path) -> (u32, u32, Vec<u8>) {
+    let file = fs::File::open(path)
+        .unwrap_or_else(|error| panic!("{} を開けません: {error}", path.display()));
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .unwrap_or_else(|error| panic!("PNG として読めません: {error}"));
+    let size = reader
+        .output_buffer_size()
+        .unwrap_or_else(|| panic!("大きさを数えられません"));
+    let mut buffer = vec![0; size];
+    let info = reader
+        .next_frame(&mut buffer)
+        .unwrap_or_else(|error| panic!("画素を読めません: {error}"));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    // truncate(n) は、先頭の n 個だけ残す。
+    buffer.truncate(info.buffer_size());
+    (info.width, info.height, buffer)
+}
+
+// init の出力にある blob の名前から、blob のファイルの場所を作る。
+fn blob_path(dir: &Workdir, init_output: &Output) -> PathBuf {
+    dir.file(".paint/blobs").join(blob_name(init_output))
+}
+
+// フォルダの中を、(相対パス, 中身) の一覧にして、名前順に並べる。フォルダは中身を空にして入れる。前後で比べて、何も変わっていないことを見るために使う。
+fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut entries = Vec::new();
+    collect(root, root, &mut entries);
+    entries.sort();
+    entries
+}
+
+fn collect(root: &Path, path: &Path, entries: &mut Vec<(String, Vec<u8>)>) {
+    for entry in fs::read_dir(path).unwrap_or_else(|error| panic!("読めません: {error}")) {
+        let entry = entry.unwrap_or_else(|error| panic!("読めません: {error}"));
+        let name = entry
+            .path()
+            .strip_prefix(root)
+            .unwrap_or_else(|error| panic!("相対にできません: {error}"))
+            .display()
+            .to_string();
+        if entry.path().is_dir() {
+            entries.push((name, Vec::new()));
+            collect(root, &entry.path(), entries);
+        } else {
+            let bytes =
+                fs::read(entry.path()).unwrap_or_else(|error| panic!("読めません: {error}"));
+            entries.push((name, bytes));
+        }
+    }
+}
+
 #[test]
 fn init_は終了コード0で結果を標準出力に1行だけ出す() {
     let dir = Workdir::new("init_stdout");
@@ -298,4 +353,383 @@ fn 十六ビットの_png_は四捨五入で八ビットになって保存され
 
     let blob = fs::read(dir.file(".paint/blobs").join(blob_name(&output))).expect("blob がある");
     assert_eq!(blob, [0x41, 0x01, 0x80, 0xFF]);
+}
+
+#[test]
+// 入力の画素と、出力の PNG の画素が、すべて同じ（半透明の画素も含めて）ことを見る。
+fn export_は_init_した画素を1つも違えず書き出す() {
+    let dir = Workdir::new("export_roundtrip");
+    let pixels = sample_pixels();
+    init_sample(&dir, &pixels);
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let (width, height, written) = read_png(&dir.file("out.png"));
+    assert_eq!((width, height), (WIDTH, HEIGHT));
+    assert_eq!(written, pixels);
+}
+
+#[test]
+fn export_は結果を標準出力に1行だけ出す() {
+    let dir = Workdir::new("export_stdout");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.lines().count(), 1);
+    let value: Value = serde_json::from_str(stdout.trim_end()).expect("標準出力は JSON");
+    assert_eq!(value["command"], "export");
+    assert_eq!(value["out"], "out.png");
+    assert_eq!(
+        (value["width"].clone(), value["height"].clone()),
+        (4.into(), 3.into())
+    );
+}
+
+#[test]
+// 色は全部 (250, 250, 250)、透明度だけ 0 から 255 まで変える。premultiplied にして戻すと、透明に近い画素の色が 0 に近づく（黒縁）。
+// 色が元のままなら、黒縁は出ない。16×16 = 256 画素で、画素ごとに透明度が違う。
+fn 透過の縁は黒くならず色が元のまま残る() {
+    let dir = Workdir::new("export_fringe");
+    let side = 16_u32;
+    let mut pixels = Vec::new();
+    for index in 0..(side * side) {
+        let alpha = u8::try_from(index).unwrap_or(255);
+        pixels.extend_from_slice(&[250, 250, 250, alpha]);
+    }
+    let file = fs::File::create(dir.file("in.png")).expect("作れる");
+    let mut encoder = png::Encoder::new(file, side, side);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("ヘッダを書ける");
+    writer.write_image_data(&pixels).expect("画素を書ける");
+    // 画素を書き終えた。drop で Writer を捨てる。
+    drop(writer);
+    dir.paint(&["init", "--from", "in.png"]);
+
+    dir.paint(&["export", "out.png"]);
+
+    let (_, _, written) = read_png(&dir.file("out.png"));
+    assert_eq!(written, pixels);
+    // chunks(4) は4バイトずつ（1画素ずつ）。pixel[..3] は先頭の3バイト（赤・緑・青）。全部の画素で、色が元のままか。
+    assert!(written.chunks(4).all(|pixel| pixel[..3] == [250, 250, 250]));
+}
+
+#[test]
+fn 同じプロジェクトからの書き出しは何度でも同じバイト列になる() {
+    let dir = Workdir::new("export_twice");
+    init_sample(&dir, &sample_pixels());
+
+    dir.paint(&["export", "a.png"]);
+    dir.paint(&["export", "b.png"]);
+
+    assert_eq!(
+        fs::read(dir.file("a.png")).expect("読める"),
+        fs::read(dir.file("b.png")).expect("読める")
+    );
+}
+
+#[test]
+fn プロジェクトが無ければ終了コード3で何も書かない() {
+    let dir = Workdir::new("export_no_project");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+    assert!(!dir.file("out.png").exists());
+    assert!(!dir.file(".paint").exists());
+}
+
+#[test]
+// blob の最初の1バイトの最下位ビットを反転する（^= は排他的論理和で書き換える）。名前（ハッシュ）はそのまま。
+fn blob_が壊れていれば終了コード5で何も書かない() {
+    let dir = Workdir::new("export_broken_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    let mut blob = fs::read(blob_path(&dir, &init)).expect("読める");
+    blob[0] ^= 1;
+    fs::write(blob_path(&dir, &init), blob).expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stdout.is_empty());
+    assert_eq!(error_json(&output)["error"]["kind"], "hash_mismatch");
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+// 最後の1バイトを落とす（&blob[..blob.len() - 1]）。
+fn blob_が途中で切れていても終了コード5になる() {
+    let dir = Workdir::new("export_truncated_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    let blob = fs::read(blob_path(&dir, &init)).expect("読める");
+    fs::write(blob_path(&dir, &init), &blob[..blob.len() - 1]).expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn blob_が無ければ終了コード3で何も書かない() {
+    let dir = Workdir::new("export_missing_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    fs::remove_file(blob_path(&dir, &init)).expect("消せる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn project_json_が壊れていれば終了コード1になる() {
+    let dir = Workdir::new("export_broken_project");
+    init_sample(&dir, &sample_pixels());
+    fs::write(dir.file(".paint/project.json"), b"{").expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error_json(&output)["error"]["kind"], "internal");
+}
+
+#[test]
+// 別のファイルの手（File）で、同じ lock を先に取っておく。paint は、ロックを取れずに終了コード4で止まる。
+fn 別の手がロックを持っていれば終了コード4で何も書かない() {
+    let dir = Workdir::new("export_locked");
+    init_sample(&dir, &sample_pixels());
+    let holder = fs::File::options()
+        .write(true)
+        .open(dir.file(".paint/lock"))
+        .expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn 出力先を付けない_export_は引数エラーで終了コード2() {
+    let dir = Workdir::new("export_no_out");
+
+    let output = dir.paint(&["export"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["kind"], "usage");
+}
+
+#[test]
+// .paint/out.png と、.. を通る .paint/blobs/../out2.png の2つ。どちらも断り、project.json も変えない。
+fn 出力先が_paint_の中なら終了コード2で何も書かない() {
+    let dir = Workdir::new("export_inside_paint");
+    init_sample(&dir, &sample_pixels());
+    let before = fs::read(dir.file(".paint/project.json")).expect("読める");
+
+    let direct = dir.paint(&["export", ".paint/out.png"]);
+    let sneaky = dir.paint(&["export", ".paint/blobs/../out2.png"]);
+
+    assert_eq!(direct.status.code(), Some(2));
+    assert_eq!(sneaky.status.code(), Some(2));
+    assert_eq!(error_json(&direct)["error"]["kind"], "invalid_input");
+    assert!(!dir.file(".paint/out.png").exists());
+    assert!(!dir.file(".paint/out2.png").exists());
+    assert_eq!(
+        fs::read(dir.file(".paint/project.json")).expect("読める"),
+        before
+    );
+}
+
+#[test]
+// blob の最後に 16 バイトを足す。長さが project.json の 幅×高さ×4 と違うので、中身を読む前に断る。
+fn blob_が長くなっていても終了コード5で何も書かない() {
+    let dir = Workdir::new("export_longer_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    let mut blob = fs::read(blob_path(&dir, &init)).expect("読める");
+    blob.extend_from_slice(&[0; 16]);
+    fs::write(blob_path(&dir, &init), blob).expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(
+        error_json(&output)["error"]["message"]
+            .to_string()
+            .contains("大きすぎ")
+    );
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+// 出力先のフォルダが無いときは、書き込みが対象なし（3）で止まる。
+fn 出力先のフォルダが無ければ終了コード3のまま() {
+    let dir = Workdir::new("export_no_out_dir");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["export", "no_such_dir/out.png"]);
+
+    assert_eq!(output.status.code(), Some(3));
+}
+
+#[test]
+// 出力 PNG は、out.png.tmp-... のような一時ファイルに書いてから rename する。rename のあとは、名前に .tmp を含むものが残らない（snapshot で、フォルダの中の名前を全部見る）。
+fn 出力のあとに一時ファイルが残らない() {
+    let dir = Workdir::new("export_no_temp");
+    init_sample(&dir, &sample_pixels());
+
+    dir.paint(&["export", "out.png"]);
+
+    assert!(dir.file("out.png").is_file());
+    let names: Vec<String> = snapshot(&dir.path)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert!(names.iter().all(|name| !name.contains(".tmp")), "{names:?}");
+}
+
+#[test]
+// .paint 自体を指す書き方を、4つ試す。どれも断り、フォルダの中身（名前と中身の一覧）は前と同じで、一時ファイルも増えない。
+fn 出力先が_paint_そのものなら終了コード2で何も変えない() {
+    let dir = Workdir::new("export_to_paint_itself");
+    init_sample(&dir, &sample_pixels());
+    let before = snapshot(&dir.path);
+
+    for target in [".paint", ".paint/", "./.paint", "./.paint/"] {
+        let output = dir.paint(&["export", target]);
+
+        assert_eq!(output.status.code(), Some(2), "{target}");
+        assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+        assert_eq!(snapshot(&dir.path), before, "{target}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+// #[cfg(unix)] は、macOS や Linux のときだけ入れる印（シンボリックリンクを作る std::os::unix は、Windows に無い）。link は .paint を指すリンク。
+fn 出力先が_paint_へのリンクでも終了コード2で何も変えない() {
+    let dir = Workdir::new("export_to_paint_link");
+    init_sample(&dir, &sample_pixels());
+    std::os::unix::fs::symlink(dir.file(".paint"), dir.file("link"))
+        .unwrap_or_else(|error| panic!("リンクを作れません: {error}"));
+    let before = snapshot(&dir.path);
+
+    let output = dir.paint(&["export", "link"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(snapshot(&dir.path), before);
+}
+
+#[test]
+// out と out/ のどちらも、既存のフォルダなので書く前に断る。
+fn 出力先が既存のフォルダなら終了コード2で何も書かない() {
+    let dir = Workdir::new("export_to_dir");
+    init_sample(&dir, &sample_pixels());
+    fs::create_dir(dir.file("out")).expect("作れる");
+    let before = snapshot(&dir.path);
+
+    let plain = dir.paint(&["export", "out"]);
+    let slash = dir.paint(&["export", "out/"]);
+
+    assert_eq!(plain.status.code(), Some(2));
+    assert_eq!(slash.status.code(), Some(2));
+    assert_eq!(error_json(&plain)["error"]["kind"], "invalid_input");
+    assert_eq!(snapshot(&dir.path), before);
+}
+
+#[test]
+// blob のファイルをフォルダに置き換える。通常のファイルでないので、読まずに断る。
+fn blob_が通常のファイルでなければ終了コード5で何も書かない() {
+    let dir = Workdir::new("export_blob_is_dir");
+    let init = init_sample(&dir, &sample_pixels());
+    fs::remove_file(blob_path(&dir, &init)).expect("消せる");
+    fs::create_dir(blob_path(&dir, &init)).expect("作れる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(!dir.file("out.png").exists());
+}
+
+#[cfg(unix)]
+#[test]
+// blob を .paint の外（outside.bin）に動かし、元の場所からリンクを張る。外のファイルは正しい画素なので、リンクを許していれば export が成功してしまう。断られ、外のファイルも変わらない。
+fn blob_が外のファイルを指すリンクなら終了コード5で外を読まず何も書かない() {
+    let dir = Workdir::new("export_blob_link");
+    let init = init_sample(&dir, &sample_pixels());
+    let outside = dir.file("outside.bin");
+    fs::rename(blob_path(&dir, &init), &outside).expect("動かせる");
+    std::os::unix::fs::symlink(&outside, blob_path(&dir, &init)).expect("リンクを作れる");
+    let outside_before = fs::read(&outside).expect("読める");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(
+        error_json(&output)["error"]["message"]
+            .to_string()
+            .contains("リンク")
+    );
+    assert!(!dir.file("out.png").exists());
+    assert_eq!(fs::read(&outside).expect("読める"), outside_before);
+}
+
+#[cfg(unix)]
+#[test]
+// --from の入力側は、利用者が選ぶファイルなので、リンクでも読んでよい。
+fn init_の入力がリンクでも読める() {
+    let dir = Workdir::new("init_from_link");
+    write_png(&dir.file("real.png"), &sample_pixels());
+    std::os::unix::fs::symlink(dir.file("real.png"), dir.file("in.png")).expect("リンクを作れる");
+
+    let output = dir.paint(&["init", "--from", "in.png"]);
+
+    assert_eq!(output.status.code(), Some(0));
+}
+
+// project.json の image の幅と高さを書き換える。
+fn set_size(dir: &Workdir, width: u64, height: u64) {
+    let mut value = dir.read_json(".paint/project.json");
+    value["image"]["width"] = width.into();
+    value["image"]["height"] = height.into();
+    fs::write(dir.file(".paint/project.json"), value.to_string())
+        .unwrap_or_else(|error| panic!("書けません: {error}"));
+}
+
+#[test]
+// 16384×8193×4 は、上限（512 MiB）より 1 行ぶん大きい。blob を読む前に、内部エラー（1）で断る。
+fn project_json_の大きさが上限を超えていれば終了コード1で何も書かない() {
+    let dir = Workdir::new("export_size_over");
+    init_sample(&dir, &sample_pixels());
+    set_size(&dir, 16384, 8193);
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error_json(&output)["error"]["kind"], "internal");
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+// 幅だけ 0、高さだけ 0、両方 0。for は、組を順に取り出して繰り返す。blob の長さは合わないが、それを見る前に、大きさが不正として内部エラー（1）になる。
+fn project_json_の幅か高さが0なら終了コード1で何も書かない() {
+    let dir = Workdir::new("export_size_zero");
+    init_sample(&dir, &sample_pixels());
+
+    for (width, height) in [(0, 3), (4, 0), (0, 0)] {
+        set_size(&dir, width, height);
+
+        let output = dir.paint(&["export", "out.png"]);
+
+        assert_eq!(output.status.code(), Some(1), "{width}x{height}");
+        assert!(!dir.file("out.png").exists());
+    }
 }

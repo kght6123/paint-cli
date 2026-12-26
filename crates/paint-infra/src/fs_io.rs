@@ -82,6 +82,24 @@ fn read_up_to(reader: impl Read, max_len: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// path に書いたとき、dir の中に入るか。.. や相対パスを通した本当の場所で比べる（canonicalize）。
+// canonicalize は、.. やシンボリックリンクをたどった、本当の絶対パスにする。フォルダが無ければ失敗する。
+// 失敗したとき（出力先のフォルダが無いなど）は、「中ではない」とする。そのあとの書き込みが、対象なし（3）で止まる。
+pub fn is_inside(path: &Path, dir: &Path) -> bool {
+    let Ok(dir) = fs::canonicalize(dir) else {
+        return false;
+    };
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Ok(parent) = fs::canonicalize(parent) else {
+        return false;
+    };
+    // starts_with は、パスが「その下か」を、フォルダ名の区切りで比べる（.paint.tmp は .paint の下とは見ない）。
+    parent.starts_with(dir)
+}
+
 /// ファイルを「全部書けたときだけ」置き換える。一時ファイル（名前の最後に .tmp-プロセス番号-連番。利用者のファイルとぶつからない）に書いて、rename で名前を付け替える。
 /// 書いている途中で止まっても、元のファイルは壊れない（rename は一瞬で終わる）。
 /// # Errors
@@ -147,7 +165,9 @@ fn create_temp(temp: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     // テストは、使う関数を上のファイルから読み込む。
-    use super::{create_temp, io_error, read_file, read_file_limited, read_up_to, write_atomic};
+    use super::{
+        create_temp, io_error, is_inside, read_file, read_file_limited, read_up_to, write_atomic,
+    };
     // crate:: は、このクレートの一番上から数えたパス。
     use crate::test_dir::TestDir;
     use paint_usecase::error::Error;
@@ -285,6 +305,52 @@ mod tests {
         let result = read_file_limited(&dir.path().join("none"), 4);
 
         assert!(matches!(result, Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    // create_dir_all は、途中のフォルダもまとめて作る。
+    fn フォルダの中の出力先は中にあると判定する() {
+        let dir = TestDir::new("fs_io_inside_yes");
+        fs::create_dir_all(dir.path().join(".paint/blobs")).expect("作れる");
+
+        assert!(is_inside(
+            &dir.path().join(".paint/out.png"),
+            &dir.path().join(".paint")
+        ));
+        assert!(is_inside(
+            &dir.path().join(".paint/blobs/x"),
+            &dir.path().join(".paint")
+        ));
+    }
+
+    #[test]
+    // .paint/blobs/../out.png の本当の場所は .paint/out.png。見かけは blobs の下でも、中にある。
+    fn 一つ上を指す名前を通っても中にあると判定する() {
+        let dir = TestDir::new("fs_io_inside_dotdot");
+        fs::create_dir_all(dir.path().join(".paint/blobs")).expect("作れる");
+        let sneaky = dir.path().join(".paint/blobs/../out.png");
+
+        assert!(is_inside(&sneaky, &dir.path().join(".paint")));
+    }
+
+    #[test]
+    // .paint.tmp は名前が似ているだけで、.paint の中ではない。
+    fn フォルダの外の出力先や無いフォルダは中にないと判定する() {
+        let dir = TestDir::new("fs_io_inside_no");
+        fs::create_dir_all(dir.path().join(".paint")).expect("作れる");
+
+        assert!(!is_inside(
+            &dir.path().join("out.png"),
+            &dir.path().join(".paint")
+        ));
+        assert!(!is_inside(
+            &dir.path().join(".paint.tmp/out.png"),
+            &dir.path().join(".paint")
+        ));
+        assert!(!is_inside(
+            &dir.path().join("a.png"),
+            &dir.path().join("no_such_dir")
+        ));
     }
 
     #[test]
