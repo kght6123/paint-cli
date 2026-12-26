@@ -1,12 +1,20 @@
+// tests/ の下のファイルは、ライブラリを外から使う統合テスト。テストの中の "..." は、検査される側のソースコード（fixture）。
+// tests/ の下のファイルは、ライブラリを外から使う統合テスト。テストの中の "..." は、検査される側のソースコード（fixture）。
 use paint_check::check::{Violation, check_source};
 
+// テスト用の小さな関数。
+// テスト用の小さな関数。
 fn check(source: &str) -> Vec<Violation> {
     check_source("fixture.rs", source).expect("fixture は構文として読める")
 }
 
+// 違反の行番号だけを並べる。
+// 違反の行番号だけを並べる。
 fn lines(source: &str) -> Vec<usize> {
     check(source)
         .iter()
+        // iter().map(関数).collect() は、1つずつ取り出して変え、Vec に集める。
+        // iter().map(関数).collect() は、1つずつ取り出して変え、Vec に集める。
         .map(|violation| violation.line)
         .collect()
 }
@@ -21,6 +29,8 @@ fn run(store: &Store) -> Result<Output, Error> {
     Ok(Output::from(image))
 }";
 
+    // assert! は式が true か確かめる。違反が0件か。
+    // assert! は式が true か確かめる。違反が0件か。
     assert!(check(source).is_empty());
 }
 
@@ -35,6 +45,8 @@ fn run(store: &Store) {
 
     let found = check(source);
 
+    // Vec と配列を == で比べる。fixture の先頭の改行があるので、行番号は fn の行が 2。
+    // Vec と配列を == で比べる。fixture の文字は先頭が改行なので、1行目は空行。
     assert_eq!(lines(source), [5]);
     assert!(
         found[0]
@@ -53,6 +65,8 @@ fn run() -> i32 {
 }";
 
     assert_eq!(lines(source), [3]);
+    // [0] は最初の1件。contains は、文字が含まれるか。
+    // [0] は最初の1件。contains は、文字が含まれるか。
     assert!(check(source)[0].message.contains("値を入れずに名前だけ"));
 }
 

@@ -7,6 +7,8 @@ version.workspace = true
 [lints]
 workspace = true
 
+# proc-macro2 は行番号を取る機能（span-locations）を有効にするために、直接書いている。syn は Rust のコードを読む。
+# 版と機能はルートの [workspace.dependencies] にある。
 [dependencies]
 proc-macro2.workspace = true
 syn.workspace = true

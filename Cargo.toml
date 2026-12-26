@@ -1,6 +1,7 @@
 # [workspace] は、複数のクレートを1つにまとめる印。このファイルがリポジトリの入口。
 [workspace]
 # members は仲間のクレート。crates/* は crates の下の全部のフォルダ。
+# tools/* は自作の検査のクレート（tools/paint-check）。
 members = ["crates/*", "tools/*"]
 # resolver は依存の版の決め方。3 は edition 2024 の既定。
 resolver = "3"
@@ -24,7 +25,11 @@ paint-usecase = { path = "crates/paint-usecase" }
 paint-web = { path = "crates/paint-web" }
 # serde_json は JSON を作る・読むクレート。エラーの出力に使う。
 serde_json = "1"
+# syn は Rust のソースコードを読んで、構造（木）にするクレート。full は全部の構文を読む機能、visit は木を順にたどる機能。
+# 自作チェック（tools/paint-check）だけが使う。
 syn = { version = "2", features = ["full", "visit"] }
+# proc-macro2 は syn の土台。span-locations は「コードの何行目か」を取れるようにするスイッチ。
+# 違反を ファイル:行 で出すために要る。
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
 # [workspace.lints] は全クレート共通の検査の強さ。deny は「見つけたらエラー」、forbid は「あとから緩めることもできない」。

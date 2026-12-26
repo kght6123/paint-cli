@@ -12,6 +12,12 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 6. **crates/paint-cli/src/main.rs:** プログラムの入口。`mod`、`struct`、`fn main`、`Result`、`match` のガード。
 7. **crates/paint-cli/tests/exit_codes.rs:** 本物の `paint` を動かす統合テスト。`Command`、`Option`、クロージャ。
 8. **crates/paint-{domain,usecase,infra,web}/src/lib.rs:** 今は説明の1行だけの枠。`//!` はクレート全体の説明。
+9. **tools/paint-check/Cargo.toml、ルートの Cargo.toml の tools/\*:** 自作の検査のクレート。外のクレート `syn`（Rust のコードを読む）と `proc-macro2`。
+10. **tools/paint-check/src/main.rs:** 検査の入口。`env`、`PathBuf`、`Option` の `map_or`、`Result` の `and_then`、クロージャ、`match` のガード。
+11. **tools/paint-check/src/lib.rs:** フォルダをたどって検査する。`pub mod`、`?`、`for`、`let mut`、`unwrap_or`、再帰。
+12. **tools/paint-check/src/check.rs:** 検査の本体。`struct` と `impl`、`Visit`（木をたどる）、ライフタイム `'ast`、`if let` と `&&`、`matches!`、`mem::replace`。
+13. **tools/paint-check/src/effect.rs:** 「実行（外を変える文）」かの判定。`match` の `|` と `_`、`any`、定数の文字の表。
+14. **tools/paint-check/tests/fixtures.rs、real_crates.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。
 
 ## よく出てくる記号
 
@@ -31,3 +37,8 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 | `&self` | メソッドを呼んだ値を借りる（読むだけ） |
 | `Result<T, E>` | 成功（`Ok(値)`）か、失敗（`Err(エラー)`） |
 | `名前!(...)` | マクロ。`assert_eq!`、`json!`、`eprintln!` など |
+| `x?` | `Result` が `Err` なら、その場で関数を抜けてエラーを返す。`Ok` なら中の値 |
+| `if let 形 = 値 { }` | 形が合うときだけ、中身を取り出して実行する |
+| `\|x\| 式` | クロージャ（その場で書く無名関数） |
+| `Option<T>` | 値がある（`Some(値)`）か、無い（`None`） |
+| `&mut self` | メソッドを呼んだ値を、書き換える借り方 |
