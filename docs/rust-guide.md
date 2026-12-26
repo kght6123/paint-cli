@@ -12,16 +12,16 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 6. **crates/paint-cli/src/main.rs:** プログラムの入口。`mod`、`struct`、`fn main`、`Result`、`match` のガード。
 7. **crates/paint-cli/tests/exit_codes.rs:** 本物の `paint` を動かす統合テスト。`Command`、`Option`、クロージャ。
 8. **crates/paint-{domain,usecase,infra,web}/src/lib.rs:** 今は説明の1行だけの枠。`//!` はクレート全体の説明。
-9. **tools/paint-check/Cargo.toml、ルートの Cargo.toml の tools/\*:** 自作の検査のクレート。外のクレート `syn`（Rust のコードを読む）と `proc-macro2`。
+9. **tools/paint-check/Cargo.toml、ルートの Cargo.toml の tools/\*:** 自作の検査のクレート。外のクレート `syn`（Rust のコードを読む）と `proc-macro2`、`toml`（Cargo.toml を表として読む）。
 10. **tools/paint-check/src/main.rs:** 検査の入口（引数なしで順番・テスト名・抜け道のすべて、`order` / `names` / `guards` で1つだけ）。`env`、`PathBuf`、`Option` の `as_deref`、`Result`、`match` の `|`、クロージャ。
 11. **tools/paint-check/src/lib.rs:** フォルダをたどって検査する。`pub mod`、`?`、`for`、`let mut`、`unwrap_or`、再帰。
 12. **tools/paint-check/src/check.rs:** 検査の本体。`struct` と `impl`、`derive(Default)`、`Visit`（木をたどる）、ライフタイム `'ast`、`matches!`、`mem::take`、`impl FnOnce`、`Meta` の `match`。
 13. **tools/paint-check/src/effect.rs:** 「実行（外を変える文）」かの判定。`match` の `|` と `_`、`match` のガード（`Expr::Binary(..) if …`）、`any`、定数の文字の表、`derive(Default)`、`if let` と `&&`、`let _ = 式;` の扱い、`let` の作り直し（`declare`）。
-14. **tools/paint-check/src/names.rs:** テスト名に日本語があるかの検査。`char` と範囲 `'a'..='z'`、`any`、`last()`、`ends_with`、`&Signature` を受ける共通の関数。`Visit` は check.rs で説明済み。
-15. **tools/paint-check/src/guards.rs:** 抜け道の検査。`#[allow]`・`#[ignore]`・`todo!` などを木で見つける。`parse_nested_meta` とクロージャ、`TokenTree` の再帰と `match` のガード、`let Ok(..) = .. else`、スライスのパターン、`if let Some(..)`、`matches!`。`Visit` は check.rs で説明済み。
-16. **tools/paint-check/src/pr.rs:** PR の差分の検査。`std::process::Command` で git を呼ぶ、`BTreeSet`、`partition`、`then`、クロージャを変数に入れる、`fn(&str) -> Vec<String>` の型、ライフタイム `'a` と `'_`。
+14. **tools/paint-check/src/names.rs:** テスト名に日本語があるかの検査。`char` と範囲 `'a'..='z'`、`any`、`last()`、`ends_with`、`&Signature` を受ける共通の関数、`cfg_attr( )` の中を `Punctuated` で読んで自分を呼ぶ（再帰）。`Visit` は check.rs で説明済み。
+15. **tools/paint-check/src/guards.rs:** 抜け道の検査。`#[allow]`・`#[ignore]`・`todo!` などを木で見つける。`parse_nested_meta` とクロージャ、`TokenTree` の再帰と `match` のガード、`let Ok(..) = .. else`、スライスのパターン、`if let Some(..)`、`matches!`、`parse2`（字句の並びを型として読む）。`Visit` は check.rs で説明済み。
+16. **tools/paint-check/src/pr.rs:** PR の差分の検査。`std::process::Command` で git を呼ぶ、`BTreeSet`、`partition`、`then`、クロージャを変数に入れる、`fn(&str) -> Vec<String>` の型、ライフタイム `'a` と `'_`、`toml::Table` と `Value`（`as_table`、`and_then`、`map_err`）、`Option` を `extend` や `flatten` に渡す書き方、NUL 区切り（`-z`）。
 17. **tools/paint-check/tests/deps.rs と deps-allowed.toml:** 依存の許可表と、`cargo metadata` で比べるテスト。`BTreeMap`・`BTreeSet`、`partition`、`let .. else`、テストの補助関数での `unwrap_or_else` と `panic!`。
-18. **tools/paint-check/tests/fixtures.rs、dirs.rs、real_crates.rs、names.rs、guards.rs、pr.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。一時フォルダは `Drop` で片付ける。
+18. **tools/paint-check/tests/fixtures.rs、dirs.rs、real_crates.rs、names.rs、guards.rs、pr.rs、args.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。一時フォルダは `Drop` で片付ける。args.rs は、ビルドした実行ファイルを `Command` で動かして終了コードを確かめる。
 
 ## よく出てくる記号
 

@@ -455,3 +455,259 @@ fn base_にハイフン始まりを渡した呼び出しは使い方を出して
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("使い方: paint-check pr --base"));
 }
+
+// ROOT_CARGO（そのまま）に、lints を弱める表を、いろいろな見出しの書き方で足したもの。base の lints は消えていないので、行ごとの比べ方だと見逃す。
+// 空白入りの見出し・行末コメント・{ } の書き方。
+#[test]
+fn cargo_toml_の書き方を変えて足した_lints_も赤() {
+    for added in [
+        "\n[ workspace.lints.rust ]\nunsafe_code = \"allow\"\n",
+        "\n[workspace.lints.rust] # 説明\nunsafe_code = \"allow\"\n",
+        "\n[workspace.lints]\nrust.unsafe_code = \"allow\"\n",
+        "\n[workspace.lints.\"rust\"]\nunsafe_code = \"allow\"\n",
+    ] {
+        let head = format!("{ROOT_CARGO}{added}");
+        let repo = TempRepo::new(
+            "toml-forms",
+            &[("Cargo.toml", ROOT_CARGO)],
+            &[("Cargo.toml", &head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-config"], "{added}");
+    }
+}
+
+#[test]
+fn トップレベルのドット記法の_lints_と_profile_と_patch_と_replace_も赤() {
+    let base = "[package]\nname = \"a\"\n";
+    for added in [
+        "workspace.lints.rust.unsafe_code = \"allow\"\n",
+        "lints.workspace = true\n",
+        "profile.release.opt-level = 0\n",
+        "patch.crates-io.foo = { path = \"../foo\" }\n",
+        "replace.\"foo:1.0.0\" = { path = \"../foo\" }\n",
+        "[ lints ]\nworkspace = true\n",
+        "[ profile.release ]\nopt-level = 0\n",
+        "[profile.release] # 説明\nopt-level = 0\n",
+    ] {
+        // トップレベルのドット記法は、[package] などの見出しより前に書かないと、その見出しの表の中のキーになる。
+        let head = format!("{added}\n{base}");
+        let repo = TempRepo::new("dotted", &[("Cargo.toml", base)], &[("Cargo.toml", &head)]);
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-config"], "{added}");
+    }
+}
+
+#[test]
+fn クレート側の_lints_の書き方が変わるだけなら通る() {
+    let base = "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n";
+    let dotted = "lints.workspace = true\n\n[package]\nname = \"a\"\n";
+    let spaced = "# 説明\n[package]\nname = \"a\"\n\n[ lints ] # 説明\nworkspace   =   true\n";
+    for head in [dotted, spaced] {
+        let repo = TempRepo::new(
+            "lints-form",
+            &[("Cargo.toml", base)],
+            &[("Cargo.toml", head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert!(report.failed.is_empty(), "{head}");
+    }
+}
+
+#[test]
+fn ドット記法やクォートや波括弧で足した新しい依存も赤() {
+    let base = "[package]\nname = \"a\"\n\n[dependencies]\nserde.workspace = true\n";
+    for head in [
+        "dependencies.rand = \"0.8\"\n\n[package]\nname = \"a\"\n",
+        "[package]\nname = \"a\"\n\n[dependencies]\n\"rand\" = \"0.8\"\n",
+        "dependencies = { rand = \"0.8\" }\n\n[package]\nname = \"a\"\n",
+        "[package]\nname = \"a\"\n\n[ dependencies ]\nrand = \"0.8\"\n",
+        "[package]\nname = \"a\"\n\n[dependencies] # 説明\nrand = \"0.8\"\n",
+        "[package]\nname = \"a\"\n\n[target.'cfg(unix)'.dependencies]\nrand = \"0.8\"\n",
+        "[package]\nname = \"a\"\n\n[dev-dependencies]\n\"rand\".version = \"0.8\"\n",
+    ] {
+        let repo = TempRepo::new(
+            "dep-forms",
+            &[("crates/a/Cargo.toml", base)],
+            &[("crates/a/Cargo.toml", head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-new-dependency"], "{head}");
+        assert!(report.failed[0].message.contains("rand"), "{head}");
+    }
+}
+
+#[test]
+fn 別名で入れた依存は元のクレートの名前で見て_空の名前も数える() {
+    let base = "[package]\nname = \"a\"\n\n[dependencies]\nserde = \"1\"\n";
+    let swapped = "[package]\nname = \"a\"\n\n[dependencies]\nserde = { package = \"evil\", version = \"1\" }\n";
+    let empty = "[package]\nname = \"a\"\n\n[dependencies]\nserde = \"1\"\n\"\" = \"1\"\n";
+    for head in [swapped, empty] {
+        let repo = TempRepo::new(
+            "dep-package",
+            &[("Cargo.toml", base)],
+            &[("Cargo.toml", head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-new-dependency"], "{head}");
+    }
+}
+
+#[test]
+fn 読めない_cargo_toml_は通さず失敗にする() {
+    let broken = TempRepo::new(
+        "toml-broken",
+        &[("Cargo.toml", ROOT_CARGO)],
+        &[("Cargo.toml", "[workspace\nmembers = \n")],
+    );
+    let broken_base = TempRepo::new(
+        "toml-broken-base",
+        &[("crates/a/Cargo.toml", "[package\n")],
+        &[("crates/a/Cargo.toml", "[package]\nname = \"a\"\n")],
+    );
+
+    let result = check_pr(broken.path(), "main", &[]);
+    let result_base = check_pr(broken_base.path(), "main", &[]);
+
+    assert!(result.is_err_and(|error| {
+        error
+            .to_string()
+            .contains("Cargo.toml を TOML として読めません")
+    }));
+    assert!(result_base.is_err());
+}
+
+#[test]
+// git が日本語のファイル名を \343\203... のように引用符で包むと、.github/ や tests/golden/ で始まる判定が外れる。core.quotepath=false で、そのままの名前で比べる。
+fn 日本語のファイル名の設定ファイルも見つかる() {
+    let repo = TempRepo::new(
+        "jp-config",
+        &[("a.txt", "1\n")],
+        &[
+            (".github/ワークフロー.yml", "a = 1\n"),
+            ("tests/golden/画像.png", "x\n"),
+        ],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-config"]);
+    assert!(
+        report.failed[0]
+            .message
+            .contains(".github/ワークフロー.yml")
+    );
+    assert!(report.failed[0].message.contains("tests/golden/画像.png"));
+}
+
+#[test]
+// tests/日本語.rs は数えない（301行足しても通る）。src/日本語.rs は数える（赤）。
+fn 日本語名のテストファイルは大きさに数えず_日本語名の本体は数える() {
+    let ok = TempRepo::new(
+        "jp-tests",
+        &[("a.txt", "1\n")],
+        &[("tests/日本語.rs", &lines(301, "let x = 1;"))],
+    );
+    let large = TempRepo::new(
+        "jp-large",
+        &[("a.txt", "1\n")],
+        &[("src/日本語.rs", &lines(301, "let x = 1;"))],
+    );
+
+    assert!(run(&ok, &[]).failed.is_empty());
+    assert_eq!(labels_of(&run(&large, &[])), ["allow-large-pr"]);
+}
+
+#[test]
+// 日本語の名前の .rs の #[test] も数える。数えそこなうと、テストを消しても減ったと分からない。
+fn 日本語名のファイルのテストも数える() {
+    let two = "#[test]\nfn a() {}\n\n#[test]\nfn b() {}\n";
+    let repo = TempRepo::new(
+        "jp-count",
+        &[("crates/a/src/テスト.rs", two)],
+        &[("crates/a/src/テスト.rs", "")],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-test-decrease"]);
+}
+
+#[test]
+// " を含む名前は、-z なしだと "..." で包まれて、.github/ の判定が外れる。差分の見出し（+++ "b/..."）も読めず、直前の tests/zz.rs のものとして飛ばされてしまう。
+fn 引用符を含むファイル名でも設定と大きさの検査をすり抜けない() {
+    let repo = TempRepo::new(
+        "quote-name",
+        &[("a.txt", "1\n")],
+        &[
+            (".github/workflows/a\"b.yml", "a = 1\n"),
+            ("tests/zz.rs", "let x = 1;\n"),
+            ("tools/x\"y.rs", &lines(301, "let x = 1;")),
+        ],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-config", "allow-large-pr"]);
+}
+
+#[test]
+// tests/data は検査自身の見本。ここの #[test] が減っても、テストの数が減ったことにしない。
+fn paint_check_の_tests_data_のテストは数えない() {
+    let two = "#[test]\nfn a() {}\n\n#[test]\nfn b() {}\n";
+    let repo = TempRepo::new(
+        "data-tests",
+        &[("tools/paint-check/tests/data/bad.rs", two)],
+        &[("tools/paint-check/tests/data/bad.rs", "")],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert!(
+        report
+            .failed
+            .iter()
+            .all(|finding| finding.label != "allow-test-decrease")
+    );
+}
+
+#[test]
+// .gitattributes に *.rs -diff と書くと、git diff は「Binary files differ」になり、追加行が0行に見える。--text を付けて、数えそこなわない。
+fn gitattributes_で_diff_を切っても大きさを数える() {
+    let repo = TempRepo::new(
+        "gitattributes",
+        &[("a.txt", "1\n")],
+        &[
+            (".gitattributes", "*.rs -diff\n"),
+            ("src/big.rs", &lines(301, "let x = 1;")),
+        ],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-large-pr"]);
+}
+
+#[test]
+// tools/paint-check/tests/ の変更は、検査を弱められるので allow-config。
+fn paint_check_のテストフォルダを触ると設定として赤() {
+    let repo = TempRepo::new(
+        "own-tests",
+        &[("a.txt", "1\n")],
+        &[("tools/paint-check/tests/names.rs", "fn a() {}\n")],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-config"]);
+}
