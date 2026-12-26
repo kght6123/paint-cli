@@ -6,6 +6,7 @@ use std::process::Command;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ImplItemFn, ItemFn, TraitItemFn, parse_file};
 
+const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml";
 const MAX_ADDED_LINES: usize = 300;
 
 pub struct Finding {
@@ -49,11 +50,10 @@ impl Git<'_> {
         Ok(listed.lines().map(str::to_string).collect())
     }
 
-    fn changed(&self) -> io::Result<Vec<String>> {
+    fn diff(&self, option: &str) -> io::Result<String> {
         let range = format!("{}...HEAD", self.base);
-        let listed = self.run(&["diff", "--name-only", "--no-renames", &range])?;
 
-        Ok(listed.lines().map(str::to_string).collect())
+        self.run(&["diff", option, "--no-color", "--no-renames", &range])
     }
 }
 
@@ -90,16 +90,20 @@ impl<'ast> Visit<'ast> for TestCounter {
 /// # Errors
 /// git を動かせなかったとき（base が無い、git が無いなど）に返す。
 pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrReport> {
-    let probe = Git {
+    let merge_base = Git {
         repo,
-        base: base.to_string(),
-    };
-    let merge_base = probe.run(&["merge-base", base, "HEAD"])?;
+        base: String::new(),
+    }
+    .run(&["merge-base", base, "HEAD"])?;
     let git = Git {
         repo,
         base: merge_base.trim().to_string(),
     };
-    let changed = git.changed()?;
+    let changed: Vec<String> = git
+        .diff("--name-only")?
+        .lines()
+        .map(str::to_string)
+        .collect();
     let mut findings = Vec::new();
 
     findings.extend(config_finding(&git, &changed));
@@ -120,17 +124,15 @@ fn config_finding(git: &Git, changed: &[String]) -> Option<Finding> {
         .filter(|path| is_config_path(path))
         .cloned()
         .collect();
+    let touched = |path: &str, lines: fn(&str) -> Vec<String>| {
+        changed.iter().any(|name| name == path)
+            && lines(&git.show(&git.base, path)) != lines(&git.show("HEAD", path))
+    };
 
-    if changed.iter().any(|path| path == "Cargo.toml")
-        && lints_lines(&git.show(&git.base, "Cargo.toml"))
-            != lints_lines(&git.show("HEAD", "Cargo.toml"))
-    {
+    if touched("Cargo.toml", lints_lines) {
         hits.push("Cargo.toml の [workspace.lints]".to_string());
     }
-    if changed.iter().any(|path| path == "acceptance.json")
-        && criteria_lines(&git.show(&git.base, "acceptance.json"))
-            != criteria_lines(&git.show("HEAD", "acceptance.json"))
-    {
+    if touched("acceptance.json", criteria_lines) {
         hits.push("acceptance.json（passes 以外）".to_string());
     }
 
@@ -141,9 +143,7 @@ fn config_finding(git: &Git, changed: &[String]) -> Option<Finding> {
 }
 
 fn size_finding(git: &Git) -> io::Result<Option<Finding>> {
-    let range = format!("{}...HEAD", git.base);
-    let diff = git.run(&["diff", "-U0", "--no-color", "--no-renames", &range])?;
-    let added = count_added(&diff);
+    let added = count_added(&git.diff("-U0")?);
 
     Ok((added > MAX_ADDED_LINES).then(|| Finding {
         message: format!(
@@ -169,17 +169,10 @@ fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Findin
     }
     let before = dependency_names(git, &git.base)?;
     let after = dependency_names(git, "HEAD")?;
-    let added: Vec<&String> = after.difference(&before).collect();
+    let added: Vec<&str> = after.difference(&before).map(String::as_str).collect();
 
     Ok((!added.is_empty()).then(|| Finding {
-        message: format!(
-            "新しい依存を足しています: {}",
-            added
-                .iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>()
-                .join("、")
-        ),
+        message: format!("新しい依存を足しています: {}", added.join("、")),
         label: "allow-new-dependency",
     }))
 }
@@ -187,17 +180,8 @@ fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Findin
 fn is_config_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
 
-    matches!(
-        name,
-        "clippy.toml"
-            | ".clippy.toml"
-            | "rustfmt.toml"
-            | ".rustfmt.toml"
-            | "rust-toolchain.toml"
-            | "rust-toolchain"
-            | "check.sh"
-            | "deny.toml"
-    ) || path.starts_with(".github/")
+    CONFIG_FILES.split(' ').any(|file| file == name)
+        || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
         || path.contains("/tests/golden/")
 }

@@ -85,14 +85,13 @@ fn run_pr(repo: &Path) -> ExitCode {
         .map(|label| label.trim().to_string())
         .filter(|label| !label.is_empty())
         .collect();
-    let [flag, base] = args.as_slice() else {
-        eprintln!("使い方: paint-check pr --base <git の ref>");
-        return ExitCode::FAILURE;
+    let base = match args.as_slice() {
+        [flag, base] if flag == "--base" => base,
+        _ => {
+            eprintln!("使い方: paint-check pr --base <git の ref>");
+            return ExitCode::FAILURE;
+        }
     };
-    if flag != "--base" {
-        eprintln!("使い方: paint-check pr --base <git の ref>");
-        return ExitCode::FAILURE;
-    }
 
     match check_pr(repo, base, &labels) {
         Ok(report) => {
