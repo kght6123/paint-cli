@@ -1,6 +1,7 @@
 use crate::check::Violation;
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{Attribute, ImplItemFn, ItemFn, Signature, TraitItemFn, parse_file};
+use syn::{Attribute, ImplItemFn, ItemFn, Meta, Signature, Token, TraitItemFn, parse_file};
 
 // テスト名の検査の途中の状態。check.rs の Checker と同じ作り。
 struct NameChecker {
@@ -83,11 +84,22 @@ fn is_japanese(c: char) -> bool {
 // 属性のパスの最後の名前が test で終わるか、rstest か test_case ならテスト関数。
 // #[test]・#[tokio::test]・#[tokio_test]・#[rstest]・#[test_case(..)] が当てはまる。last() は並びの最後の1つ。
 fn is_test_fn(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        let last = attr.path().segments.last();
-        last.is_some_and(|segment| {
-            let name = segment.ident.to_string();
-            name.ends_with("test") || name == "test_case"
-        })
+    attrs.iter().any(|attr| is_test_meta(&attr.meta))
+}
+
+fn is_test_meta(meta: &Meta) -> bool {
+    let path = meta.path();
+
+    if path.is_ident("cfg_attr") {
+        let parsed = meta
+            .require_list()
+            .and_then(|list| list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated));
+
+        return parsed.is_ok_and(|inner| inner.iter().skip(1).any(is_test_meta));
+    }
+
+    path.segments.last().is_some_and(|segment| {
+        let name = segment.ident.to_string();
+        name.ends_with("test") || name == "test_case"
     })
 }
