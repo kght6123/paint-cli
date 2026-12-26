@@ -1,14 +1,11 @@
-// paint_usecase::Image は、usecase が再公開している画像の型（paint-domain のもの）。
-use paint_usecase::Image;
+// paint_usecase::Image と MAX_BYTES は、usecase が再公開している、画像の型と画素列の大きさの上限（paint-domain のもの）。MAX_BYTES は、巨大な大きさを名乗る PNG でメモリを使い切らないための歯止めにも使う。
 use paint_usecase::codec::ImageCodec;
 use paint_usecase::error::Error;
+use paint_usecase::{Image, MAX_BYTES};
 // png は外のクレート。Decoder は PNG を読む部品、Transformations は読むときの変換の指定、ColorType は色の並びの種類。
 use png::{BitDepth, ColorType, Decoder, Reader, Transformations};
 // Cursor は、メモリ上のバイト列を「ファイルのように」読めるようにする。
 use std::io::Cursor;
-
-// 読み込んだ画素の大きさの上限（512 MiB）。巨大な大きさを名乗る PNG で、メモリを使い切らないための歯止め。
-const MAX_BYTES: usize = 512 * 1024 * 1024;
 
 // 中身を持たない構造体。ImageCodec の約束を実装するためだけの型。
 pub struct PngCodec;
