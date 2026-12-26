@@ -21,6 +21,8 @@ pub fn srgb_to_linear(value: u8) -> f32 {
     }
 }
 
+/// sRGB の 0〜255 を、線形の 0.0〜1.0 にする（f64 版）。pick のように、1 画素の値を精度よく返したいときに使う。
+// 画像を混ぜる f32 版（srgb_to_linear）とは別に持つ。f32 版の結果は、view の固定値のテストが決めているので、共通にして変えない。
 #[must_use]
 pub fn srgb_to_linear_f64(value: u8) -> f64 {
     let encoded = f64::from(value) / 255.0;
