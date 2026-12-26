@@ -7,8 +7,11 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 1. **Cargo.toml:** リポジトリ全体の入口。`[workspace]`、`resolver`、`[workspace.dependencies]`、`[workspace.lints]`（検査の強さ）。
 2. **clippy.toml、crates/paint-domain/clippy.toml:** clippy（静的解析）の設定。しきい値、`disallowed-methods`（使ってはいけない関数と、その代わり）、`disallowed-types`（使ってはいけない型）、`disallowed-macros`（使ってはいけないマクロ）。
 3. **crates/paint-cli/Cargo.toml:** 1つのクレートの情報。`[package]`、`edition.workspace = true`（ルートの値を使う）、`[lints] workspace = true`、`[[bin]]`、`[dependencies]`（依存の向き）。ここで初めて説明し、ほかのクレートの Cargo.toml は同じ形なので説明を短くしています。
-4. **crates/paint-cli/src/main.rs:** プログラムの入口。`use`、属性 `#[...]`、`struct`、`fn`、`let`。
-5. **crates/paint-{domain,usecase,infra,web}/src/lib.rs:** 今は説明の1行だけの枠。`//!` はクレート全体の説明。
+4. **crates/paint-usecase/src/error.rs:** エラーの種類の型。ここで初めて `use`、`::`、属性 `#[...]`（`derive`）、`enum`、`impl`、`&self`、`match`、トレイト（`Display`）、テストの書き方（`use super::...`）が出る。
+5. **crates/paint-cli/src/failure.rs:** 終了コードと JSON への対応。`use` と `::` は4で説明済み。`Self::`、`&'static str`、マクロ `json!`、`cfg_attr`、タプルと `for`。
+6. **crates/paint-cli/src/main.rs:** プログラムの入口。`mod`、`struct`、`fn main`、`Result`、`match` のガード。
+7. **crates/paint-cli/tests/exit_codes.rs:** 本物の `paint` を動かす統合テスト。`Command`、`Option`、クロージャ。
+8. **crates/paint-{domain,usecase,infra,web}/src/lib.rs:** 今は説明の1行だけの枠。`//!` はクレート全体の説明。
 
 ## よく出てくる記号
 
@@ -23,3 +26,8 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 | `let 名前 = 値;` | 変数を作る。先頭が `_` なら使わない印 |
 | `//!` / `///` | 説明の文章（コメント）。`//!` はクレート全体、`///` は次の項目 |
 | `x.workspace = true` | ルートの Cargo.toml の値を使う |
+| `enum 名前 { A(T), B }` | 「いくつかの形のうちどれか」。形は値を持てる |
+| `match x { A(v) => ..., }` | 形ごとに処理を分ける。全部書かないとコンパイルできない |
+| `&self` | メソッドを呼んだ値を借りる（読むだけ） |
+| `Result<T, E>` | 成功（`Ok(値)`）か、失敗（`Err(エラー)`） |
+| `名前!(...)` | マクロ。`assert_eq!`、`json!`、`eprintln!` など |

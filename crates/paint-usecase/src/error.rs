@@ -1,0 +1,85 @@
+// use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
+// :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
+use std::fmt;
+
+// #[...] は属性。すぐ下の項目（ここでは enum）に付ける、コンパイラへの指示。derive(...) はその1つ。
+// derive は、決まった機能を自動で作る。Debug は {:?} で中身を表示できる。PartialEq と Eq は == で比べられる。
+#[derive(Debug, Eq, PartialEq)]
+// enum は列挙型。「いくつかの形のうちどれか」を表す。pub は外のクレートからも使える。
+// Conflict(String) のように ( ) があると、その形は値（ここでは説明の文字列 String）を1つ持つ。
+// 形ごとに終了コードが決まる（対応は paint-cli に置く）。ここは外のライブラリに依存しない。
+pub enum Error {
+    Conflict(String),
+    HashMismatch(String),
+    Internal(String),
+    NotFound(String),
+}
+
+// impl 型 { } は、その型にメソッド（型に結びついた関数）を足す。
+impl Error {
+    // must_use は、戻り値を使わずに捨てると警告を出す指示。
+    #[must_use]
+    // fn は関数の定義。&self は「自分を借りる（読むだけ）」。-> の後ろが戻り値の型。
+    // &str は文字列を借りたもの。借りるだけなのでコピーしない。
+    pub fn message(&self) -> &str {
+        // match は値の形ごとに処理を分ける。全部の形を書かないとコンパイルできない（書き忘れが赤になる）。
+        // Self は impl の対象の型（ここでは Error）。| は「どれかに当てはまれば」。
+        // Self::Conflict(message) は、中の String を message という名前で借りる。
+        match self {
+            Self::Conflict(message)
+            | Self::HashMismatch(message)
+            | Self::Internal(message)
+            | Self::NotFound(message) => message,
+        }
+    }
+}
+
+// impl トレイト for 型 は、型にトレイト（決まったメソッドの組）を実装する。
+// Display を実装すると {} や .to_string() で文字にできる。
+impl fmt::Display for Error {
+    // &mut は「書き換えもする借り方」。f は書き出し先。'_ はライフタイム（借りた値がいつまで使えるか）を、コンパイラにおまかせする印。
+    // fmt::Result は、成功か失敗かを返す型。
+    // fmt::Result の :: も同じ意味で、fmt の中の Result 型のこと。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // 最後の式に ; が無いと、その値がそのまま戻り値になる。
+        f.write_str(self.message())
+    }
+}
+
+// 標準の「エラー」のトレイトを実装する。決まったメソッドは既定のものを使うので、中身は空。
+// std::error::Error は、自作の Error と名前が同じ。:: を付けて、標準ライブラリのほうだと区別している。
+impl std::error::Error for Error {}
+
+// cfg(test) は「テストを動かすときだけ」の指示。mod は、まとまり（モジュール）を作る。
+#[cfg(test)]
+mod tests {
+    // super は1つ上のモジュール。ここでは、上のファイルの Error を使う。
+    use super::Error;
+
+    // test は、テスト関数の印。cargo test が動かす。
+    #[test]
+    fn 表示はメッセージだけになる() {
+        // let は変数を作る。"..." は &str で、.to_string() で持ち主のある String にする。
+        let error = Error::NotFound("blob がありません".to_string());
+
+        // 名前!(...) はマクロ。assert_eq! は2つの値が等しいか確かめ、違えばテストを落とす。
+        assert_eq!(error.to_string(), "blob がありません");
+    }
+
+    #[test]
+    fn どの種類でもメッセージを取り出せる() {
+        // [a, b, c] は配列（同じ型の値を並べたもの）。
+        let errors = [
+            Error::Conflict("a".to_string()),
+            Error::HashMismatch("b".to_string()),
+            Error::Internal("c".to_string()),
+            Error::NotFound("d".to_string()),
+        ];
+
+        // Vec<T> は伸びる配列。: の後ろは変数の型。
+        // iter() は1つずつ取り出す。map(f) は各要素に f を当てる。collect() は結果を集めて Vec にする。
+        let messages: Vec<&str> = errors.iter().map(Error::message).collect();
+
+        assert_eq!(messages, ["a", "b", "c", "d"]);
+    }
+}

@@ -17,7 +17,10 @@ path = "src/main.rs"
 
 # [dependencies] は、このクレートが使ってよいクレート。ここに書いた向きだけ依存できる。
 # 全体を組み立てる場所なので web と infra を使う。clap は引数を読む。
+# usecase はエラーの型（終了コードへの対応）、serde_json はエラーの JSON のために使う。
 [dependencies]
 clap.workspace = true
 paint-infra.workspace = true
+paint-usecase.workspace = true
 paint-web.workspace = true
+serde_json.workspace = true
