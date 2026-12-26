@@ -3,7 +3,27 @@ use paint_check::check::Violation;
 use paint_check::check_test_names;
 use paint_check::names::check_names;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+// 一時フォルダ。drop（変数が消えるとき）に、テストが途中で失敗しても中身ごと消す。
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("{label}-{}", std::process::id())))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // 消せなくても、テストの結果は変えない。
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 fn check(source: &str) -> Vec<Violation> {
     check_names("fixture.rs", source)
@@ -114,7 +134,8 @@ mod tests {
 // temp_dir は OS の一時フォルダ。プロセス番号を付けて、ほかのテストと重ならないようにする。
 // 作って、書いて、検査して、消す。
 fn testsフォルダの中のテストも見る() {
-    let root = std::env::temp_dir().join(format!("paint-check-names-{}", std::process::id()));
+    let temp = TempDir::new("paint-check-names");
+    let root = temp.path();
     fs::create_dir_all(root.join("crate/tests")).expect("作れる");
     fs::write(
         root.join("crate/tests/e2e.rs"),
@@ -122,11 +143,91 @@ fn testsフォルダの中のテストも見る() {
     )
     .expect("書ける");
 
-    let found = check_test_names(&root).expect("読める");
+    let found = check_test_names(root).expect("読める");
 
-    fs::remove_dir_all(&root).expect("消せる");
     assert_eq!(found.len(), 1);
     assert!(found[0].file.ends_with("crate/tests/e2e.rs"));
+}
+
+#[test]
+fn impl_の中のテストも見る() {
+    let source = "
+impl S {
+    #[test]
+    fn english() {}
+
+    #[test]
+    fn 日本語() {}
+
+    fn helper() {}
+}";
+
+    assert_eq!(lines(source), [4]);
+}
+
+#[test]
+fn トレイトの中のテストも見る() {
+    let source = "
+trait T {
+    #[test]
+    fn english() {}
+
+    #[test]
+    fn 日本語() {}
+}";
+
+    assert_eq!(lines(source), [4]);
+}
+
+#[test]
+fn rstest_と_test_case_と_tokio_test_も見る() {
+    let source = "
+#[rstest]
+fn english_a() {}
+
+#[test_case(1)]
+fn english_b() {}
+
+#[tokio_test]
+fn english_c() {}
+
+#[rstest]
+fn 日本語() {}
+
+#[inline]
+fn helper() {}";
+
+    assert_eq!(lines(source), [3, 6, 9]);
+}
+
+#[test]
+fn 長音符だけの名前は日本語に数えない() {
+    let source = "
+#[test]
+fn ー() {}
+
+#[test]
+fn ーー() {}
+
+#[test]
+fn アー() {}";
+
+    assert_eq!(lines(source), [3, 6]);
+}
+
+#[test]
+fn 繰り返し記号の名前は日本語に数える() {
+    let source = "
+#[test]
+fn 々() {}
+
+#[test]
+fn ゝ() {}
+
+#[test]
+fn ゞ() {}";
+
+    assert!(check(source).is_empty());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use crate::check::Violation;
 use syn::visit::{self, Visit};
-use syn::{Attribute, ItemFn, parse_file};
+use syn::{Attribute, ImplItemFn, ItemFn, Signature, TraitItemFn, parse_file};
 
 // テスト名の検査の途中の状態。check.rs の Checker と同じ作り。
 struct NameChecker {
@@ -12,12 +12,30 @@ struct NameChecker {
 impl<'ast> Visit<'ast> for NameChecker {
     // ふつうの関数。mod の中の関数も、tests/ の関数も、ここに来る。
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        self.check(&node.attrs, &node.sig);
+        // 関数の中にある関数も見るために、続きをたどる。
+        visit::visit_item_fn(self, node);
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        self.check(&node.attrs, &node.sig);
+        visit::visit_impl_item_fn(self, node);
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        self.check(&node.attrs, &node.sig);
+        visit::visit_trait_item_fn(self, node);
+    }
+}
+
+impl NameChecker {
+    fn check(&mut self, attrs: &[Attribute], sig: &Signature) {
         // sig は関数の宣言の部分（名前・引数・戻り値）。ident はその名前。日本語の名前も、そのまま文字になる。
-        let name = node.sig.ident.to_string();
-        let line = node.sig.ident.span().start().line;
+        let name = sig.ident.to_string();
+        let line = sig.ident.span().start().line;
         // chars() は文字を1つずつ出す。any(is_japanese) は、1文字でも日本語なら true。関数をそのまま渡している。
         // #[test] の関数だけを見る（補助関数は見ない）。
-        if is_test_fn(&node.attrs) && !name.chars().any(is_japanese) {
+        if is_test_fn(attrs) && !name.chars().any(is_japanese) {
             self.violations.push(Violation {
                 file: self.file.clone(),
                 line,
@@ -26,8 +44,6 @@ impl<'ast> Visit<'ast> for NameChecker {
                 ),
             });
         }
-        // 関数の中にある関数も見るために、続きをたどる。
-        visit::visit_item_fn(self, node);
     }
 }
 
@@ -50,7 +66,9 @@ pub fn check_names(file: &str, source: &str) -> Result<Vec<Violation>, syn::Erro
 fn is_japanese(c: char) -> bool {
     matches!(
         c,
-        '\u{3041}'..='\u{3096}'
+        '\u{3005}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{309d}'..='\u{309e}'
             | '\u{30a1}'..='\u{30fa}'
             | '\u{31f0}'..='\u{31ff}'
             | '\u{3400}'..='\u{4dbf}'
@@ -62,6 +80,9 @@ fn is_japanese(c: char) -> bool {
 fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         let last = attr.path().segments.last();
-        last.is_some_and(|segment| segment.ident == "test")
+        last.is_some_and(|segment| {
+            let name = segment.ident.to_string();
+            name.ends_with("test") || name == "test_case"
+        })
     })
 }
