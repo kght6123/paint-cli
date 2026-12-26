@@ -228,3 +228,56 @@ fn from_を付けない_init_は引数エラーで終了コード2() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(error_json(&output)["error"]["kind"], "usage");
 }
+
+#[test]
+fn init_のあとに残るのは_paint_だけで一時フォルダは残らない() {
+    let dir = Workdir::new("init_no_temp");
+
+    init_sample(&dir, &sample_pixels());
+
+    let mut names: Vec<String> = fs::read_dir(&dir.path)
+        .expect("読める")
+        .map(|entry| {
+            entry
+                .expect("読める")
+                .file_name()
+                .to_string_lossy()
+                .to_string()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, [".paint", "in.png"]);
+}
+
+#[test]
+fn 大きすぎる入力は読まずに終了コード2で_paint_も作らない() {
+    let dir = Workdir::new("init_too_big");
+    let file = fs::File::create(dir.file("in.png")).expect("作れる");
+    file.set_len(600 * 1024 * 1024).expect("伸ばせる");
+
+    let output = dir.paint(&["init", "--from", "in.png"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let message = error_json(&output)["error"]["message"].to_string();
+    assert!(message.contains("大きすぎ"), "{message}");
+    assert!(!dir.file(".paint").exists());
+}
+
+#[test]
+fn 十六ビットの_png_は四捨五入で八ビットになって保存される() {
+    let dir = Workdir::new("init_sixteen_bit");
+    let file = fs::File::create(dir.file("in.png")).expect("作れる");
+    let mut encoder = png::Encoder::new(file, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    let mut writer = encoder.write_header().expect("ヘッダを書ける");
+    writer
+        .write_image_data(&[0x40, 0xFF, 0x00, 0xFF, 0x80, 0x00, 0xFF, 0xFF])
+        .expect("画素を書ける");
+    drop(writer);
+
+    let output = dir.paint(&["init", "--from", "in.png"]);
+
+    let blob = fs::read(dir.file(".paint/blobs").join(blob_name(&output))).expect("blob がある");
+    assert_eq!(blob, [0x41, 0x01, 0x80, 0xFF]);
+}
