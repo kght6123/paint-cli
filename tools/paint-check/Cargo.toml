@@ -13,5 +13,6 @@ workspace = true
 proc-macro2.workspace = true
 syn.workspace = true
 
+# テストだけが使う依存。serde_json は、tests/deps.rs で cargo metadata の JSON を読むために使う（本体は使わない）。
 [dev-dependencies]
 serde_json.workspace = true

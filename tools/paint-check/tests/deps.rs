@@ -1,20 +1,29 @@
+// cargo metadata の出力（JSON）を読むために serde_json を使う。Value は「どんな形の JSON でも入る型」。
+// この検査は、依存の向きと外部クレートを、ルートの deps-allowed.toml（許可表）と比べる。ハーネス設計 §1。
 use serde_json::Value;
+// BTreeMap は、キーで並べた対応表。BTreeSet は、重複しない値を並べた集まり。difference で「こちらにあって、あちらに無いもの」を取れる。
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+// Command は、外のプログラム（ここでは cargo）を動かす。
 use std::process::Command;
 
+// 許可表の1つのクレート分。internal は使ってよい自作クレート、external は使ってよい外部クレート。
 struct Allowed {
     internal: BTreeSet<String>,
     external: BTreeSet<String>,
 }
 
+// 実際の1つのクレート。名前と、Cargo.toml に書いてある依存を、自作と外部に分けたもの。
 struct Member {
     name: String,
     internal: BTreeSet<String>,
     external: BTreeSet<String>,
 }
 
+// cargo metadata --no-deps を動かして、ワークスペースの全クレートと、その依存を読む。--no-deps は、依存の依存まで広げない指定。
+// env!("CARGO") は、いま動いている cargo の場所。テストの補助なので、失敗は unwrap_or_else の中の panic! で止める（expect は clippy が禁止している）。
+// partition は、条件に合うものと合わないものに分ける。ここでは、ワークスペースの中のクレートかどうか。
 fn members() -> Vec<Member> {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--no-deps"])
@@ -51,6 +60,8 @@ fn members() -> Vec<Member> {
         .collect()
 }
 
+// deps-allowed.toml を読む。toml のクレートを足さないために、[名前] の見出しと、キー = ["a", "b"] の1行だけの形に限って読む。
+// 読めない行は panic! で止める（許可表の書き間違いを見逃さない）。
 fn table() -> BTreeMap<String, Allowed> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deps-allowed.toml");
     let text =
@@ -99,6 +110,8 @@ fn table() -> BTreeMap<String, Allowed> {
     table
 }
 
+// 実際のクレートを許可表と比べて、違反を説明の文で返す。表に無いクレート、許されていない自作クレートへの依存、表に無い外部クレートを見つける。
+// let Some(..) = .. else { .. } は、Some でなければ else の中に入る。continue は次の繰り返しへ進む。
 fn violations(members: &[Member], table: &BTreeMap<String, Allowed>) -> Vec<String> {
     let mut found = Vec::new();
 
@@ -124,6 +137,7 @@ fn violations(members: &[Member], table: &BTreeMap<String, Allowed>) -> Vec<Stri
     found
 }
 
+// テスト用に、Member を作る。
 fn member(name: &str, internal: &[&str], external: &[&str]) -> Member {
     let set = |names: &[&str]| names.iter().map(ToString::to_string).collect();
 
@@ -135,6 +149,7 @@ fn member(name: &str, internal: &[&str], external: &[&str]) -> Member {
 }
 
 #[test]
+// cli→domain や web→infra のような、許可表に無い向きがあれば赤。
 fn 自作クレートの依存は許可表の向きだけ() {
     let found = violations(&members(), &table());
     let internal: Vec<&String> = found.iter().filter(|line| line.contains('→')).collect();
@@ -143,6 +158,7 @@ fn 自作クレートの依存は許可表の向きだけ() {
 }
 
 #[test]
+// 新しい外部クレートを足したら、先に許可表（deps-allowed.toml）へ足す。表の変更は pr 検査で allow-config のラベルが要る。
 fn 外部クレートは許可表に載っているものだけ() {
     let found = violations(&members(), &table());
     let external: Vec<&String> = found
@@ -154,6 +170,7 @@ fn 外部クレートは許可表に載っているものだけ() {
 }
 
 #[test]
+// paint-domain は計算だけにする。今は外部クレートなし。ファイルや通信に触れるものを入れたら赤。
 fn paint_domain_の外部依存は許可表にあるものだけ() {
     let all = members();
     let domain: Vec<Member> = all
@@ -168,6 +185,7 @@ fn paint_domain_の外部依存は許可表にあるものだけ() {
 }
 
 #[test]
+// クレートを足したり消したりしたのに、表が古いままなら赤。
 fn 許可表と実際のクレートの一覧が一致する() {
     let actual: BTreeSet<String> = members().into_iter().map(|member| member.name).collect();
     let listed: BTreeSet<String> = table().into_keys().collect();
@@ -176,6 +194,7 @@ fn 許可表と実際のクレートの一覧が一致する() {
 }
 
 #[test]
+// 表そのものが、禁止の向き（cli→domain、web↔infra、domain→usecase、usecase→cli）を許していないことを確かめる。
 fn 許可表は逆向きと横向きの依存を許していない() {
     let table = table();
     let internal = |name: &str| {
@@ -193,6 +212,7 @@ fn 許可表は逆向きと横向きの依存を許していない() {
 }
 
 #[test]
+// わざと違反するクレートを作って、violations が3件とも見つけることを確かめる（赤になる確認）。
 fn 逆向きや横向きの依存と新しい外部クレートは違反として見つかる() {
     let table = table();
     let bad = [
@@ -210,6 +230,7 @@ fn 逆向きや横向きの依存と新しい外部クレートは違反とし�
 }
 
 #[test]
+// 表に無い名前のクレートは、それだけで違反。
 fn 許可表に無いクレートは違反として見つかる() {
     let found = violations(&[member("paint-new", &[], &[])], &table());
 

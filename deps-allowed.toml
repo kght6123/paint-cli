@@ -1,7 +1,14 @@
+# 依存の許可表（ハーネス設計 §1）。tools/paint-check/tests/deps.rs が cargo metadata と比べる。
+# internal は使ってよい自作クレート、external は使ってよい外部クレート。
+# ここを変えるのは検査を緩める変更なので、PR に人が allow-config のラベルを付ける。
+# 向き: cli → web / infra / usecase、web → usecase、infra → usecase、usecase → domain。
+# cli → domain の直接の依存と、web ↔ infra は禁止。
+
 [paint-cli]
 internal = ["paint-infra", "paint-usecase", "paint-web"]
 external = ["clap", "serde_json"]
 
+# paint-domain は計算だけのクレート。ファイルや通信に触れる外部クレートは入れない（tiny-skia や libm のような計算だけのものは、足すときにここへ書く）。
 [paint-domain]
 internal = []
 external = []
@@ -18,6 +25,7 @@ external = []
 internal = ["paint-usecase"]
 external = []
 
+# tools/paint-check は別枠。syn と proc-macro2 は Rust のコードを読むため、serde_json はテストで cargo metadata の出力を読むため。
 [paint-check]
 internal = []
 external = ["proc-macro2", "serde_json", "syn"]
