@@ -3,7 +3,8 @@ use paint_check::check::{Violation, check_source};
 
 // テスト用の小さな関数。
 fn check(source: &str) -> Vec<Violation> {
-    check_source("fixture.rs", source).expect("fixture は構文として読める")
+    check_source("fixture.rs", source)
+        .unwrap_or_else(|error| panic!("fixture が構文として読めません: {error}"))
 }
 
 // 違反の行番号だけを並べる。
