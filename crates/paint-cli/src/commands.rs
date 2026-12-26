@@ -1,11 +1,12 @@
 // crate:: は、このクレート（paint-cli）の一番上から数えたパス。
 use crate::failure::Failure;
 // paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。
-use paint_infra::fs_io::read_file;
+use paint_infra::fs_io::{read_file, write_atomic};
 use paint_infra::fs_store::FsStore;
 use paint_infra::png_codec::PngCodec;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::codec::ImageCodec;
+use paint_usecase::export::export;
 use paint_usecase::init::init;
 // json! で標準出力に出す1行を作る。
 use serde_json::json;
@@ -15,6 +16,21 @@ use std::path::Path;
 /// # Errors
 /// 入力が無い（3）、PNG として読めない（2）、すでに .paint がある（4）、保存に失敗（1）。
 // 順番は、入力を読む → PNG を読む → .paint を作る → 保存。.paint は最後まで作らないので、入力の失敗で .paint が残ることはない。
+pub fn run_export(out: &Path) -> Result<(), Failure> {
+    let store = FsStore::open(Path::new("."))?;
+    let exported = export(&store, &PngCodec)?;
+    let line = json!({
+        "command": "export",
+        "out": out.display().to_string(),
+        "width": exported.width,
+        "height": exported.height,
+    });
+
+    write_atomic(out, &exported.png)?;
+    println!("{line}");
+    Ok(())
+}
+
 pub fn run_init(from: &Path) -> Result<(), Failure> {
     // ? は、Err ならその場で返す。エラーは From で Failure に変わる。
     let bytes = read_file(from)?;

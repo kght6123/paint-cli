@@ -39,6 +39,12 @@ pub struct Project {
 
 // 保存の約束。中身は paint-infra が実装する。
 // &mut self は、呼んだ値を書き換える借り方。保存の順番（blob → ログ → project.json）は、使う側の init が決める。
+pub trait ProjectReader {
+    fn read_blob(&self, hash: &str) -> Result<Vec<u8>, Error>;
+
+    fn read_project(&self) -> Result<Project, Error>;
+}
+
 pub trait Store {
     /// ログ（log.ndjson）に1行足す。
     /// # Errors

@@ -5,7 +5,7 @@ use std::fmt;
 
 // #[...] は属性。すぐ下の項目（ここでは enum）に付ける、コンパイラへの指示。derive(...) はその1つ。
 // derive は、決まった機能を自動で作る。Debug は {:?} で中身を表示できる。PartialEq と Eq は == で比べられる。
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 // enum は列挙型。「いくつかの形のうちどれか」を表す。pub は外のクレートからも使える。
 // Conflict(String) のように ( ) があると、その形は値（ここでは説明の文字列 String）を1つ持つ。
 // 形ごとに終了コードが決まる（対応は paint-cli に置く）。ここは外のライブラリに依存しない。

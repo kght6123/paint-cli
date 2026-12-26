@@ -9,4 +9,6 @@ pub trait ImageCodec {
     /// 読めない形式のとき（`Error::InvalidInput`）。
     // 約束なので、本体の { } の代わりに ; で終える。
     fn decode(&self, bytes: &[u8]) -> Result<Image, Error>;
+
+    fn encode(&self, image: &Image) -> Result<Vec<u8>, Error>;
 }

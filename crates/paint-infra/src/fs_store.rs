@@ -1,7 +1,7 @@
-use crate::fs_io::{io_error, write_atomic};
-use crate::project_json::{log_line_json, project_json};
+use crate::fs_io::{io_error, read_file, write_atomic};
+use crate::project_json::{log_line_json, parse_project, project_json};
 use paint_usecase::error::Error;
-use paint_usecase::store::{LogLine, Project, Store};
+use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
 // OpenOptions は、ファイルを開くときの細かい指定（追記・新規作成など）。TryLockError は、ロックを試して失敗したときの理由（std 1.89 から）。
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -26,6 +26,27 @@ impl FsStore {
 
         // Self { 名前, 名前: 値 } で作る。名前だけの dir は、同じ名前の変数 dir を入れる省略。
         Ok(Self { dir, _lock: lock })
+    }
+
+    pub fn open(project_dir: &Path) -> Result<Self, Error> {
+        let dir = project_dir.join(".paint");
+        let lock = open_layout(&dir)?;
+
+        Ok(Self { dir, _lock: lock })
+    }
+}
+
+impl ProjectReader for FsStore {
+    fn read_blob(&self, hash: &str) -> Result<Vec<u8>, Error> {
+        let path = blob_path(&self.dir, hash)?;
+
+        read_file(&path)
+    }
+
+    fn read_project(&self) -> Result<Project, Error> {
+        let bytes = read_file(&self.dir.join("project.json"))?;
+
+        parse_project(&bytes)
     }
 }
 
@@ -83,6 +104,16 @@ fn create_layout(dir: &Path) -> Result<File, Error> {
 }
 
 // .paint がすでにあるなら競合（終了コード4）、それ以外は io_error と同じ。
+fn open_layout(dir: &Path) -> Result<File, Error> {
+    if !dir.is_dir() {
+        return Err(Error::NotFound(format!(
+            "{} がありません。先に paint init を実行してください",
+            dir.display()
+        )));
+    }
+    lock_file(dir)
+}
+
 fn create_error(dir: &Path, error: &io::Error) -> Error {
     if error.kind() == io::ErrorKind::AlreadyExists {
         return Error::Conflict(format!("{} は作成済みです", dir.display()));
@@ -119,7 +150,7 @@ mod tests {
     use super::FsStore;
     use crate::test_dir::TestDir;
     use paint_usecase::error::Error;
-    use paint_usecase::store::{ImageRef, LogLine, Project, Store};
+    use paint_usecase::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     use std::fs::{self, File};
 
     // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
@@ -235,5 +266,60 @@ mod tests {
         let text = fs::read_to_string(dir.path().join(".paint/project.json")).expect("読める");
         assert!(text.contains("\"last_seq\":1"));
         assert!(!dir.path().join(".paint/project.json.tmp").exists());
+    }
+
+    #[test]
+    fn 書いたプロジェクトと_blob_は開き直して読める() {
+        let dir = TestDir::new("fs_store_reopen");
+        let hash = "c".repeat(64);
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        store.put_blob(&hash, &[9, 8, 7, 6]).expect("書ける");
+        store.write_project(&project()).expect("書ける");
+        drop(store);
+
+        let reopened = FsStore::open(dir.path()).expect("開ける");
+
+        assert_eq!(reopened.read_project(), Ok(project()));
+        assert_eq!(reopened.read_blob(&hash), Ok(vec![9, 8, 7, 6]));
+    }
+
+    #[test]
+    fn paint_が無ければ開けず対象なしになる() {
+        let dir = TestDir::new("fs_store_open_missing");
+
+        let result = FsStore::open(dir.path());
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(!dir.path().join(".paint").exists());
+    }
+
+    #[test]
+    fn 他の手がロックを持っていれば開けず競合になる() {
+        let dir = TestDir::new("fs_store_open_locked");
+        let _holder = FsStore::create(dir.path()).expect("作れる");
+
+        let result = FsStore::open(dir.path());
+
+        assert!(matches!(result, Err(Error::Conflict(_))));
+    }
+
+    #[test]
+    fn 無い_blob_を読むと対象なしになる() {
+        let dir = TestDir::new("fs_store_blob_missing");
+        let store = FsStore::create(dir.path()).expect("作れる");
+
+        let result = store.read_blob(&"d".repeat(64));
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn ハッシュでない名前の_blob_は読まない() {
+        let dir = TestDir::new("fs_store_blob_bad_name");
+        let store = FsStore::create(dir.path()).expect("作れる");
+
+        let result = store.read_blob("../project.json");
+
+        assert!(matches!(result, Err(Error::Internal(_))));
     }
 }

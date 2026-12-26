@@ -98,6 +98,29 @@ fn blob_name(output: &Output) -> String {
     value["blob"].as_str().unwrap_or_default().to_string()
 }
 
+fn read_png(path: &Path) -> (u32, u32, Vec<u8>) {
+    let file = fs::File::open(path)
+        .unwrap_or_else(|error| panic!("{} を開けません: {error}", path.display()));
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .unwrap_or_else(|error| panic!("PNG として読めません: {error}"));
+    let size = reader
+        .output_buffer_size()
+        .unwrap_or_else(|| panic!("大きさを数えられません"));
+    let mut buffer = vec![0; size];
+    let info = reader
+        .next_frame(&mut buffer)
+        .unwrap_or_else(|error| panic!("画素を読めません: {error}"));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    buffer.truncate(info.buffer_size());
+    (info.width, info.height, buffer)
+}
+
+fn blob_path(dir: &Workdir, init_output: &Output) -> PathBuf {
+    dir.file(".paint/blobs").join(blob_name(init_output))
+}
+
 #[test]
 fn init_は終了コード0で結果を標準出力に1行だけ出す() {
     let dir = Workdir::new("init_stdout");
@@ -224,6 +247,171 @@ fn from_を付けない_init_は引数エラーで終了コード2() {
     let dir = Workdir::new("init_no_from");
 
     let output = dir.paint(&["init"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["kind"], "usage");
+}
+
+#[test]
+fn export_は_init_した画素を1つも違えず書き出す() {
+    let dir = Workdir::new("export_roundtrip");
+    let pixels = sample_pixels();
+    init_sample(&dir, &pixels);
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let (width, height, written) = read_png(&dir.file("out.png"));
+    assert_eq!((width, height), (WIDTH, HEIGHT));
+    assert_eq!(written, pixels);
+}
+
+#[test]
+fn export_は結果を標準出力に1行だけ出す() {
+    let dir = Workdir::new("export_stdout");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.lines().count(), 1);
+    let value: Value = serde_json::from_str(stdout.trim_end()).expect("標準出力は JSON");
+    assert_eq!(value["command"], "export");
+    assert_eq!(value["out"], "out.png");
+    assert_eq!(
+        (value["width"].clone(), value["height"].clone()),
+        (4.into(), 3.into())
+    );
+}
+
+#[test]
+fn 透過の縁は黒くならず色が元のまま残る() {
+    let dir = Workdir::new("export_fringe");
+    let side = 16_u32;
+    let mut pixels = Vec::new();
+    for index in 0..(side * side) {
+        let alpha = u8::try_from(index).unwrap_or(255);
+        pixels.extend_from_slice(&[250, 250, 250, alpha]);
+    }
+    let file = fs::File::create(dir.file("in.png")).expect("作れる");
+    let mut encoder = png::Encoder::new(file, side, side);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("ヘッダを書ける");
+    writer.write_image_data(&pixels).expect("画素を書ける");
+    drop(writer);
+    dir.paint(&["init", "--from", "in.png"]);
+
+    dir.paint(&["export", "out.png"]);
+
+    let (_, _, written) = read_png(&dir.file("out.png"));
+    assert_eq!(written, pixels);
+    assert!(written.chunks(4).all(|pixel| pixel[..3] == [250, 250, 250]));
+}
+
+#[test]
+fn 同じプロジェクトからの書き出しは何度でも同じバイト列になる() {
+    let dir = Workdir::new("export_twice");
+    init_sample(&dir, &sample_pixels());
+
+    dir.paint(&["export", "a.png"]);
+    dir.paint(&["export", "b.png"]);
+
+    assert_eq!(
+        fs::read(dir.file("a.png")).expect("読める"),
+        fs::read(dir.file("b.png")).expect("読める")
+    );
+}
+
+#[test]
+fn プロジェクトが無ければ終了コード3で何も書かない() {
+    let dir = Workdir::new("export_no_project");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+    assert!(!dir.file("out.png").exists());
+    assert!(!dir.file(".paint").exists());
+}
+
+#[test]
+fn blob_が壊れていれば終了コード5で何も書かない() {
+    let dir = Workdir::new("export_broken_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    let mut blob = fs::read(blob_path(&dir, &init)).expect("読める");
+    blob[0] ^= 1;
+    fs::write(blob_path(&dir, &init), blob).expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stdout.is_empty());
+    assert_eq!(error_json(&output)["error"]["kind"], "hash_mismatch");
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn blob_が途中で切れていても終了コード5になる() {
+    let dir = Workdir::new("export_truncated_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    let blob = fs::read(blob_path(&dir, &init)).expect("読める");
+    fs::write(blob_path(&dir, &init), &blob[..blob.len() - 1]).expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn blob_が無ければ終了コード3で何も書かない() {
+    let dir = Workdir::new("export_missing_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    fs::remove_file(blob_path(&dir, &init)).expect("消せる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn project_json_が壊れていれば終了コード1になる() {
+    let dir = Workdir::new("export_broken_project");
+    init_sample(&dir, &sample_pixels());
+    fs::write(dir.file(".paint/project.json"), b"{").expect("書ける");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error_json(&output)["error"]["kind"], "internal");
+}
+
+#[test]
+fn 別の手がロックを持っていれば終了コード4で何も書かない() {
+    let dir = Workdir::new("export_locked");
+    init_sample(&dir, &sample_pixels());
+    let holder = fs::File::options()
+        .write(true)
+        .open(dir.file(".paint/lock"))
+        .expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn 出力先を付けない_export_は引数エラーで終了コード2() {
+    let dir = Workdir::new("export_no_out");
+
+    let output = dir.paint(&["export"]);
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(error_json(&output)["error"]["kind"], "usage");

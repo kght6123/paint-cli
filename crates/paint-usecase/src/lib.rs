@@ -3,6 +3,7 @@
 // codec は画像の読み込みの trait、store は保存の trait と保存する中身の型、init は init コマンドのユースケース。
 pub mod codec;
 pub mod error;
+pub mod export;
 pub mod init;
 pub mod store;
 

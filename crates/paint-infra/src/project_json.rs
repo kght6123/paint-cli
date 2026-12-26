@@ -1,4 +1,5 @@
 // 保存する JSON の形を決める。ここだけが、ファイルの中の名前（"seq" など）を知っている。
+use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project};
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
 use serde_json::{Value, json};
@@ -40,6 +41,48 @@ pub fn project_json(project: &Project) -> Value {
 }
 
 // 画像の参照（blob の名前・幅・高さ）の JSON。ログと project.json の両方で同じ形にする。
+pub fn parse_project(bytes: &[u8]) -> Result<Project, Error> {
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|error| Error::Internal(format!("project.json を読めません: {error}")))?;
+    let image = &value["image"];
+    let blob = image["blob"]
+        .as_str()
+        .ok_or_else(|| missing("image.blob"))?
+        .to_string();
+    let project = Project {
+        image: ImageRef {
+            blob,
+            height: field_u32(image, "height")?,
+            width: field_u32(image, "width")?,
+        },
+        last_seq: field_u64(&value, "last_seq")?,
+        project_revision: field_u64(&value, "project_revision")?,
+    };
+
+    check_format(&value)?;
+
+    Ok(project)
+}
+
+fn check_format(value: &Value) -> Result<(), Error> {
+    let format = field_u64(value, "format")?;
+    if format != u64::from(FORMAT_VERSION) {
+        return Err(Error::Internal(format!(
+            "project.json の形式 {format} には対応していません（対応は {FORMAT_VERSION}）"
+        )));
+    }
+    Ok(())
+}
+
+fn field_u32(value: &Value, name: &str) -> Result<u32, Error> {
+    let number = field_u64(value, name)?;
+    u32::try_from(number).map_err(|_| missing(name))
+}
+
+fn field_u64(value: &Value, name: &str) -> Result<u64, Error> {
+    value[name].as_u64().ok_or_else(|| missing(name))
+}
+
 fn image_json(image: &ImageRef) -> Value {
     json!({
         "blob": image.blob,
@@ -48,10 +91,17 @@ fn image_json(image: &ImageRef) -> Value {
     })
 }
 
+fn missing(name: &str) -> Error {
+    Error::Internal(format!(
+        "project.json に {name} がありません（または壊れています）"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     // テストでは、作った JSON と、書いたとおりの json! を比べる。
-    use super::{log_line_json, project_json};
+    use super::{log_line_json, parse_project, project_json};
+    use paint_usecase::error::Error;
     use paint_usecase::store::{ImageRef, LogLine, Project};
     use serde_json::json;
 
@@ -114,5 +164,53 @@ mod tests {
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );
+    }
+
+    fn sample_project() -> Project {
+        Project {
+            image: image(),
+            last_seq: 7,
+            project_revision: 3,
+        }
+    }
+
+    #[test]
+    fn 書いたプロジェクトはそのまま読み戻せる() {
+        let project = sample_project();
+        let bytes = project_json(&project).to_string();
+
+        let parsed = parse_project(bytes.as_bytes());
+
+        assert_eq!(parsed, Ok(project));
+    }
+
+    #[test]
+    fn json_でない中身は内部エラーになる() {
+        let result = parse_project(b"not json");
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 項目が欠けていれば内部エラーになる() {
+        let mut value = project_json(&sample_project());
+        value
+            .as_object_mut()
+            .expect("オブジェクト")
+            .remove("last_seq");
+
+        let result = parse_project(value.to_string().as_bytes());
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 知らない形式の版は内部エラーになる() {
+        let mut value = project_json(&sample_project());
+        value["format"] = json!(99);
+
+        let result = parse_project(value.to_string().as_bytes());
+
+        assert!(matches!(result, Err(Error::Internal(_))));
     }
 }
