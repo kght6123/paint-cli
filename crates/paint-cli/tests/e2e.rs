@@ -266,6 +266,7 @@ fn 大きすぎる入力は読まずに終了コード2で_paint_も作らない
     assert!(!dir.file(".paint").exists());
 }
 
+// #[cfg(unix)] は、macOS や Linux のときだけ入れる印（/dev/zero は Windows に無い）。/dev/zero は読むと 0 が終わりなく出るので、通常のファイルでないと先に断られなければ終わらない。
 #[cfg(unix)]
 #[test]
 fn 終わりの無いデバイスを入力にしても読まずに終了コード2で_paint_も作らない() {
