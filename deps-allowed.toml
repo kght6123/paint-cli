@@ -15,7 +15,7 @@ external = ["clap", "png", "serde_json"]
 [paint-domain]
 internal = []
 # blake3 は画素のハッシュを計算するだけなので入れた。
-external = ["blake3"]
+external = ["blake3", "libm"]
 
 [paint-infra]
 internal = ["paint-usecase"]

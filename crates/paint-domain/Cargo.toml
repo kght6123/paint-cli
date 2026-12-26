@@ -11,3 +11,4 @@ workspace = true
 [dependencies]
 # blake3 は画素のハッシュを計算するだけ（ファイルにも時刻にも触れない）なので、計算だけの paint-domain に置いてよい。
 blake3.workspace = true
+libm.workspace = true

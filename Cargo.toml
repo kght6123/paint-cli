@@ -21,6 +21,7 @@ blake3 = "1"
 # features は、そのクレートの追加機能のスイッチ。derive は #[derive(Parser)] を使うために要る。
 clap = { version = "4", features = ["derive"] }
 # path は、自分のリポジトリの中のクレートを指す。
+libm = "0.2"
 paint-domain = { path = "crates/paint-domain" }
 paint-infra = { path = "crates/paint-infra" }
 paint-usecase = { path = "crates/paint-usecase" }
