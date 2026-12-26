@@ -4,4 +4,5 @@
 pub mod color;
 pub mod hash;
 pub mod image;
+pub mod pick;
 pub mod view;
