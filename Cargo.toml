@@ -27,7 +27,7 @@ serde_json = "1"
 
 # [workspace.lints] は全クレート共通の検査の強さ。deny は「見つけたらエラー」、forbid は「あとから緩めることもできない」。
 # 依存の向き: cli → web / infra / usecase、web → usecase、infra → usecase、usecase → domain。逆向きは循環になり cargo がエラーにする。
-# （cli → usecase の直接の依存は、設計 ハーネス §1 の図に無い。エラーの型を使うために置いている）
+# （cli は usecase を直接使ってよい。コマンドの呼び出しと、エラーの種類を終了コードに変えるため。ハーネス §1 の図にも矢印がある）
 [workspace.lints.rust]
 # unsafe_code は、安全をコンパイラに任せない書き方（unsafe）のこと。
 unsafe_code = "forbid"

@@ -9,6 +9,8 @@ fn paint(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_paint"))
         .args(args)
         .output()
+        // unwrap_or_else(|error| ...) は、失敗したときだけクロージャを動かして値を作る。ここでは panic! で、説明つきでテストを落とす。
+        // expect は、テストの中の #[test] 関数でしか許していない。この補助関数は #[test] ではないので、panic! にしている。
         .unwrap_or_else(|error| panic!("paint を起動できません: {error}"))
 }
 
@@ -23,6 +25,7 @@ fn 知らない引数は終了コード2でエラーを標準エラーに出す(
     // code() は Option<i32>。Some(値) は値がある、None はない（シグナルで終わったときなど）。
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+    // lines() は行ごとに分ける。count() は個数。JSON は1行だけ（途中に改行が無い）。
     assert_eq!(stderr.lines().count(), 1);
     assert_eq!(value["error"]["code"], 2);
     assert_eq!(value["error"]["kind"], "usage");
@@ -40,8 +43,9 @@ fn バージョン表示は終了コード0で標準出力に出る() {
     let output = paint(&["--version"]);
 
     assert_eq!(output.status.code(), Some(0));
-    // from_utf8_lossy は、読めない bytes があっても止まらず文字にする。
+    // CARGO_PKG_VERSION は、cargo が Cargo.toml の version を入れる環境変数。数字を直接書かないので、版を上げてもテストは変わらない。
     let expected = format!("paint {}\n", env!("CARGO_PKG_VERSION"));
+    // from_utf8_lossy は、読めない bytes があっても止まらず文字にする。
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     assert!(output.stderr.is_empty());
 }
@@ -51,6 +55,7 @@ fn ヘルプ表示は終了コード0で標準出力に出る() {
     let output = paint(&["--help"]);
 
     assert_eq!(output.status.code(), Some(0));
+    // ! は「でない」。ヘルプの文が標準出力に出ている。
     assert!(!output.stdout.is_empty());
     assert!(output.stderr.is_empty());
 }
