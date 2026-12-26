@@ -1,6 +1,7 @@
 // use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
 // :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
 use paint_domain::image::ImageError;
+use paint_domain::view::ViewError;
 use std::fmt;
 
 // #[...] は属性。すぐ下の項目（ここでは enum）に付ける、コンパイラへの指示。derive(...) はその1つ。
@@ -72,12 +73,34 @@ impl From<ImageError> for Error {
     }
 }
 
+impl From<ViewError> for Error {
+    fn from(error: ViewError) -> Self {
+        match error {
+            ViewError::EmptyBbox => {
+                Self::InvalidInput("bbox の幅と高さは1以上にしてください".to_string())
+            }
+            ViewError::Image(inner) => Self::from(inner),
+            ViewError::InvalidMaxSide => Self::InvalidInput(format!(
+                "--max-side は 1 以上 {} 以下にしてください",
+                paint_domain::view::MAX_SIDE_LIMIT
+            )),
+            ViewError::InvalidScale => {
+                Self::InvalidInput("--scale は 0 より大きい有限の数にしてください".to_string())
+            }
+            ViewError::OutsideImage => Self::InvalidInput(
+                "bbox が画像の外です（左上が画像の中に入る範囲を指定してください）".to_string(),
+            ),
+        }
+    }
+}
+
 // cfg(test) は「テストを動かすときだけ」の指示。mod は、まとまり（モジュール）を作る。
 #[cfg(test)]
 mod tests {
     // super は1つ上のモジュール。ここでは、上のファイルの Error を使う。
     use super::Error;
     use paint_domain::image::ImageError;
+    use paint_domain::view::ViewError;
 
     // test は、テスト関数の印。cargo test が動かす。
     #[test]
@@ -105,6 +128,21 @@ mod tests {
         let messages: Vec<&str> = errors.iter().map(Error::message).collect();
 
         assert_eq!(messages, ["a", "b", "c", "e", "d"]);
+    }
+
+    #[test]
+    fn viewの誤りはどれも入力の誤りになる() {
+        let errors = [
+            ViewError::EmptyBbox,
+            ViewError::Image(ImageError::TooLarge),
+            ViewError::InvalidMaxSide,
+            ViewError::InvalidScale,
+            ViewError::OutsideImage,
+        ];
+
+        for error in errors {
+            assert!(matches!(Error::from(error), Error::InvalidInput(_)));
+        }
     }
 
     #[test]
