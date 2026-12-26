@@ -153,6 +153,8 @@ impl Store for FsStore {
             }
             Ok(())
         };
+        // 追記の前にもリンクを断る。リンクだと、先のファイルに足してしまう。
+        reject_log_link(&path)?;
         append().map_err(|error| io_error(&context, &error))
     }
 
@@ -191,8 +193,23 @@ fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     Ok(())
 }
 
+// log.ndjson がリンク（シンボリックリンク）なら内部エラー（終了コード1）で断る。リンクの先（.paint の外）を、読んだり切り詰めたり追記したりしないため。無ければ何もしない。
+fn reject_log_link(path: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(Error::Internal(format!(
+            "{} はリンクです（.paint の外を指せてしまうので使いません）",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error("log.ndjson を調べられません", &error)),
+    }
+}
+
 // log.ndjson を読む。無ければ None（まだ何も書いていない）。
 fn read_log(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    // 読む前にリンクを断る（リンクなら、先のファイルを読まない）。
+    reject_log_link(path)?;
     // match の腕の if は「ガード」。エラーの種類が NotFound のときだけ、None（無い）にする。ErrorKind は種類が増えるので、== で1つだけ比べる。
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -205,7 +222,10 @@ fn read_log(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 fn truncate(path: &Path, len: usize) -> io::Result<()> {
     // set_len は、ファイルの大きさを変える（短くすれば、後ろが切り落とされる）。sync_all で、ディスクに書き出させる。u64::try_from は usize を u64 に直す（入らなければ最大値）。
     let file = OpenOptions::new().write(true).open(path)?;
-    file.set_len(u64::try_from(len).unwrap_or(u64::MAX))?;
+    // u64::try_from は usize を u64 に直す。入りきらなければ（実際には起きないが）io::Error にして返し、勝手な大きさに切り詰めない。
+    let len =
+        u64::try_from(len).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    file.set_len(len)?;
     file.sync_all()
 }
 
@@ -835,6 +855,71 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, [None, Some(1), Some(2)]);
+    }
+
+    // log.ndjson を、外のファイル（outside）へのリンクに置き換える。外のファイルには、切り詰め対象になる未確定の行（seq=2）を入れておく。
+    fn link_log_to_outside(dir: &TestDir) -> (std::path::PathBuf, Vec<u8>) {
+        let outside = dir.path().join("outside.ndjson");
+        let content = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":2}\n".to_vec();
+        fs::write(&outside, &content).unwrap_or_else(|error| panic!("書けません: {error}"));
+        let log = dir.path().join(".paint/log.ndjson");
+        fs::remove_file(&log).unwrap_or_else(|error| panic!("消せません: {error}"));
+        std::os::unix::fs::symlink(&outside, &log)
+            .unwrap_or_else(|error| panic!("リンクを作れません: {error}"));
+        (outside, content)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // 外のファイルは変わらない（切り詰められない）ことを、中身の比較で確かめる。
+    fn ログがリンクなら切り詰めず内部エラーで外のファイルは変わらない() {
+        let dir = TestDir::new("fs_log_link_truncate");
+        let first = initialized(&dir);
+        let (outside, content) = link_log_to_outside(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.discard_unconfirmed(first.last_seq);
+
+        assert!(matches!(&result, Err(Error::Internal(m)) if m.contains("リンク")));
+        assert_eq!(fs::read(outside).expect("読める"), content);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // 追記が外のファイルに足されない。
+    fn ログがリンクなら追記せず内部エラーで外のファイルは変わらない() {
+        let dir = TestDir::new("fs_log_link_append");
+        let first = initialized(&dir);
+        let (outside, content) = link_log_to_outside(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.append_log(&LogLine::Init {
+            image: first.image,
+            seq: 2,
+        });
+
+        assert!(matches!(&result, Err(Error::Internal(m)) if m.contains("リンク")));
+        assert_eq!(fs::read(outside).expect("読める"), content);
+    }
+
+    #[test]
+    // 確定範囲（header と seq=1 の間）に JSON でない行を入れる。record は切り詰めの段で内部エラーになり、何も書かない（ログは入れた内容のまま）。
+    fn 確定範囲に壊れた行があれば_record_は内部エラーでログは変わらない() {
+        let dir = TestDir::new("fs_record_broken_log");
+        let first = initialized(&dir);
+        let path = dir.path().join(".paint/log.ndjson");
+        let broken = format!("{}\nnot json\n{}\n", log_lines(&dir)[0], log_lines(&dir)[1]);
+        fs::write(&path, &broken).expect("書ける");
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+        let image = first.image.clone();
+
+        let result = record(&mut store, &first, &[], image.clone(), |seq| {
+            LogLine::Init { image, seq }
+        });
+        drop(store);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert_eq!(fs::read_to_string(&path).expect("読める"), broken);
     }
 
     #[test]
