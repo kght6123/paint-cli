@@ -82,6 +82,11 @@ fn table() -> BTreeMap<String, Allowed> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deps-allowed.toml");
     let text =
         fs::read_to_string(&path).unwrap_or_else(|error| panic!("許可表を読めません: {error}"));
+
+    parse_table(&text)
+}
+
+fn parse_table(text: &str) -> BTreeMap<String, Allowed> {
     let mut table = BTreeMap::new();
     let mut current = String::new();
     let mut seen = BTreeSet::new();
@@ -105,8 +110,12 @@ fn table() -> BTreeMap<String, Allowed> {
                 "見出しが重複しています: {name}"
             );
         } else if let Some((key, list)) = line.split_once('=') {
+            let list = list.trim();
+            assert!(
+                list.starts_with('[') && list.ends_with(']'),
+                "値が [ ... ] の形ではありません（行末コメントは書けません）: {line}"
+            );
             let items = list
-                .trim()
                 .trim_start_matches('[')
                 .trim_end_matches(']')
                 .split(',')
@@ -296,4 +305,24 @@ fn 許可表に無いクレートは違反として見つかる() {
             member: "paint-new".to_string()
         }]
     );
+}
+
+#[test]
+#[should_panic(expected = "値が [ ... ] の形ではありません")]
+fn 許可表の行末コメントは明確に失敗する() {
+    parse_table("[paint-check]\nexternal = [\"syn\"] # 説明\n");
+}
+
+#[test]
+#[should_panic(expected = "値が [ ... ] の形ではありません")]
+fn 許可表の値が角括弧で囲まれていなければ失敗する() {
+    parse_table("[paint-check]\nexternal = \"syn\"\n");
+}
+
+#[test]
+fn 許可表の1行の形は読める() {
+    let table = parse_table("[paint-check]\ninternal = []\nexternal = [\"syn\", \"toml\"]\n");
+
+    assert_eq!(table["paint-check"].external.len(), 2);
+    assert!(table["paint-check"].internal.is_empty());
 }
