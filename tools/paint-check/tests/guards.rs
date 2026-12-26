@@ -1,9 +1,11 @@
 use paint_check::check::Violation;
+// 抜け道の検査のテスト。fixture（検査される側のコード）は、文字で渡す。
 use paint_check::check_guards;
 use paint_check::guards::check_guards as check_source;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// 一時フォルダ。Drop で、テストが失敗しても中身ごと消す（names.rs のテストと同じ）。
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -22,11 +24,13 @@ impl Drop for TempDir {
     }
 }
 
+// 文字のソースを検査して、違反を返す。
 fn check(source: &str) -> Vec<Violation> {
     check_source("fixture.rs", source)
         .unwrap_or_else(|error| panic!("fixture が構文として読めません: {error}"))
 }
 
+// 違反の行番号だけを並べる。fixture の先頭の改行があるので、1行目は空行。
 fn lines(source: &str) -> Vec<usize> {
     check(source)
         .iter()
@@ -35,6 +39,7 @@ fn lines(source: &str) -> Vec<usize> {
 }
 
 #[test]
+// #[allow] は、その場で検査を黙らせる抜け道。メッセージの形（ファイル:行: 説明）も見る。
 fn allow_は違反する() {
     let source = "
 #[allow(dead_code)]
@@ -51,6 +56,7 @@ fn a() {}";
 }
 
 #[test]
+// #![allow] は、ファイル全体に効くので、同じく違反。
 fn クレート全体の_allow_も違反する() {
     let source = "#![allow(dead_code)]\nfn a() {}";
 
@@ -58,6 +64,7 @@ fn クレート全体の_allow_も違反する() {
 }
 
 #[test]
+// reason = "..." が付いた #[expect] だけは、どうしても要るときの書き方として許す。
 fn 理由つきの_expect_は通る() {
     let source = "
 #[expect(clippy::too_many_lines, reason = \"長いが分けると読みにくい\")]
@@ -67,6 +74,7 @@ fn a() {}";
 }
 
 #[test]
+// reason が無い、(...) が無い、reason が空の文字、の3つとも違反。
 fn 理由のない_expect_は違反する() {
     let source = "
 #[expect(dead_code)]
@@ -82,6 +90,7 @@ fn c() {}";
 }
 
 #[test]
+// #[ignore] は、テストを飛ばす抜け道。
 fn ignore_は違反する() {
     let source = "
 #[test]
@@ -94,6 +103,7 @@ fn 飛ばす() {
 }
 
 #[test]
+// cfg_attr で包んでも同じ。derive など、ほかの属性は違反にしない。
 fn cfg_attr_の中の_allow_と_ignore_も違反する() {
     let source = "
 #[cfg_attr(test, allow(dead_code))]
@@ -109,6 +119,7 @@ struct S;";
 }
 
 #[test]
+// 4つ目は std::todo! のように、パスつきの呼び出し。
 fn 書きかけの_todo_dbg_unimplemented_は違反する() {
     let source = "
 fn a() {
@@ -131,6 +142,7 @@ fn d() {
 }
 
 #[test]
+// 行は、ブロック、fn、impl の中の fn、trait、impl の順。
 fn unsafe_ブロックと_unsafe_fn_は違反する() {
     let source = "
 fn a() {
@@ -151,6 +163,7 @@ unsafe impl T for S {}";
 }
 
 #[test]
+// 本体が空のテストは、何も確かめていない。fn と impl の中と trait の中で見る。
 fn 本体が空のテストは違反する() {
     let source = "
 #[test]
@@ -171,6 +184,7 @@ trait T {
 }
 
 #[test]
+// 空でも、#[test] でない補助関数は対象外。
 fn 本体のあるテストと空の補助関数は通る() {
     let source = "
 #[test]
@@ -184,6 +198,7 @@ fn helper() {}";
 }
 
 #[test]
+// 文字列リテラルの中の #[allow] などは、木には出ないので違反にならない（fixture を文字で書ける理由）。
 fn 文字列の中に書いた違反は木に出ない() {
     let source = "
 fn a() -> &'static str {
@@ -194,6 +209,7 @@ fn a() -> &'static str {
 }
 
 #[test]
+// tests/ の中は見る。tests/data は、検査自身の見本置き場なので見ない。
 fn testsフォルダの中も見て_tests_data_は見ない() {
     let temp = TempDir::new("paint-check-guards");
     let root = temp.path();
@@ -216,6 +232,7 @@ fn testsフォルダの中も見て_tests_data_は見ない() {
 }
 
 #[test]
+// 本物の crates/ と tools/ に、抜け道が無いことを確かめる。
 fn 本物のcratesとtoolsは今は違反が0件() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 

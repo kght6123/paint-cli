@@ -3,6 +3,7 @@ mod effect;
 
 // pub mod は、外（tests/ や main.rs）からも使えるモジュール。
 pub mod check;
+// guards は、抜け道（allow・ignore・todo! など）の検査。
 pub mod guards;
 pub mod names;
 
@@ -29,6 +30,7 @@ pub fn check_dir(root: &Path) -> io::Result<Vec<Violation>> {
 
 /// # Errors
 /// ディレクトリやファイルを読めなかったときに返す。
+// 抜け道の検査。tests/ の中も見る（テストの中の抜け道も止める）。tests/data は、見本なので scan の中で飛ばす。
 pub fn check_guards(root: &Path) -> io::Result<Vec<Violation>> {
     scan(root, true, guards::check_guards)
 }
@@ -80,6 +82,7 @@ fn rust_files(dir: &Path, with_tests: bool) -> io::Result<Vec<PathBuf>> {
         // && は「かつ」。is_none_or(条件) は、値が無いか、あれば条件を満たすか。target（ビルドの置き場）は飛ばす。
         // target は飛ばす。tests/ は、with_tests が false のときだけ飛ばす。
         if path.is_dir()
+            // ends_with は、パスの最後の部分が合うか。tests/data は、検査自身のための見本置き場。
             && !path.ends_with("tests/data")
             && path
                 .file_name()
