@@ -1030,7 +1030,7 @@ fn blob_が壊れていれば_view_は終了コード5で何も書かない() {
 fn view_の頼み方の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("view_bad_args");
     init_sample(&dir, &sample_pixels());
-    let cases: [&[&str]; 10] = [
+    let cases: [&[&str]; 16] = [
         &["view", "--scale", "1"],
         &["view", "--bbox", "0,0,2,2"],
         &["view", "--bbox", "0,0,2", "--scale", "1"],
@@ -1065,6 +1065,12 @@ fn view_の頼み方の誤りは終了コード2で何も書かない() {
             "--sampling",
             "bicubic",
         ],
+        &["view", "--bbox", "0,0,2,2", "--scale", "-1"],
+        &["view", "--bbox", "0,0,2,2", "--scale=-1"],
+        &["view", "--bbox", "0,0,2,2", "--scale", "inf"],
+        &["view", "--bbox", "4294967296,0,1,1", "--scale", "1"],
+        &["view", "--bbox", "4294967295,0,2,2", "--scale", "1"],
+        &["view", "--bbox", " 0,0,2,2", "--scale", "1"],
     ];
 
     for args in cases {
@@ -1112,5 +1118,43 @@ fn view_は余白を付けなければ_bbox_そのままを切り出す() {
     assert_eq!(
         (line["out_width"].as_u64(), line["out_height"].as_u64()),
         (Some(2), Some(1))
+    );
+}
+
+#[test]
+fn 巨大な余白や幅でも_view_は画像の範囲に切り詰めて成功する() {
+    let dir = Workdir::new("view_huge");
+    init_sample(&dir, &sample_pixels());
+
+    let padded = dir.paint(&[
+        "view",
+        "--bbox",
+        "1,1,1,1",
+        "--context-pad",
+        "4294967295",
+        "--scale",
+        "1",
+        "--sampling",
+        "nearest",
+    ]);
+    let wide = dir.paint(&[
+        "view",
+        "--bbox",
+        "2,0,4294967295,2",
+        "--scale",
+        "1",
+        "--sampling",
+        "nearest",
+    ]);
+
+    assert_eq!(padded.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&padded)["padded_bbox"],
+        serde_json::json!({ "x": 0, "y": 0, "w": 4, "h": 3 })
+    );
+    assert_eq!(wide.status.code(), Some(0));
+    assert_eq!(
+        stdout_json(&wide)["padded_bbox"],
+        serde_json::json!({ "x": 2, "y": 0, "w": 2, "h": 2 })
     );
 }

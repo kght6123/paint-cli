@@ -105,22 +105,26 @@ pub fn run_export(out: &Path) -> Result<(), Failure> {
 /// 4 つの整数でないとき。
 pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
     // .split(',') は、カンマで区切る。map(parse) で 1 つずつ整数にし、collect で Result の Vec にまとめる（1 つでも失敗すれば全体が Err）。
-    let parts: Result<Vec<u32>, _> = text
-        .split(',')
-        .map(|part| part.trim().parse::<u32>())
-        .collect();
+    let parts: Option<Vec<u32>> = text.split(',').map(parse_digits).collect();
     // [x, y, w, h] は、長さがちょうど 4 の並びだけに合う形（スライスのパターン）。
     match parts.as_deref() {
-        Ok([x, y, w, h]) => Ok(Bbox {
+        Some([x, y, w, h]) => Ok(Bbox {
             h: *h,
             w: *w,
             x: *x,
             y: *y,
         }),
-        Ok(_) | Err(_) => Err(format!(
+        Some(_) | None => Err(format!(
             "x,y,w,h の4つの0以上の整数をカンマで区切って指定してください（受け取った値: {text}）"
         )),
     }
+}
+
+fn parse_digits(part: &str) -> Option<u32> {
+    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
 }
 
 /// --sampling の値（lanczos か nearest）を読む。clap の value_parser として使う。
@@ -193,15 +197,6 @@ mod tests {
                 y: 2
             })
         );
-        assert_eq!(
-            parse_bbox(" 1, 2 ,3,4 "),
-            Ok(Bbox {
-                h: 4,
-                w: 3,
-                x: 1,
-                y: 2
-            })
-        );
     }
 
     #[test]
@@ -214,6 +209,12 @@ mod tests {
             "1,2,3,-4",
             "1,2,3,4.5",
             "1;2;3;4",
+            " 1,2,3,4",
+            "1, 2,3,4",
+            "1,2,3,4 ",
+            "+1,2,3,4",
+            ",1,2,3",
+            "4294967296,0,1,1",
         ] {
             assert!(parse_bbox(text).is_err(), "{text}");
         }
