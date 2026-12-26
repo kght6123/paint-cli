@@ -5,9 +5,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 // Path は借りたパス、PathBuf は持ち主のあるパス（&str と String の関係と同じ）。
 use std::path::{Path, PathBuf};
+// process::id() は、いま動いているプログラムの番号。AtomicU64 は、複数の場所から同時に足しても数がずれない整数。Ordering は、その足し方の約束（Relaxed は順番を気にしない）。
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// 一時ファイルの名前に入れる連番。static は、プログラムが動いている間ずっとある値。
 static NEXT_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 // 戻り値を捨てると警告（error.rs で説明済み）。
@@ -33,12 +35,14 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(|error| io_error(&format!("{} を読めません", path.display()), &error))
 }
 
-/// 大きさを先に調べて、上限を超えていれば読まずに断る。巨大なファイルでメモリを使い切らないため。
+/// 通常のファイルだけを、上限まで読む。大きさを先に調べて超えていれば読まずに断り、読むときも上限の次の1バイトで止める。巨大なファイルや終わりの無いものでメモリを使い切らないため。
 /// # Errors
-/// 上限より大きいとき（`Error::InvalidInput`）、ファイルが無いとき（`Error::NotFound`）、読めないとき。
+/// 上限より大きいか通常のファイルでないとき（`Error::InvalidInput`）、ファイルが無いとき（`Error::NotFound`）、読めないとき。
 pub fn read_file_limited(path: &Path, max_len: u64) -> Result<Vec<u8>, Error> {
     let context = format!("{} を調べられません", path.display());
+    // fs::metadata は、ファイルの情報（大きさや種類）。中身は読まない（FIFO のような読むと止まるものも開かない）。
     let meta = fs::metadata(path).map_err(|error| io_error(&context, &error))?;
+    // is_file は通常のファイルかどうか。/dev/zero のような終わりの無いものや、フォルダは、ここで断る。
     if !meta.is_file() {
         return Err(Error::InvalidInput(format!(
             "{} は通常のファイルではありません",
@@ -48,6 +52,7 @@ pub fn read_file_limited(path: &Path, max_len: u64) -> Result<Vec<u8>, Error> {
     if meta.len() > max_len {
         return Err(too_big(path, meta.len(), max_len));
     }
+    // 調べたあとに大きくなったファイルもあるので、読むときにも上限をかける（read_up_to）。u64::try_from は、数の型を変える（入らなければ Err）。
     let file = File::open(path)
         .map_err(|error| io_error(&format!("{} を読めません", path.display()), &error))?;
     let bytes = read_up_to(file, max_len)
@@ -59,6 +64,7 @@ pub fn read_file_limited(path: &Path, max_len: u64) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+// 上限より大きいときの失敗を作る。
 fn too_big(path: &Path, len: u64, max_len: u64) -> Error {
     Error::InvalidInput(format!(
         "{} が大きすぎます（{len} バイト以上、上限 {max_len} バイト）",
@@ -66,7 +72,9 @@ fn too_big(path: &Path, len: u64, max_len: u64) -> Error {
     ))
 }
 
+// 上限の次の1バイトまで読んで止まる。調べたあとで大きくなったファイルでも、メモリを使い切らない。
 fn read_up_to(reader: impl Read, max_len: u64) -> io::Result<Vec<u8>> {
+    // Read::take(n) は、最大 n バイトで終わる読み手にする。上限ちょうどと超過を区別するため、1バイト多く読む。saturating_add は、あふれたら最大値で止まる足し算。
     let mut bytes = Vec::new();
     reader
         .take(max_len.saturating_add(1))
@@ -74,25 +82,31 @@ fn read_up_to(reader: impl Read, max_len: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// ファイルを「全部書けたときだけ」置き換える。一時ファイル（名前の最後に .tmp）に書いて、rename で名前を付け替える。
+/// ファイルを「全部書けたときだけ」置き換える。一時ファイル（名前の最後に .tmp-プロセス番号-連番。利用者のファイルとぶつからない）に書いて、rename で名前を付け替える。
 /// 書いている途中で止まっても、元のファイルは壊れない（rename は一瞬で終わる）。
 /// # Errors
 /// 書けなかったとき。
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     let temp = temp_path(path);
     let context = format!("{} に書けません", path.display());
+    // 一時ファイルは「新しく作る」。同じ名前が既にあれば失敗し、他の人のファイルを上書きも削除もしない。
     let file = create_temp(&temp).map_err(|error| io_error(&context, &error))?;
 
     let result = write_and_rename(file, bytes, &temp, path);
+    // 失敗したときは、自分が作った一時ファイルだけを消す。成功したときは、もう無いので何もしない。
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result.map_err(|error| io_error(&context, &error))
 }
 
+// 一時ファイルに全部書いてディスクに同期し、path へ名前を付け替える。
 fn write_and_rename(mut file: File, bytes: &[u8], temp: &Path, path: &Path) -> io::Result<()> {
+    // write_all は全部書く。mut は、書き込みで file の中の位置が動くための印。
     file.write_all(bytes)?;
+    // sync_all は、OS が持っている分をディスクに書き出させる（停電でも消えにくくする）。
     file.sync_all()?;
+    // rename は名前を付け替える。
     fs::rename(temp, path)?;
     sync_parent(path)
 }
@@ -108,14 +122,19 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     File::open(parent)?.sync_all()
 }
 
+// 一時ファイルの名前を作る。project.json なら project.json.tmp-<プロセス番号>-<連番>。
+// プロセス番号と連番で、他のプロセスや利用者のファイル（out.png.tmp など）とぶつからないようにする。
 fn temp_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
+    // fetch_add(1) は、1 足して、足す前の値を返す。呼ぶたびに違う番号になる。
     let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
     name.push(format!(".tmp-{}-{serial}", process::id()));
     PathBuf::from(name)
 }
 
+// 一時ファイルを新しく作る。create_new(true) は、同じ名前のファイルが既にあれば失敗する。
 fn create_temp(temp: &Path) -> io::Result<File> {
+    // OpenOptions は、開き方を組み立てる。write は書き込み用。
     OpenOptions::new().write(true).create_new(true).open(temp)
 }
 
@@ -130,6 +149,7 @@ mod tests {
     use std::io;
     use std::path::Path;
 
+    // フォルダの中で、名前に .tmp を含むものの一覧。
     fn temp_names(dir: &Path) -> Vec<String> {
         fs::read_dir(dir)
             .unwrap_or_else(|error| panic!("読めません: {error}"))
@@ -272,6 +292,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    // /dev/zero は、読むと 0 が終わりなく出てくる。
     fn デバイスのような終わりの無いものは読まずに入力の誤りにする() {
         let result = read_file_limited(Path::new("/dev/zero"), 4);
 
@@ -280,6 +301,7 @@ mod tests {
 
     #[test]
     fn 読み込みは上限の次の1バイトで止まる() {
+        // io::repeat(7) は、7 を終わりなく返す読み手。上限をかけなければ、読み終わらない。
         let endless = io::repeat(7);
 
         let bytes = read_up_to(endless, 4).expect("読める");
