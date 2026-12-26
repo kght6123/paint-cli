@@ -61,3 +61,4 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 | `\|x\| 式` | クロージャ（その場で書く無名関数） |
 | `Option<T>` | 値がある（`Some(値)`）か、無い（`None`） |
 | `&mut self` | メソッドを呼んだ値を、書き換える借り方 |
+34. **view の計算と色の変換（crates/paint-domain/src/{view,color}.rs）:** キャンバスの一部を切り出して拡大・縮小する計算。`f32`/`f64`（小数）、`as`（型の変換）、`const`、`type`（別名）、`(0..n).map(..).collect()`（範囲から作る）、`zip`・`iter_mut`、`as_chunks`・`flat_map`、`clamp`、`#[derive(Clone, Copy)]`。数学の関数は std ではなく `libm`（どの環境でも同じ結果）。色は線形に直し、透明度で重みづけ（premultiplied）してから混ぜる。

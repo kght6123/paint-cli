@@ -1,30 +1,45 @@
+// sRGB（画面に出す色の表し方、0〜255 の整数）と、線形（光の量に比例する値、0.0〜1.0）の変換。
+// 画像を混ぜる（拡大・縮小する）ときは、光の量に比例する線形の値で足し引きしないと、暗い方に偏る。だから、混ぜる前に線形へ、混ぜたあとに sRGB へ戻す。
+// 計算の関数は std ではなく libm を使う（clippy.toml で std の f32 の関数は禁止している。環境でずれないようにするため）。
+
+// 暗い部分は直線、明るい部分はべき乗で、sRGB は決められている。この境目と傾きは sRGB の規格の値。
+// const は、プログラムの間ずっと変わらない値。f32 は 32 ビットの小数。1_000 のような _ は、桁を読みやすくするための区切りで、値は変わらない。
 const ENCODED_KNEE: f32 = 0.04045;
 const LINEAR_KNEE: f32 = 0.003_130_8;
 const LINEAR_SLOPE: f32 = 12.92;
 
+/// sRGB の 0〜255 を、線形の 0.0〜1.0 にする。
 #[must_use]
 pub fn srgb_to_linear(value: u8) -> f32 {
+    // f32::from は、小さい整数（u8）を小数（f32）に広げる。255 で割って 0.0〜1.0 にする。
     let encoded = f32::from(value) / 255.0;
     if encoded <= ENCODED_KNEE {
         encoded / LINEAR_SLOPE
     } else {
+        // libm::powf(底, 指数) は、べき乗（底の指数乗）を計算する。
         libm::powf((encoded + 0.055) / 1.055, 2.4)
     }
 }
 
+/// 線形の値を、sRGB の 0〜255 にする。範囲の外（混ぜた結果のはみ出し）は 0.0〜1.0 に収めてから変える。
 #[must_use]
 pub fn linear_to_srgb(linear: f32) -> u8 {
+    // clamp(下限, 上限) は、範囲の外の値を端に寄せる。
     let linear = linear.clamp(0.0, 1.0);
     let encoded = if linear <= LINEAR_KNEE {
         linear * LINEAR_SLOPE
     } else {
         1.055 * libm::powf(linear, 1.0 / 2.4) - 0.055
     };
+    // round() は四捨五入。as u8 は、小数を 0〜255 の整数に変える型の変換（範囲の外は端に寄る）。
     (encoded * 255.0).round() as u8
 }
 
+/// 0〜255 のすべての値について、線形の値を前もって計算した表。画素ごとに powf を呼ばずに、表を引くために使う。
 #[must_use]
 pub fn linear_table() -> [f32; 256] {
+    // [f32; 256] は、f32 を 256 個並べた配列（長さが型に入っている）。from_fn は、番号（0〜255）から値を作って配列にする。
+    // |i| は引数 i を受け取るクロージャ。i は usize なので、as u8 で 0〜255 の整数にする。
     std::array::from_fn(|i| srgb_to_linear(i as u8))
 }
 
@@ -40,11 +55,13 @@ mod tests {
 
     #[test]
     fn 中間の灰色は線形では暗くなる() {
+        // sRGB の 128 は、光の量では約 0.2158（規格の表の値）。
         assert!((srgb_to_linear(128) - 0.2158).abs() < 1e-3);
     }
 
     #[test]
     fn 暗い部分は直線の式で変わる() {
+        // 10 は境目（0.04045 は約 10.3）より下。10/255/12.92 ≒ 0.003035。
         assert!((srgb_to_linear(10) - 0.003_035).abs() < 1e-5);
     }
 

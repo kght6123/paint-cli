@@ -14,7 +14,7 @@ external = ["clap", "png", "serde_json"]
 # paint-domain は計算だけのクレート。ファイルや通信に触れる外部クレートは入れない（tiny-skia や libm のような計算だけのものは、足すときにここへ書く）。
 [paint-domain]
 internal = []
-# blake3 は画素のハッシュを計算するだけなので入れた。
+# blake3 は画素のハッシュを計算するだけなので入れた。libm は拡大・縮小と色の変換の数学の関数を、環境によらず同じ結果で計算するために入れた（計算だけで、ほかのクレートに依存しない）。
 external = ["blake3", "libm"]
 
 [paint-infra]
