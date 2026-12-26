@@ -1,5 +1,6 @@
 // paint_check は、同じパッケージの lib.rs（ライブラリ側）。パッケージ名の - は _ になる。
 use paint_check::check::Violation;
+use paint_check::pr::check_pr;
 use paint_check::{check_dir, check_guards, check_test_names};
 // env は、実行時の引数や環境変数を扱うモジュール。
 use std::env;
@@ -17,13 +18,16 @@ fn main() -> ExitCode {
     // env!("...") はビルドのときに環境変数を読むマクロ。CARGO_MANIFEST_DIR はこのクレートのフォルダ（tools/paint-check）。
     // join は、パスの後ろにつなぐ。ここは、リポジトリの一番上になる。
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if mode.as_deref() == Some("pr") {
+        return run_pr(&repo);
+    }
     // as_deref() は、Option<String> を Option<&str>（借りた文字）にする。
     // パターンの中の | は「どちらか」。None（引数なし）か、order か names か guards なら検査を流す。
     let result = match mode.as_deref() {
         None | Some("order" | "names" | "guards") => run(mode.as_deref(), &repo),
         // io::Error::other(文) は、自分で決めた文を持つ io のエラーを作る。知らない引数は、ここで失敗にする。
         Some(other) => Err(io::Error::other(format!(
-            "使い方: paint-check [order|names|guards]（知らない引数: {other}）"
+            "使い方: paint-check [order|names|guards|pr]（知らない引数: {other}）"
         ))),
     };
     // 結果を、画面に出す文の並びにそろえる。Ok なら違反を1件1行、Err なら失敗を1行。
@@ -71,4 +75,42 @@ fn run(mode: Option<&str>, repo: &Path) -> io::Result<Vec<Violation>> {
     }
 
     Ok(found)
+}
+
+fn run_pr(repo: &Path) -> ExitCode {
+    let args: Vec<String> = env::args().skip(2).collect();
+    let labels: Vec<String> = env::var("PAINT_PR_LABELS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|label| label.trim().to_string())
+        .filter(|label| !label.is_empty())
+        .collect();
+    let [flag, base] = args.as_slice() else {
+        eprintln!("使い方: paint-check pr --base <git の ref>");
+        return ExitCode::FAILURE;
+    };
+    if flag != "--base" {
+        eprintln!("使い方: paint-check pr --base <git の ref>");
+        return ExitCode::FAILURE;
+    }
+
+    match check_pr(repo, base, &labels) {
+        Ok(report) => {
+            for finding in &report.labeled {
+                println!("ラベル {} で通しました: {}", finding.label, finding.message);
+            }
+            for finding in &report.failed {
+                eprintln!("{}（付けるラベル: {}）", finding.message, finding.label);
+            }
+            if report.failed.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("実行に失敗しました: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
