@@ -1,0 +1,35 @@
+# 依存の許可表（ハーネス設計 §1）。tools/paint-check/tests/deps.rs が cargo metadata と比べる。
+# internal は使ってよい自作クレート、external は使ってよい外部クレート。
+# ここを変えるのは検査を緩める変更なので、PR に人が allow-config のラベルを付ける。
+# 向き: cli → web / infra / usecase、web → usecase、infra → usecase、usecase → domain。
+# cli → domain の直接の依存と、web ↔ infra は禁止。
+# 外部クレートを足すときは、そのクレートの推移的な依存（そのクレートが使うクレート）も、人が見てから足す。
+# dev-dependencies と build-dependencies も、通常の依存と区別せず、同じ表で数える。
+
+[paint-cli]
+internal = ["paint-infra", "paint-usecase", "paint-web"]
+external = ["clap", "serde_json"]
+
+# paint-domain は計算だけのクレート。ファイルや通信に触れる外部クレートは入れない（tiny-skia や libm のような計算だけのものは、足すときにここへ書く）。
+[paint-domain]
+internal = []
+external = []
+
+[paint-infra]
+internal = ["paint-usecase"]
+external = []
+
+[paint-usecase]
+internal = ["paint-domain"]
+external = []
+
+[paint-web]
+internal = ["paint-usecase"]
+external = []
+
+# tools/paint-check は別枠。syn と proc-macro2 は Rust のコードを読むため、serde_json はテストで cargo metadata の出力を読むため。
+# toml は Cargo.toml を表として読んで比べるため（行ごとの文字の判定だと書き方を変えるだけで抜けられる）。
+# toml につられて入る推移的な依存: serde_core、serde_spanned、toml_datetime、toml_parser、winnow（人が確認して了承済み）。
+[paint-check]
+internal = []
+external = ["proc-macro2", "serde_json", "syn", "toml"]

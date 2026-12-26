@@ -10,7 +10,7 @@ use syn::{Attribute, parse_file};
 use toml::{Table, Value};
 
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
-const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml";
+const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml deps-allowed.toml";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
 // 検査を緩められる Cargo.toml の表の名前。lints は lint の強さ、patch と replace は依存の差し替え、profile はビルドの設定。workspace.lints は別に見る。
 const GUARDED_TABLES: [&str; 4] = ["lints", "patch", "replace", "profile"];

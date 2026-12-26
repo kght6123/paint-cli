@@ -1,0 +1,334 @@
+// cargo metadata の出力（JSON）を読むために serde_json を使う。Value は「どんな形の JSON でも入る型」。
+// この検査は、依存の向きと外部クレートを、ルートの deps-allowed.toml（許可表）と比べる。ハーネス設計 §1。
+use serde_json::Value;
+// BTreeMap は、キーで並べた対応表。BTreeSet は、重複しない値を並べた集まり。difference で「こちらにあって、あちらに無いもの」を取れる。
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+// Command は、外のプログラム（ここでは cargo）を動かす。
+use std::process::Command;
+
+// 許可表の1つのクレート分。internal は使ってよい自作クレート、external は使ってよい外部クレート。
+struct Allowed {
+    internal: BTreeSet<String>,
+    external: BTreeSet<String>,
+}
+
+// 実際の1つのクレート。名前と、Cargo.toml に書いてある依存を、自作と外部に分けたもの。
+#[derive(Debug, PartialEq)]
+// 違反の種類。文字の説明ではなく enum（いくつかの形のどれか）で持つので、テストは形で数えられる。
+// derive(Debug, PartialEq) は、{:?} で出せる／== で比べられる、にする。
+// Unlisted は許可表に無いクレート、Direction は許されていない自作クレートへの依存（from → to）、External は表に無い外部クレート。
+enum Violation {
+    Unlisted { member: String },
+    Direction { from: String, to: String },
+    External { member: String, dep: String },
+}
+
+struct Member {
+    name: String,
+    internal: BTreeSet<String>,
+    external: BTreeSet<String>,
+}
+
+// cargo metadata --no-deps を動かして、ワークスペースの全クレートと、その依存を読む。--no-deps は、依存の依存まで広げない指定。
+// env!("CARGO") は、いま動いている cargo の場所。テストの補助なので、失敗は unwrap_or_else の中の panic! で止める（expect は clippy が禁止している）。
+// partition は、条件に合うものと合わないものに分ける。ここでは、ワークスペースの中のクレートかどうか。
+fn members() -> Vec<Member> {
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap_or_else(|error| panic!("cargo metadata を動かせません: {error}"));
+    // 終了コードが 0 でなければ、cargo の stderr を付けて止める（失敗を空の結果と取り違えない）。
+    assert!(
+        output.status.success(),
+        "cargo metadata が失敗しました: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("cargo metadata の出力を読めません: {error}"));
+    let packages = json["packages"].as_array().cloned().unwrap_or_default();
+    let own: BTreeSet<String> = packages
+        .iter()
+        .filter_map(|package| package["name"].as_str().map(str::to_string))
+        .collect();
+
+    packages
+        .iter()
+        .map(|package| {
+            let name = package["name"].as_str().unwrap_or_default().to_string();
+            let deps: BTreeSet<String> = package["dependencies"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|dep| dep["name"].as_str().map(str::to_string))
+                .collect();
+            let (internal, external) = deps.into_iter().partition(|dep| own.contains(dep));
+
+            Member {
+                name,
+                internal,
+                external,
+            }
+        })
+        .collect()
+}
+
+// deps-allowed.toml を読む。toml のクレートを足さないために、[名前] の見出しと、キー = ["a", "b"] の1行だけの形に限って読む。
+// 読めない行は panic! で止める（許可表の書き間違いを見逃さない）。
+// （注: paint-check は pr 検査のために toml クレートを使うようになったので、ここも toml で読み直せる。いまは、1行の形だけを厳密に確かめる読み方のままにしている。）
+fn table() -> BTreeMap<String, Allowed> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deps-allowed.toml");
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("許可表を読めません: {error}"));
+
+    parse_table(&text)
+}
+
+// 許可表の文字を読む本体。table() はファイルを読んでここへ渡す。文字で渡せるので、書き間違いの例をテストできる。
+// 値は [ ] で囲まれた1行の形だけ。行末コメントや囲みの無い値は、assert! で止める（以前は、末尾の ] を削る処理が合わず、おかしな名前が混ざっても気づけなかった）。
+fn parse_table(text: &str) -> BTreeMap<String, Allowed> {
+    let mut table = BTreeMap::new();
+    let mut current = String::new();
+    let mut seen = BTreeSet::new();
+
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            current = name.to_string();
+            let empty = Allowed {
+                internal: BTreeSet::new(),
+                external: BTreeSet::new(),
+            };
+            // insert は、すでに同じ見出しがあれば古い値を返す。None でなければ見出しの重複。
+            assert!(
+                table.insert(current.clone(), empty).is_none(),
+                "見出しが重複しています: {name}"
+            );
+        } else if let Some((key, list)) = line.split_once('=') {
+            // trim は、前後の空白を取る。starts_with / ends_with は、文字の先頭・末尾を調べる。assert! の後ろの文は、失敗したときの説明（{line} で、その行を埋める）。
+            let list = list.trim();
+            assert!(
+                list.starts_with('[') && list.ends_with(']'),
+                "値が [ ... ] の形ではありません（行末コメントは書けません）: {line}"
+            );
+            let items = list
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .split(',')
+                .map(|item| item.trim().trim_matches('"').to_string())
+                .filter(|item| !item.is_empty())
+                .collect();
+            let entry = table
+                .get_mut(&current)
+                .unwrap_or_else(|| panic!("見出しの前の行: {line}"));
+            // 見出しの中で、同じキー（internal / external）を2回書くのも、書き間違いとして止める。
+            // seen は、(見出し, キー) の組を覚えて、同じ組が2回出たら止める。
+            assert!(
+                seen.insert((current.clone(), key.trim().to_string())),
+                "キーが重複しています: [{current}] {}",
+                key.trim()
+            );
+            match key.trim() {
+                "internal" => entry.internal = items,
+                "external" => entry.external = items,
+                other => panic!("知らないキー: {other}"),
+            }
+        } else {
+            panic!("読めない行: {line}");
+        }
+    }
+
+    table
+}
+
+// 実際のクレートを許可表と比べて、違反を説明の文で返す。表に無いクレート、許されていない自作クレートへの依存、表に無い外部クレートを見つける。
+// let Some(..) = .. else { .. } は、Some でなければ else の中に入る。continue は次の繰り返しへ進む。
+fn violations(members: &[Member], table: &BTreeMap<String, Allowed>) -> Vec<Violation> {
+    let mut found = Vec::new();
+
+    for member in members {
+        let Some(allowed) = table.get(&member.name) else {
+            found.push(Violation::Unlisted {
+                member: member.name.clone(),
+            });
+            continue;
+        };
+        for dep in member.internal.difference(&allowed.internal) {
+            found.push(Violation::Direction {
+                from: member.name.clone(),
+                to: dep.clone(),
+            });
+        }
+        for dep in member.external.difference(&allowed.external) {
+            found.push(Violation::External {
+                member: member.name.clone(),
+                dep: dep.clone(),
+            });
+        }
+    }
+
+    found
+}
+
+// 許可表の自作クレート間の辺を、(from, to) の組の集まりにする。flat_map は、各クレートの許可先を1つの並びにつなぐ。move は、from を closure の中へ持ち込む。
+fn edges(table: &BTreeMap<String, Allowed>) -> BTreeSet<(String, String)> {
+    table
+        .iter()
+        .flat_map(|(from, allowed)| {
+            allowed
+                .internal
+                .iter()
+                .map(move |to| (from.clone(), to.clone()))
+        })
+        .collect()
+}
+
+fn member(name: &str, internal: &[&str], external: &[&str]) -> Member {
+    let set = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+
+    Member {
+        name: name.to_string(),
+        internal: set(internal),
+        external: set(external),
+    }
+}
+
+#[test]
+// cli→domain や web→infra のような、許可表に無い向きがあれば赤。
+fn 自作クレートの依存は許可表の向きだけ() {
+    let found = violations(&members(), &table());
+    let directions: Vec<&Violation> = found
+        .iter()
+        .filter(|violation| matches!(violation, Violation::Direction { .. }))
+        .collect();
+
+    assert!(directions.is_empty(), "{directions:#?}");
+}
+
+#[test]
+// 新しい外部クレートを足したら、先に許可表（deps-allowed.toml）へ足す。表の変更は pr 検査で allow-config のラベルが要る。
+fn 外部クレートは許可表に載っているものだけ() {
+    let found = violations(&members(), &table());
+    let external: Vec<&Violation> = found
+        .iter()
+        .filter(|violation| matches!(violation, Violation::External { .. }))
+        .collect();
+
+    assert!(external.is_empty(), "{external:#?}");
+}
+
+#[test]
+// paint-domain は計算だけにする。今は外部クレートなし。ファイルや通信に触れるものを入れたら赤。
+fn paint_domain_の外部依存は許可表にあるものだけ() {
+    let all = members();
+    let domain: Vec<Member> = all
+        .into_iter()
+        .filter(|member| member.name == "paint-domain")
+        .collect();
+
+    let found = violations(&domain, &table());
+
+    assert_eq!(domain.len(), 1);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+// クレートを足したり消したりしたのに、表が古いままなら赤。
+fn 許可表と実際のクレートの一覧が一致する() {
+    let actual: BTreeSet<String> = members().into_iter().map(|member| member.name).collect();
+    let listed: BTreeSet<String> = table().into_keys().collect();
+
+    assert_eq!(actual, listed);
+}
+
+#[test]
+// 許可された辺は、この6つだけ。cli→{infra, usecase, web}、web→usecase、infra→usecase、usecase→domain。
+// domain は何にも依存しない（辺が無い）。表に辺を足しても消しても赤になる。外部クレートは別のテスト。
+fn 許可表の自作クレート間の辺は決めた全体と完全に一致する() {
+    let expected: BTreeSet<(String, String)> = [
+        ("paint-cli", "paint-infra"),
+        ("paint-cli", "paint-usecase"),
+        ("paint-cli", "paint-web"),
+        ("paint-web", "paint-usecase"),
+        ("paint-infra", "paint-usecase"),
+        ("paint-usecase", "paint-domain"),
+    ]
+    .iter()
+    .map(|(from, to)| (from.to_string(), to.to_string()))
+    .collect();
+
+    assert_eq!(edges(&table()), expected);
+}
+
+#[test]
+// わざと違反するクレートを作って、violations が3件とも見つけることを確かめる（赤になる確認）。
+fn 逆向きや横向きの依存と新しい外部クレートは違反として見つかる() {
+    let bad = [
+        member("paint-cli", &["paint-domain"], &[]),
+        member("paint-web", &["paint-infra"], &[]),
+        member("paint-domain", &[], &["rand"]),
+    ];
+
+    let found = violations(&bad, &table());
+
+    assert_eq!(
+        found,
+        [
+            Violation::Direction {
+                from: "paint-cli".to_string(),
+                to: "paint-domain".to_string()
+            },
+            Violation::Direction {
+                from: "paint-web".to_string(),
+                to: "paint-infra".to_string()
+            },
+            Violation::External {
+                member: "paint-domain".to_string(),
+                dep: "rand".to_string()
+            },
+        ]
+    );
+}
+
+#[test]
+// 表に無い名前のクレートは、それだけで違反。
+fn 許可表に無いクレートは違反として見つかる() {
+    let found = violations(&[member("paint-new", &[], &[])], &table());
+
+    assert_eq!(
+        found,
+        [Violation::Unlisted {
+            member: "paint-new".to_string()
+        }]
+    );
+}
+
+#[test]
+// #[should_panic(expected = "文")] は、テストの中で panic! が起き、その文に expected の文が含まれたら成功にする属性（失敗するはずのことを確かめる）。
+#[should_panic(expected = "値が [ ... ] の形ではありません")]
+fn 許可表の行末コメントは明確に失敗する() {
+    parse_table("[paint-check]\nexternal = [\"syn\"] # 説明\n");
+}
+
+#[test]
+#[should_panic(expected = "値が [ ... ] の形ではありません")]
+fn 許可表の値が角括弧で囲まれていなければ失敗する() {
+    parse_table("[paint-check]\nexternal = \"syn\"\n");
+}
+
+#[test]
+// 正しい形は、いままでどおり読める。
+fn 許可表の1行の形は読める() {
+    let table = parse_table("[paint-check]\ninternal = []\nexternal = [\"syn\", \"toml\"]\n");
+
+    assert_eq!(table["paint-check"].external.len(), 2);
+    assert!(table["paint-check"].internal.is_empty());
+}
