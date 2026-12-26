@@ -1,0 +1,3 @@
+allow-unwrap-in-tests = true
+source-item-ordering = ["module"]
+too-many-lines-threshold = 60
