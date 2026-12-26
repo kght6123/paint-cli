@@ -6,8 +6,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+// viewport_id の番号を取り合ったとき、次の番号を試す回数の上限。これを超えるのは、普通ではない（番号の名前がリンクで埋められている、など）。
 const MAX_CLAIMS: u32 = 1000;
 
+/// view の画像（PNG）と記録（JSON）を、.paint/views/ に書く。新しい viewport_id（vp-0001 のような名前）を返す。
+/// 番号は、画像のファイル（vp-XXXX.png）を「新しく作る」ことで確保する。同時に動く別の paint とは、取り合いになったほうが次の番号に進む。
+/// 書く順番は、画像 → 記録（vp-XXXX.json）。記録があれば、できあがっているとみなせる。画像だけが残っているのは、途中で落ちたもの。
+/// # Errors
+/// views がリンクのとき（`Error::Internal`）、書けないとき。書きかけの画像は残さない。
 pub fn save_view_in(paint_dir: &Path, png: &[u8], info: &ViewInfo) -> Result<String, Error> {
     let dir = views_dir(paint_dir)?;
     let start = next_number(&dir)?;
@@ -25,6 +31,7 @@ pub fn save_view_in(paint_dir: &Path, png: &[u8], info: &ViewInfo) -> Result<Str
 }
 
 #[must_use]
+/// 記録（と、標準出力に出す行）の中身。どの画像から、どう頼まれて、どう計算したか。origin は、viewport_to_canvas の原点（余白込みの範囲の左上）。
 pub fn view_json(id: &str, info: &ViewInfo) -> Value {
     let request = &info.request;
     let plan = &info.plan;
@@ -49,6 +56,8 @@ pub fn view_json(id: &str, info: &ViewInfo) -> Value {
     })
 }
 
+// 画像のファイルを、新しく作って確保する。同じ名前がすでにあれば（他の paint が先に取った、リンクが置いてある、など）、次の番号を試す。
+// create_new(true) は、同じ名前がすでにあれば失敗する。リンクがあっても、その先は開かない（リンクの先に書かない）。
 fn claim_png(dir: &Path, start: u32) -> Result<(String, File), Error> {
     for number in start..start.saturating_add(MAX_CLAIMS) {
         let id = format!("vp-{number:04}");
@@ -67,6 +76,7 @@ fn claim_png(dir: &Path, start: u32) -> Result<(String, File), Error> {
     ))
 }
 
+// views フォルダを、無ければ作る。リンクやフォルダでないものは断る（リンクの先、.paint の外に書かないため）。
 fn views_dir(paint_dir: &Path) -> Result<PathBuf, Error> {
     let dir = paint_dir.join("views");
     match fs::create_dir(&dir) {
@@ -74,6 +84,7 @@ fn views_dir(paint_dir: &Path) -> Result<PathBuf, Error> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io_error("views を作れません", &error)),
     }
+    // symlink_metadata は、リンクを辿らずに調べる。
     let meta =
         fs::symlink_metadata(&dir).map_err(|error| io_error("views を調べられません", &error))?;
     if !meta.is_dir() {
@@ -85,6 +96,7 @@ fn views_dir(paint_dir: &Path) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
+// いま使われている一番大きい番号 + 1。vp-数字.png と vp-数字.json だけを数える（一時ファイルなどは数えない）。
 fn next_number(dir: &Path) -> Result<u32, Error> {
     let entries = fs::read_dir(dir).map_err(|error| io_error("views を読めません", &error))?;
     let max = entries
@@ -95,6 +107,7 @@ fn next_number(dir: &Path) -> Result<u32, Error> {
     Ok(max.saturating_add(1))
 }
 
+// 記録の JSON のバイト列（最後に改行）。
 fn record_bytes(id: &str, info: &ViewInfo) -> Result<Vec<u8>, Error> {
     let mut bytes = serde_json::to_vec(&view_json(id, info))
         .map_err(|error| Error::Internal(format!("view の記録を作れません: {error}")))?;
@@ -102,6 +115,7 @@ fn record_bytes(id: &str, info: &ViewInfo) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+// vp-0001.png や vp-0001.json の名前から番号を取り出す。それ以外の名前は None。
 fn view_number(name: &str) -> Option<u32> {
     let stem = name
         .strip_suffix(".png")
@@ -113,6 +127,7 @@ fn view_number(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+// 画像を全部書いて同期してから、記録を書く（記録は一時ファイル経由の rename で、半分の記録は見えない）。失敗したら、確保した画像を消す。
 fn write_view(
     mut file: File,
     png: &[u8],
@@ -250,6 +265,7 @@ mod tests {
         let dir = TestDir::new("views_concurrent");
         let root = dir.path().to_path_buf();
 
+        // 8 本のスレッドが、それぞれ 5 回書く。画像の中身は「スレッド番号-回数」にして、番号と中身が食い違わないことを確かめる。
         let handles: Vec<_> = (0..8)
             .map(|thread_no| {
                 let root = root.clone();
@@ -302,6 +318,7 @@ mod tests {
         let outside = TestDir::new("views_link_png_outside");
         fs::create_dir(dir.path().join("views")).expect("作れる");
         let target = outside.path().join("victim.png");
+        // リンクの先は、まだ無いファイル（ぶら下がったリンク）。開くと、先に作られてしまう。
         std::os::unix::fs::symlink(&target, dir.path().join("views/vp-0001.png")).expect("作れる");
 
         let (id, _file) = claim_png(&dir.path().join("views"), 1).expect("取れる");
@@ -334,6 +351,7 @@ mod tests {
         let views = dir.path().join("views");
         fs::create_dir(&views).expect("作れる");
         let (id, file) = claim_png(&views, 1).expect("取れる");
+        // 記録の置き場所が無いフォルダの中。記録は書けない。
         let missing = views.join("missing/vp-0001.json");
 
         let result = write_view(
@@ -354,6 +372,7 @@ mod tests {
         let views = dir.path().join("views");
         fs::create_dir(&views).expect("作れる");
 
+        // 番号を確保しただけの状態（落ちたときの姿）。画像はあるが、記録は無い。
         let (id, _file) = claim_png(&views, 1).expect("取れる");
 
         assert!(views.join(format!("{id}.png")).is_file());

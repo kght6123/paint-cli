@@ -94,6 +94,7 @@ impl ProjectReader for FsReader {
     }
 }
 
+// view の記録の約束を、読む側（FsReader）で実装する。.paint/views/ にだけ書き、project.json・log.ndjson・blobs は書き換えない（共有ロックのままでよい）。
 impl ViewSink for FsReader {
     fn save_view(&self, png: &[u8], info: &ViewInfo) -> Result<String, Error> {
         save_view_in(&self.dir, png, info)
@@ -767,6 +768,7 @@ mod tests {
         init(&mut store, "0.1.0", &one_pixel()).expect("作れる")
     }
 
+    // view の記録の中身は何でもよい（保存の動きだけを見る）。
     fn view_info() -> ViewInfo {
         let src = Bbox {
             h: 1,
@@ -795,6 +797,7 @@ mod tests {
     }
 
     #[test]
+    // 読む側（共有ロック）で開いたまま、2つが同時に記録できる。project.json・log.ndjson・blobs は 1 バイトも変わらず、書くのは views の中だけ。
     fn 読み取り用に開いたまま_view_を記録してもプロジェクトは変わらない() {
         let dir = TestDir::new("fs_reader_view");
         initialized(&dir);
