@@ -35,6 +35,9 @@ syn = { version = "2", features = ["full", "visit"] }
 # proc-macro2 は syn の土台。span-locations は「コードの何行目か」を取れるようにするスイッチ。
 # 違反を ファイル:行 で出すために要る。
 proc-macro2 = { version = "1", features = ["span-locations"] }
+# toml は TOML（Cargo.toml の書式）を読んで表にするクレート。PR の検査（tools/paint-check の pr）が、Cargo.toml を行ごとではなく表として読んで比べるのに使う。
+# default-features = false で、書き出しなどの機能を切る。parse は読む機能、serde は Table（表）の型を使うための機能。
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 # [workspace.lints] は全クレート共通の検査の強さ。deny は「見つけたらエラー」、forbid は「あとから緩めることもできない」。
 # 依存の向き: cli → web / infra / usecase、web → usecase、infra → usecase、usecase → domain。逆向きは循環になり cargo がエラーにする。
