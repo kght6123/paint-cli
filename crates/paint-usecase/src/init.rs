@@ -43,6 +43,7 @@ pub fn init(store: &mut impl Store, app_version: &str, image: &Image) -> Result<
     store.append_log(&header)?;
     store.append_log(&operation)?;
     store.write_project(&project)?;
+    store.commit()?;
 
     // 最後の式（; なし）が戻り値。作った Project を返す。
     Ok(project)
@@ -91,6 +92,10 @@ mod tests {
             Ok(())
         }
 
+        fn commit(&mut self) -> Result<(), Error> {
+            self.step("commit")
+        }
+
         fn put_blob(&mut self, hash: &str, pixels: &[u8]) -> Result<(), Error> {
             self.step("blob")?;
             self.blobs.push((hash.to_string(), pixels.to_vec()));
@@ -117,7 +122,7 @@ mod tests {
         init(&mut store, "0.1.0", &image).expect("保存できる");
 
         // ログはヘッダと操作の2回呼ばれる。
-        assert_eq!(store.calls, ["blob", "log", "log", "project"]);
+        assert_eq!(store.calls, ["blob", "log", "log", "project", "commit"]);
     }
 
     #[test]
@@ -193,5 +198,30 @@ mod tests {
 
         assert!(result.is_err());
         assert!(store.project.is_none());
+    }
+
+    #[test]
+    fn プロジェクトの書き込みに失敗したら確定しない() {
+        let mut store = FakeStore {
+            fail_on: Some("project"),
+            ..FakeStore::default()
+        };
+
+        let result = init(&mut store, "0.1.0", &image_with(vec![0; 8]));
+
+        assert!(result.is_err());
+        assert_eq!(store.calls, ["blob", "log", "log", "project"]);
+    }
+
+    #[test]
+    fn 確定に失敗したらエラーを返す() {
+        let mut store = FakeStore {
+            fail_on: Some("commit"),
+            ..FakeStore::default()
+        };
+
+        let result = init(&mut store, "0.1.0", &image_with(vec![0; 8]));
+
+        assert!(matches!(result, Err(Error::Internal(_))));
     }
 }

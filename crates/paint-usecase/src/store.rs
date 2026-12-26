@@ -46,6 +46,8 @@ pub trait Store {
     // Result<(), Error> の () は、成功しても返す値は無いという意味。
     fn append_log(&mut self, line: &LogLine) -> Result<(), Error>;
 
+    fn commit(&mut self) -> Result<(), Error>;
+
     /// 画素を、ハッシュの名前で blobs に置く。
     /// # Errors
     /// 書き込めないとき。

@@ -58,7 +58,7 @@ impl Image {
 
     // pub が無い関数は、このファイルの中でだけ使える。usize は、配列の長さなどに使う整数（環境のポインタの幅と同じ）。
     // 幅×高さ×4 を計算する。掛け算があふれたら、失敗にする。
-    fn byte_len(width: u32, height: u32) -> Result<usize, ImageError> {
+    pub fn byte_len(width: u32, height: u32) -> Result<usize, ImageError> {
         // u64::from は、小さい整数（u32）を大きい整数（u64）に広げる。広げてから掛けるので、途中ではあふれない。
         // checked_mul は、掛け算があふれたら None、あふれなければ Some(結果) を返す。
         // and_then(|x| ...) は、Some のときだけ次の計算を続ける。|x| 式 はクロージャ（その場で書く無名関数）。
@@ -99,6 +99,15 @@ mod tests {
         let result = Image::new(1, 1, vec![0; 5]);
 
         assert_eq!(result, Err(ImageError::LengthMismatch));
+    }
+
+    #[test]
+    fn 画素列の長さは幅かける高さかける4で数える() {
+        assert_eq!(Image::byte_len(3, 5), Ok(60));
+        assert_eq!(
+            Image::byte_len(u32::MAX, u32::MAX),
+            Err(ImageError::TooLarge)
+        );
     }
 
     #[test]
