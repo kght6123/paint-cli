@@ -1,0 +1,42 @@
+name: PR guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pr-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
+          persist-credentials: false
+      - name: Rust を入れる
+        run: |
+          version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' base/rust-toolchain.toml)
+          [ -n "$version" ] || { echo "base/rust-toolchain.toml の channel を読めません" >&2; exit 1; }
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          rustup default "$version"
+      - name: ベース側の paint-check をビルド
+        working-directory: base
+        run: cargo build -q -p paint-check
+      - name: PR の差分の検査
+        working-directory: pr
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: PAINT_PR_LABELS="$PR_LABELS" "$GITHUB_WORKSPACE/base/target/debug/paint-check" pr --base "origin/$BASE_REF"
