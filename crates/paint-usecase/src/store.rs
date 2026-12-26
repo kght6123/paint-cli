@@ -55,7 +55,9 @@ pub trait ProjectReader {
 }
 
 pub trait Store {
+    /// ログのうち、last_seq より後ろの行（未確定）と、改行で終わらない最後の行を捨てる。書き込みの前に呼ぶ。
     /// # Errors
+    /// 確定している範囲のログが壊れているとき、切り詰められないとき。
     fn discard_unconfirmed(&mut self, last_seq: u64) -> Result<(), Error>;
 
     /// ログ（log.ndjson）に1行足す。

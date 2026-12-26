@@ -123,6 +123,7 @@ impl Store for FsStore {
         sync_parent(&self.dir).map_err(|error| io_error("保存先を同期できません", &error))
     }
 
+    // recover_log に、確定している last_seq を渡して切り詰める。
     fn discard_unconfirmed(&mut self, last_seq: u64) -> Result<(), Error> {
         recover_log(&self.dir, last_seq)
     }
@@ -168,13 +169,17 @@ impl Store for FsStore {
     }
 }
 
+// リカバリ。last_seq より後ろのログ行（未確定）と、半端な最後の行を切り詰める。Store::discard_unconfirmed から呼ばれ、record が書く前に動く。
 fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     let path = dir.join("log.ndjson");
+    // let ... else は、形が合わなければ else の中で抜ける。ログがまだ無ければ、切り詰めるものが無いので、何もせず終える。
     let Some(bytes) = read_log(&path)? else {
         return Ok(());
     };
+    // keep は、残すバイト数（確定している先頭部分の長さ）。
     let keep = confirmed_log_len(&bytes, last_seq)?;
 
+    // 残す長さがファイル全体より短いときだけ、切り詰める（何も無ければ書き込まない）。
     if keep < bytes.len() {
         truncate(&path, keep)
             .map_err(|error| io_error("log.ndjson を切り詰められません", &error))?;
@@ -182,7 +187,9 @@ fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     Ok(())
 }
 
+// log.ndjson を読む。無ければ None（まだ何も書いていない）。
 fn read_log(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    // match の腕の if は「ガード」。エラーの種類が NotFound のときだけ、None（無い）にする。ErrorKind は種類が増えるので、== で1つだけ比べる。
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -190,7 +197,9 @@ fn read_log(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     }
 }
 
+// ファイルを len バイトに切り詰めて、ディスクに同期する。
 fn truncate(path: &Path, len: usize) -> io::Result<()> {
+    // set_len は、ファイルの大きさを変える（短くすれば、後ろが切り落とされる）。sync_all で、ディスクに書き出させる。u64::try_from は usize を u64 に直す（入らなければ最大値）。
     let file = OpenOptions::new().write(true).open(path)?;
     file.set_len(u64::try_from(len).unwrap_or(u64::MAX))?;
     file.sync_all()
@@ -665,6 +674,7 @@ mod tests {
         assert_eq!(reader.read_blob(&hash, 4), Ok(vec![4, 3, 2, 1]));
     }
 
+    // log.ndjson の内容を、行のベクタにして読む。
     fn log_lines(dir: &TestDir) -> Vec<String> {
         fs::read_to_string(dir.path().join(".paint/log.ndjson"))
             .unwrap_or_else(|error| panic!("読めません: {error}"))
@@ -712,6 +722,8 @@ mod tests {
         assert!(store.dir.join("log.ndjson").is_file());
     }
 
+    // 完全な余分な行（seq=2）と、改行なしの半端な行を、確定済みの末尾に残した状態にする。
+    // crashed は、書き途中で止まった paint の代わり。append_log だけして project.json を更新しないまま drop する。OpenOptions の append(true) で、改行のない半端な行を末尾に足す。
     fn leave_unconfirmed(dir: &TestDir, first: &Project) {
         let mut crashed = FsStore::open(dir.path()).expect("開ける");
         let orphan = LogLine::Init {
@@ -729,6 +741,7 @@ mod tests {
     }
 
     #[test]
+    // header と seq=1 の2行だけが残り、ファイルは改行で終わる。
     fn 切り詰めると_last_seq_より後ろの行と改行なしの半端な行がなくなる() {
         let dir = TestDir::new("fs_recover_truncate");
         let first = initialized(&dir);
@@ -745,6 +758,7 @@ mod tests {
     }
 
     #[test]
+    // 切り詰めは、record が呼ぶ discard_unconfirmed だけが行う。open しただけでは、4行（header・seq1・seq2・半端な行）のまま。
     fn 開くだけではログを切り詰めない() {
         let dir = TestDir::new("fs_recover_open_only");
         let first = initialized(&dir);
@@ -756,6 +770,7 @@ mod tests {
     }
 
     #[test]
+    // record が最初に切り詰めるので、seq=2 は新しい操作の番号として足され、重ならない。半端な行も残らず、全部が JSON として読める。.map(...).collect() で、各行の seq（無ければ None）を並べる。
     fn 余分な行を残しても_record_のあとに通し番号は重ならず全部の行が_json_になる() {
         let dir = TestDir::new("fs_recover_record");
         let first = initialized(&dir);

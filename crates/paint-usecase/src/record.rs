@@ -8,7 +8,7 @@ pub struct NewBlob<'a> {
     pub pixels: &'a [u8],
 }
 
-/// 操作を1つ記録する。保存の順番は、blob → ログ（次の通し番号つき）→ project.json。
+/// 操作を1つ記録する。保存の順番は、切り詰め（未確定のログを捨てる）→ blob → ログ（次の通し番号つき）→ project.json。
 /// 通し番号は、いまの last_seq に 1 を足したもの。project_revision も 1 上がる。書く前に、渡された project が保存先の project.json と同じかを確かめる（読み込んだあとに他の paint が変えていないか。理由: 古い project から次の通し番号を決めると、番号が重なったり、他の変更を上書きしたりするため）。
 /// # Errors
 /// 渡された project が保存先の project.json と違うとき（`Error::Conflict`）、通し番号があふれるとき（`Error::Internal`）。どちらも何も書かない。保存に失敗したときは、そこから先は書かない。
@@ -32,6 +32,7 @@ pub fn record(
 
     // 書く前に確かめる。違えば Conflict（終了コード4）で、何も書かずに抜ける。
     ensure_current(store, project)?;
+    // 切り詰めてから書く。前の paint が途中で止まって残した、last_seq より後ろのログ行や半端な行を、先に捨てる（残したまま足すと、通し番号が重なったり、JSON が壊れたりする）。
     store.discard_unconfirmed(project.last_seq)?;
     // for は、並びの要素を順に取り出して繰り返す。1) blob を全部書く。どれかが失敗したら、? でそこで抜ける。
     for blob in blobs {
@@ -39,7 +40,7 @@ pub fn record(
     }
     // 2) ログに1行足す。make_line(seq) で、通し番号つきの行を作る。
     store.append_log(&make_line(seq))?;
-    // 3) 最後に project.json。これが書けて初めて、「この操作は確定」になる。ここまでで止まっても、last_seq が古いままなので、起動時リカバリが後ろのログ行を捨てる。
+    // 3) 最後に project.json。これが書けて初めて、「この操作は確定」になる。ここまでで止まっても、last_seq が古いままなので、次の record が最初に後ろのログ行を捨てる（discard_unconfirmed）。
     store.write_project(&next)?;
 
     Ok(next)
@@ -327,6 +328,7 @@ mod tests {
     }
 
     #[test]
+    // fail_on に "truncate" を入れると、discard_unconfirmed が失敗する偽の保存。
     fn 切り詰めに失敗したら何も書かない() {
         let mut store = FakeStore {
             fail_on: Some("truncate"),

@@ -75,10 +75,15 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
     })
 }
 
+/// log.ndjson のうち、確定している先頭部分の長さ（バイト）。
+/// last_seq より後ろの通し番号の行と、改行で終わらない最後の行は、確定していないので含めない。
 /// # Errors
+/// 確定している範囲に、JSON として読めない行があるとき（`Error::Internal`）。
 pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
+    // split_inclusive は、区切り（改行）を行の末尾に含めたまま、バイト列を行ごとに分ける。|byte| *byte == b'\n' は、改行かどうかを調べるクロージャ。
     let mut len = 0;
     for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
+        // 改行で終わらない行（書き途中）か、last_seq より後ろの行が最初に出たところで止める。それより後ろは、有効な行に見えても、全部捨てる。
         if !chunk.ends_with(b"\n") || is_unconfirmed(chunk, last_seq)? {
             break;
         }
@@ -87,6 +92,7 @@ pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
     Ok(len)
 }
 
+// その行が未確定か（通し番号が last_seq より大きいか）。通し番号の無い行（ヘッダ）は、確定済みとして残す。is_some_and は、Some のときだけ条件を調べる。
 fn is_unconfirmed(line: &[u8], last_seq: u64) -> Result<bool, Error> {
     let value: Value = serde_json::from_slice(line)
         .map_err(|error| Error::Internal(format!("log.ndjson の行を読めません: {error}")))?;
@@ -261,6 +267,7 @@ mod tests {
     }
 
     #[test]
+    // b"..." は、バイト列の文字列。\" は、中の " をそのまま書くための書き方。
     fn 確定済みの行だけなら全部を残す() {
         let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":2}\n";
 
