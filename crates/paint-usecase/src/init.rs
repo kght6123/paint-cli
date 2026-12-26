@@ -87,6 +87,10 @@ mod tests {
 
     // 偽物に Store の約束を実装する。本物と同じ形で init に渡せる。
     impl Store for FakeStore {
+        fn discard_unconfirmed(&mut self, _last_seq: u64) -> Result<(), Error> {
+            self.step("truncate")
+        }
+
         fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
             self.step("log")?;
             self.lines.push(line.clone());

@@ -55,6 +55,9 @@ pub trait ProjectReader {
 }
 
 pub trait Store {
+    /// # Errors
+    fn discard_unconfirmed(&mut self, last_seq: u64) -> Result<(), Error>;
+
     /// ログ（log.ndjson）に1行足す。
     /// # Errors
     /// 書き込めないとき。

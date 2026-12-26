@@ -75,6 +75,24 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
     })
 }
 
+/// # Errors
+pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
+    let mut len = 0;
+    for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
+        if !chunk.ends_with(b"\n") || is_unconfirmed(chunk, last_seq)? {
+            break;
+        }
+        len += chunk.len();
+    }
+    Ok(len)
+}
+
+fn is_unconfirmed(line: &[u8], last_seq: u64) -> Result<bool, Error> {
+    let value: Value = serde_json::from_slice(line)
+        .map_err(|error| Error::Internal(format!("log.ndjson の行を読めません: {error}")))?;
+    Ok(value["seq"].as_u64().is_some_and(|seq| seq > last_seq))
+}
+
 fn check_format(value: &Value) -> Result<(), Error> {
     let format = field_u64(value, "format")?;
     if format != u64::from(FORMAT_VERSION) {
@@ -115,7 +133,7 @@ fn missing(name: &str) -> Error {
 #[cfg(test)]
 mod tests {
     // テストでは、作った JSON と、書いたとおりの json! を比べる。
-    use super::{log_line_json, parse_project, project_json};
+    use super::{confirmed_log_len, log_line_json, parse_project, project_json};
     use paint_usecase::error::Error;
     use paint_usecase::store::{ImageRef, LogLine, Project};
     use serde_json::json;
@@ -240,5 +258,52 @@ mod tests {
         let result = parse_project(value.to_string().as_bytes());
 
         assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 確定済みの行だけなら全部を残す() {
+        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":2}\n";
+
+        assert_eq!(confirmed_log_len(log, 2), Ok(log.len()));
+    }
+
+    #[test]
+    fn last_seq_より後ろの通し番号の行はそこから先を全部切る() {
+        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":2}\n{\"seq\":3}\n";
+
+        assert_eq!(
+            confirmed_log_len(log, 1),
+            Ok(b"{\"type\":\"header\"}\n{\"seq\":1}\n".len())
+        );
+        assert_eq!(
+            confirmed_log_len(log, 0),
+            Ok(b"{\"type\":\"header\"}\n".len())
+        );
+    }
+
+    #[test]
+    fn 改行で終わらない最後の行は確定していないので切る() {
+        let log = b"{\"seq\":1}\n{\"seq\":2";
+
+        assert_eq!(confirmed_log_len(log, 9), Ok(b"{\"seq\":1}\n".len()));
+    }
+
+    #[test]
+    fn 空のログは長さ0() {
+        assert_eq!(confirmed_log_len(b"", 5), Ok(0));
+    }
+
+    #[test]
+    fn 確定している範囲の壊れた行は内部エラーになる() {
+        let result = confirmed_log_len(b"{\"seq\":1}\nnot json\n", 9);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 確定していない行より後ろの壊れた行は読まずに切る() {
+        let log = b"{\"seq\":1}\n{\"seq\":2}\nnot json\n";
+
+        assert_eq!(confirmed_log_len(log, 1), Ok(b"{\"seq\":1}\n".len()));
     }
 }

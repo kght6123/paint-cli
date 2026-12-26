@@ -32,6 +32,7 @@ pub fn record(
 
     // 書く前に確かめる。違えば Conflict（終了コード4）で、何も書かずに抜ける。
     ensure_current(store, project)?;
+    store.discard_unconfirmed(project.last_seq)?;
     // for は、並びの要素を順に取り出して繰り返す。1) blob を全部書く。どれかが失敗したら、? でそこで抜ける。
     for blob in blobs {
         store.put_blob(blob.hash, blob.pixels)?;
@@ -100,6 +101,10 @@ mod tests {
     }
 
     impl Store for FakeStore {
+        fn discard_unconfirmed(&mut self, _last_seq: u64) -> Result<(), Error> {
+            self.step("truncate")
+        }
+
         fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
             self.step("log")?;
             self.lines.push(line.clone());
@@ -164,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn 保存の順番は_blob_ログ_プロジェクトの順になる() {
+    fn 保存の順番は_切り詰め_blob_ログ_プロジェクトの順になる() {
         let mut store = stored();
 
         record(
@@ -176,7 +181,7 @@ mod tests {
         )
         .expect("記録できる");
 
-        assert_eq!(store.calls, ["blob", "blob", "log", "project"]);
+        assert_eq!(store.calls, ["truncate", "blob", "blob", "log", "project"]);
     }
 
     #[test]
@@ -236,7 +241,7 @@ mod tests {
         );
 
         assert!(result.is_err());
-        assert_eq!(store.calls, ["blob"]);
+        assert_eq!(store.calls, ["truncate", "blob"]);
     }
 
     #[test]
@@ -255,7 +260,7 @@ mod tests {
         );
 
         assert!(result.is_err());
-        assert_eq!(store.calls, ["log"]);
+        assert_eq!(store.calls, ["truncate", "log"]);
         assert_eq!(store.project, Some(current()));
     }
 
@@ -319,5 +324,24 @@ mod tests {
 
         assert!(matches!(result, Err(Error::NotFound(_))));
         assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    fn 切り詰めに失敗したら何も書かない() {
+        let mut store = FakeStore {
+            fail_on: Some("truncate"),
+            ..stored()
+        };
+
+        let result = record(
+            &mut store,
+            &current(),
+            &blobs(),
+            image("new"),
+            line(image("new")),
+        );
+
+        assert!(result.is_err());
+        assert_eq!(store.calls, ["truncate"]);
     }
 }

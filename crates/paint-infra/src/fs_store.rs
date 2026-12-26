@@ -1,7 +1,7 @@
 use crate::fs_io::{
     io_error, read_file, read_file_limited, sync_parent, unique_suffix, write_atomic,
 };
-use crate::project_json::{log_line_json, parse_project, project_json};
+use crate::project_json::{confirmed_log_len, log_line_json, parse_project, project_json};
 use paint_usecase::error::Error;
 use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
 // OpenOptions は、ファイルを開くときの細かい指定（追記・新規作成など）。TryLockError は、ロックを試して失敗したときの理由（std 1.89 から）。
@@ -123,6 +123,10 @@ impl Store for FsStore {
         sync_parent(&self.dir).map_err(|error| io_error("保存先を同期できません", &error))
     }
 
+    fn discard_unconfirmed(&mut self, last_seq: u64) -> Result<(), Error> {
+        recover_log(&self.dir, last_seq)
+    }
+
     // ログ（log.ndjson）に1行足す。1行は JSON で、最後に改行を付ける（NDJSON は、1行に1つの JSON を並べた形式）。
     fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
         let path = self.dir.join("log.ndjson");
@@ -162,6 +166,34 @@ impl Store for FsStore {
 
         write_atomic(&path, text.as_bytes())
     }
+}
+
+fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
+    let path = dir.join("log.ndjson");
+    let Some(bytes) = read_log(&path)? else {
+        return Ok(());
+    };
+    let keep = confirmed_log_len(&bytes, last_seq)?;
+
+    if keep < bytes.len() {
+        truncate(&path, keep)
+            .map_err(|error| io_error("log.ndjson を切り詰められません", &error))?;
+    }
+    Ok(())
+}
+
+fn read_log(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error("log.ndjson を読めません", &error)),
+    }
+}
+
+fn truncate(path: &Path, len: usize) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(u64::try_from(len).unwrap_or(u64::MAX))?;
+    file.sync_all()
 }
 
 // dir（.paint）の blob を読む。
@@ -334,7 +366,8 @@ mod tests {
     use paint_usecase::init::init;
     use paint_usecase::record::{NewBlob, record};
     use paint_usecase::store::{ImageRef, LogLine, Project, ProjectReader, Store};
-    use std::fs::{self, File};
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
 
     // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
     fn project() -> Project {
@@ -632,6 +665,14 @@ mod tests {
         assert_eq!(reader.read_blob(&hash, 4), Ok(vec![4, 3, 2, 1]));
     }
 
+    fn log_lines(dir: &TestDir) -> Vec<String> {
+        fs::read_to_string(dir.path().join(".paint/log.ndjson"))
+            .unwrap_or_else(|error| panic!("読めません: {error}"))
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
     // init で作って確定し、ロックを外した状態にする。返すのは init が返した Project。
     fn initialized(dir: &TestDir) -> Project {
         let mut store = FsStore::create(dir.path()).expect("作れる");
@@ -669,6 +710,95 @@ mod tests {
             .expect("追記できる");
 
         assert!(store.dir.join("log.ndjson").is_file());
+    }
+
+    fn leave_unconfirmed(dir: &TestDir, first: &Project) {
+        let mut crashed = FsStore::open(dir.path()).expect("開ける");
+        let orphan = LogLine::Init {
+            image: first.image.clone(),
+            seq: 2,
+        };
+        crashed.append_log(&orphan).expect("追記できる");
+        drop(crashed);
+        let mut log = OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(".paint/log.ndjson"))
+            .expect("開ける");
+        log.write_all(b"{\"type\":\"op\",\"seq\":3,\"op")
+            .expect("書ける");
+    }
+
+    #[test]
+    fn 切り詰めると_last_seq_より後ろの行と改行なしの半端な行がなくなる() {
+        let dir = TestDir::new("fs_recover_truncate");
+        let first = initialized(&dir);
+        leave_unconfirmed(&dir, &first);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        store
+            .discard_unconfirmed(first.last_seq)
+            .expect("切り詰められる");
+
+        assert_eq!(log_lines(&dir).len(), 2);
+        let text = fs::read_to_string(dir.path().join(".paint/log.ndjson")).expect("読める");
+        assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn 開くだけではログを切り詰めない() {
+        let dir = TestDir::new("fs_recover_open_only");
+        let first = initialized(&dir);
+        leave_unconfirmed(&dir, &first);
+
+        let _store = FsStore::open(dir.path()).expect("開ける");
+
+        assert_eq!(log_lines(&dir).len(), 4);
+    }
+
+    #[test]
+    fn 余分な行を残しても_record_のあとに通し番号は重ならず全部の行が_json_になる() {
+        let dir = TestDir::new("fs_recover_record");
+        let first = initialized(&dir);
+        leave_unconfirmed(&dir, &first);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+        let image = first.image.clone();
+
+        record(&mut store, &first, &[], image.clone(), |seq| {
+            LogLine::Init { image, seq }
+        })
+        .expect("記録できる");
+        drop(store);
+
+        let lines = log_lines(&dir);
+        assert_eq!(lines.len(), 3);
+        let seqs: Vec<Option<u64>> = lines
+            .iter()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .unwrap_or_else(|error| panic!("JSON でない行: {line} {error}"))["seq"]
+                    .as_u64()
+            })
+            .collect();
+        assert_eq!(seqs, [None, Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn 読み取り用に開いてもログは切り詰めない() {
+        let dir = TestDir::new("fs_recover_reader");
+        let first = initialized(&dir);
+        leave_unconfirmed(&dir, &first);
+
+        let _reader = FsReader::open(dir.path()).expect("開ける");
+
+        assert_eq!(log_lines(&dir).len(), 4);
+    }
+
+    #[test]
+    fn ログが無くても書く側で開ける() {
+        let dir = TestDir::new("fs_recover_no_log");
+        committed(&dir);
+
+        assert!(FsStore::open(dir.path()).is_ok());
     }
 
     #[test]
