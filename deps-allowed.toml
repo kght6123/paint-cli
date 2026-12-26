@@ -1,0 +1,23 @@
+[paint-cli]
+internal = ["paint-infra", "paint-usecase", "paint-web"]
+external = ["clap", "serde_json"]
+
+[paint-domain]
+internal = []
+external = []
+
+[paint-infra]
+internal = ["paint-usecase"]
+external = []
+
+[paint-usecase]
+internal = ["paint-domain"]
+external = []
+
+[paint-web]
+internal = ["paint-usecase"]
+external = []
+
+[paint-check]
+internal = []
+external = ["proc-macro2", "serde_json", "syn"]

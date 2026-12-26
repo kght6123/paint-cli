@@ -107,6 +107,7 @@ fn 検査の設定ファイルを触ると赤() {
         "rust-toolchain.toml",
         "check.sh",
         "deny.toml",
+        "deps-allowed.toml",
         ".github/workflows/ci.yml",
         "tests/golden/a.txt",
         ".cargo/config.toml",
