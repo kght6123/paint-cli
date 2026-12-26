@@ -5,7 +5,7 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 ## 読む順番
 
 1. **Cargo.toml:** リポジトリ全体の入口。`[workspace]`、`resolver`、`[workspace.dependencies]`、`[workspace.lints]`（検査の強さ）。
-2. **clippy.toml、crates/paint-domain/clippy.toml:** clippy（静的解析）の設定。しきい値、`disallowed-methods`（使ってはいけない関数と、その代わり）、`disallowed-types`（使ってはいけない型）。
+2. **clippy.toml、crates/paint-domain/clippy.toml:** clippy（静的解析）の設定。しきい値、`disallowed-methods`（使ってはいけない関数と、その代わり）、`disallowed-types`（使ってはいけない型）、`disallowed-macros`（使ってはいけないマクロ）。
 3. **crates/paint-cli/Cargo.toml:** 1つのクレートの情報。`[package]`、`edition.workspace = true`（ルートの値を使う）、`[lints] workspace = true`、`[[bin]]`、`[dependencies]`（依存の向き）。ここで初めて説明し、ほかのクレートの Cargo.toml は同じ形なので説明を短くしています。
 4. **crates/paint-cli/src/main.rs:** プログラムの入口。`use`、属性 `#[...]`、`struct`、`fn`、`let`。
 5. **crates/paint-{domain,usecase,infra,web}/src/lib.rs:** 今は説明の1行だけの枠。`//!` はクレート全体の説明。

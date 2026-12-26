@@ -2,7 +2,7 @@
 #
 # clippy は「いちばん近い clippy.toml」を1つだけ読み、ルート直下のファイルとは合体しない。
 # クレート直下のこのファイルがあると、ルートの clippy.toml は paint-domain では使われない。
-# だから、ルートの3つの設定をここにも同じ値で書く。ルートを変えたら、こちらも変えること。
+# だから、ルートの4つの設定をここにも同じ値で書く。ルートを変えたら、こちらも変えること。
 allow-expect-in-tests = true
 allow-unwrap-in-tests = true
 source-item-ordering = ["module"]
@@ -129,6 +129,7 @@ disallowed-methods = [
     { path = "std::process::Command::new", reason = "paint-domain は別のプロセスを起動しない。必要なら paint-infra に置く" },
     { path = "std::process::exit", reason = "paint-domain はプログラムを終わらせない。終了は paint-cli で決める（エラーは Result で返す）" },
     { path = "std::process::abort", reason = "paint-domain はプログラムを終わらせない。終了は paint-cli で決める（エラーは Result で返す）" },
+    # 標準入出力
     { path = "std::io::stdin", reason = "paint-domain は標準入出力に触れない。入出力は paint-cli か paint-infra に置く" },
     { path = "std::io::stdout", reason = "paint-domain は標準入出力に触れない。入出力は paint-cli か paint-infra に置く" },
     { path = "std::io::stderr", reason = "paint-domain は標準入出力に触れない。入出力は paint-cli か paint-infra に置く" },
@@ -140,10 +141,12 @@ disallowed-types = [
     { path = "std::time::SystemTime", reason = "paint-domain は現在時刻を扱わない。時刻は paint-usecase の trait 経由で受け取る" },
     { path = "std::time::Instant", reason = "paint-domain は現在時刻を扱わない。時刻は paint-usecase の trait 経由で受け取る" },
     { path = "std::fs::DirBuilder", reason = "paint-domain はファイルに触れない。フォルダの作成は paint-infra に置く" },
+    # HashMap / HashSet は、実行ごとに並びの順が変わる。決まった順の BTreeMap / BTreeSet を使う。
     { path = "std::collections::HashMap", reason = "HashMap は実行ごとに並びが変わる（乱数のシードを使うため）。再現できるように、代わりに BTreeMap を使う" },
     { path = "std::collections::HashSet", reason = "HashSet は実行ごとに並びが変わる（乱数のシードを使うため）。再現できるように、代わりに BTreeSet を使う" },
 ]
 
+# 画面への出力（print! など）と dbg! も止める。出力は paint-cli に置く。
 disallowed-macros = [
     { path = "std::print", reason = "paint-domain は標準入出力に触れない。出力は paint-cli に置く" },
     { path = "std::println", reason = "paint-domain は標準入出力に触れない。出力は paint-cli に置く" },

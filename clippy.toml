@@ -1,5 +1,5 @@
 # clippy の設定ファイル。クレートごとに、いちばん近い clippy.toml が1つだけ読まれる（paint-domain は専用の設定を持つ）。
-# テストの中の unwrap は許す。
+# テストの中の expect と unwrap は許す。
 allow-expect-in-tests = true
 allow-unwrap-in-tests = true
 # 項目の並び順を、モジュールの中身について見る。

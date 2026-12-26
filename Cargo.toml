@@ -39,9 +39,12 @@ allow_attributes_without_reason = "deny"
 arbitrary_source_item_ordering = "deny"
 # dbg_macro: デバッグ用の dbg! の消し忘れを禁止する。
 dbg_macro = "deny"
+# disallowed_macros / disallowed_methods / disallowed_types: clippy.toml に書いた「使ってはいけないマクロ・関数・型」を使うとエラーにする。
+# 全体の clippy.toml には書いていない。paint-domain だけの一覧が crates/paint-domain/clippy.toml にある。
 disallowed_macros = "deny"
 disallowed_methods = "deny"
 disallowed_types = "deny"
+# expect_used: .expect("...")（失敗したら止まる）を禁止する。unwrap と同じく、テストの中だけ clippy.toml で許す。
 expect_used = "deny"
 # items_after_statements: 関数の途中に fn などの定義を書くのを禁止する（宣言は先頭に固める）。
 items_after_statements = "deny"
@@ -49,6 +52,7 @@ items_after_statements = "deny"
 todo = "deny"
 # too_many_lines: 長すぎる関数を禁止する。長さの上限は clippy.toml で決める。
 too_many_lines = "deny"
-# unwrap_used: .unwrap()（失敗したら止まる）を禁止する。テストの中だけ clippy.toml で許す。
+# unimplemented: 書きかけの印 unimplemented!() を禁止する（todo! と同じ）。
 unimplemented = "deny"
+# unwrap_used: .unwrap()（失敗したら止まる）を禁止する。テストの中だけ clippy.toml で許す。
 unwrap_used = "deny"
