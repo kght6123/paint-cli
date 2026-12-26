@@ -59,10 +59,11 @@ impl From<ImageError> for Error {
     // Self は Error のこと。
     fn from(error: ImageError) -> Self {
         match error {
+            // 0 画素の画像は、PNG としても project.json としても成り立たないので、入力の誤りにする。
             ImageError::Empty => {
                 Self::InvalidInput("画像の幅と高さは1以上にしてください".to_string())
             }
-            // match の腕が1行で入りきらないときは { } で囲む。ImageError の形は2つとも書いている。
+            // match の腕が1行で入りきらないときは { } で囲む。ImageError の形は3つとも書いている。
             ImageError::LengthMismatch => {
                 Self::InvalidInput("画素列の長さが 幅×高さ×4 と合いません".to_string())
             }

@@ -1,4 +1,4 @@
-// 画像を作れなかった理由。LengthMismatch は画素の長さが 幅×高さ×4 と違う、TooLarge は大きすぎて数えられない。
+// 画像を作れなかった理由。Empty は幅か高さが0、LengthMismatch は画素の長さが 幅×高さ×4 と違う、TooLarge は大きすぎて数えられない。
 // derive の意味は error.rs で説明済み。
 #[derive(Debug, Eq, PartialEq)]
 pub enum ImageError {
@@ -21,7 +21,7 @@ pub struct Image {
 impl Image {
     /// 画像を作る。
     /// # Errors
-    /// 画素列の長さが 幅×高さ×4 と違うとき、または大きすぎて数えられないとき。
+    /// 幅か高さが0のとき、画素列の長さが 幅×高さ×4 と違うとき、または大きすぎて数えられないとき。
     // &self が無い関数は、Image::new(...) の形で呼ぶ（関連関数）。Self は Image のこと。
     // Result<Self, ImageError> は、成功なら Image、失敗なら ImageError。
     pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, ImageError> {
@@ -58,8 +58,9 @@ impl Image {
     }
 
     // usize は、配列の長さなどに使う整数（環境のポインタの幅と同じ）。
-    // 幅×高さ×4 を計算する。掛け算があふれたら、失敗にする。読み込む前に「この大きさの画素列は作ってよいか」を調べるのにも使うので pub にしている。
+    // 幅×高さ×4 を計算する。幅か高さが0なら Empty、掛け算があふれたら TooLarge にする。読み込む前に「この大きさの画素列は作ってよいか」を調べるのにも使うので pub にしている。
     pub fn byte_len(width: u32, height: u32) -> Result<usize, ImageError> {
+        // || は「または」。どちらかが 0 なら、画素が1つも無い画像になる。
         if width == 0 || height == 0 {
             return Err(ImageError::Empty);
         }
@@ -116,6 +117,7 @@ mod tests {
 
     #[test]
     fn 幅か高さが0の画像は作れない() {
+        // 幅だけ 0、高さだけ 0、両方 0 のどれも断る。画素が無いので、画素列は空（長さ 0）でも作れない。
         assert_eq!(Image::new(0, 3, Vec::new()), Err(ImageError::Empty));
         assert_eq!(Image::new(3, 0, Vec::new()), Err(ImageError::Empty));
         assert_eq!(Image::new(0, 0, Vec::new()), Err(ImageError::Empty));
