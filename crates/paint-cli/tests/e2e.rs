@@ -293,6 +293,20 @@ fn 大きすぎる入力は読まずに終了コード2で_paint_も作らない
     assert!(!dir.file(".paint").exists());
 }
 
+// #[cfg(unix)] は、macOS や Linux のときだけ入れる印（/dev/zero は Windows に無い）。/dev/zero は読むと 0 が終わりなく出るので、通常のファイルでないと先に断られなければ終わらない。
+#[cfg(unix)]
+#[test]
+fn 終わりの無いデバイスを入力にしても読まずに終了コード2で_paint_も作らない() {
+    let dir = Workdir::new("init_dev_zero");
+
+    let output = dir.paint(&["init", "--from", "/dev/zero"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let message = error_json(&output)["error"]["message"].to_string();
+    assert!(message.contains("通常のファイル"), "{message}");
+    assert!(!dir.file(".paint").exists());
+}
+
 #[test]
 // 16 ビットの RGBA 1 画素。0x40FF（64.74）は 65 に、0x00FF（0.99）は 1 になる。切り捨てなら 64 と 0 になる。
 fn 十六ビットの_png_は四捨五入で八ビットになって保存される() {
