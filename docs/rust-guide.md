@@ -13,10 +13,10 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 7. **crates/paint-cli/tests/exit_codes.rs:** 本物の `paint` を動かす統合テスト。`Command`、`Option`、クロージャ。
 8. **crates/paint-{domain,usecase,infra,web}/src/lib.rs:** 今は説明の1行だけの枠。`//!` はクレート全体の説明。
 9. **tools/paint-check/Cargo.toml、ルートの Cargo.toml の tools/\*:** 自作の検査のクレート。外のクレート `syn`（Rust のコードを読む）と `proc-macro2`。
-10. **tools/paint-check/src/main.rs:** 検査の入口（引数なしで順番とテスト名の両方、`order` / `names` で片方）。`env`、`PathBuf`、`Option` の `as_deref`、`Result`、`match` の `|` とガード、クロージャ。
+10. **tools/paint-check/src/main.rs:** 検査の入口（引数なしで順番とテスト名の両方、`order` / `names` で片方）。`env`、`PathBuf`、`Option` の `as_deref`、`Result`、`match` の `|`、クロージャ。
 11. **tools/paint-check/src/lib.rs:** フォルダをたどって検査する。`pub mod`、`?`、`for`、`let mut`、`unwrap_or`、再帰。
-12. **tools/paint-check/src/check.rs:** 検査の本体。`struct` と `impl`、`derive(Default)`、`Visit`（木をたどる）、ライフタイム `'ast`、`if let` と `&&`、`matches!`、`mem::replace`、`Meta` の `match`。
-13. **tools/paint-check/src/effect.rs:** 「実行（外を変える文）」かの判定。`match` の `|` と `_`、`any`、定数の文字の表、`let _ = 式;` の扱い。
+12. **tools/paint-check/src/check.rs:** 検査の本体。`struct` と `impl`、`derive(Default)`、`Visit`（木をたどる）、ライフタイム `'ast`、`matches!`、`mem::take`、`impl FnOnce`、`Meta` の `match`。
+13. **tools/paint-check/src/effect.rs:** 「実行（外を変える文）」かの判定。`match` の `|` と `_`、`match` のガード（`Expr::Binary(..) if …`）、`any`、定数の文字の表、`derive(Default)`、`if let` と `&&`、`let _ = 式;` の扱い、`let` の作り直し（`declare`）。
 14. **tools/paint-check/src/names.rs:** テスト名に日本語があるかの検査。`char` と範囲 `'a'..='z'`、`any`、`last()`。`Visit` は check.rs で説明済み。
 15. **tools/paint-check/tests/fixtures.rs、dirs.rs、real_crates.rs、names.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。
 
