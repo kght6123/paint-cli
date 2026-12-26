@@ -3,7 +3,7 @@ use crate::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Store};
 use paint_domain::hash::blake3_hex;
 use paint_domain::image::Image;
 
-/// プロジェクトを作る。保存の順番は、blob → ログ（通し番号つき）→ project.json（最後）。
+/// プロジェクトを作る。保存の順番は、blob → ログ（通し番号つき）→ project.json → 確定（commit）。
 /// 途中で止まっても、project.json が古いままなので、どこまで反映済みかがずれない。
 /// # Errors
 /// 保存に失敗したとき。そこから先は書かない。
@@ -43,6 +43,8 @@ pub fn init(store: &mut impl Store, app_version: &str, image: &Image) -> Result<
     store.append_log(&header)?;
     store.append_log(&operation)?;
     store.write_project(&project)?;
+    // 最後に確定する。ここまでの書き込みは、確定するまで本物の名前では見えない（途中で止まっても、壊れた保存が残らない）。
+    store.commit()?;
 
     // 最後の式（; なし）が戻り値。作った Project を返す。
     Ok(project)
@@ -91,6 +93,11 @@ mod tests {
             Ok(())
         }
 
+        // commit も1段として記録する。
+        fn commit(&mut self) -> Result<(), Error> {
+            self.step("commit")
+        }
+
         fn put_blob(&mut self, hash: &str, pixels: &[u8]) -> Result<(), Error> {
             self.step("blob")?;
             self.blobs.push((hash.to_string(), pixels.to_vec()));
@@ -117,7 +124,7 @@ mod tests {
         init(&mut store, "0.1.0", &image).expect("保存できる");
 
         // ログはヘッダと操作の2回呼ばれる。
-        assert_eq!(store.calls, ["blob", "log", "log", "project"]);
+        assert_eq!(store.calls, ["blob", "log", "log", "project", "commit"]);
     }
 
     #[test]
@@ -193,5 +200,31 @@ mod tests {
 
         assert!(result.is_err());
         assert!(store.project.is_none());
+    }
+
+    #[test]
+    // project のところで失敗させる。commit まで進まないことを、記録された段で見る。
+    fn プロジェクトの書き込みに失敗したら確定しない() {
+        let mut store = FakeStore {
+            fail_on: Some("project"),
+            ..FakeStore::default()
+        };
+
+        let result = init(&mut store, "0.1.0", &image_with(vec![0; 8]));
+
+        assert!(result.is_err());
+        assert_eq!(store.calls, ["blob", "log", "log", "project"]);
+    }
+
+    #[test]
+    fn 確定に失敗したらエラーを返す() {
+        let mut store = FakeStore {
+            fail_on: Some("commit"),
+            ..FakeStore::default()
+        };
+
+        let result = init(&mut store, "0.1.0", &image_with(vec![0; 8]));
+
+        assert!(matches!(result, Err(Error::Internal(_))));
     }
 }
