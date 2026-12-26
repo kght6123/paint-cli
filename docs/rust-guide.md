@@ -36,7 +36,7 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 30. **読む側と書く側のロック（fs_store.rs の `FsReader`・`Lock`・`try_lock`）:** 書く側（`FsStore`）は排他ロック、読む側（`FsReader`）は共有ロックを取る。共有どうしは同時に持てるが、排他とは同時に持てない（取れなければ競合、終了コード4）。共有は lock を読み取りだけで開き、無くても作らない（読むだけの paint が .paint の中を書き換えない）。`enum` の形ごとに `match` で処理を分ける。
 31. **操作の記録（record.rs の `record`・`NewBlob`）:** blob → ログ（通し番号 +1）→ project.json の順で書く部品。`impl FnOnce(u64) -> LogLine` で「通し番号を決めてから行を作る関数」を受け取る。`'a` は借りる長さの名前。
 32. **起動時リカバリ（project_json.rs の `confirmed_log_len`、fs_store.rs の `recover_log`・`discard_unconfirmed`）:** `last_seq` より後ろのログ行と、改行で終わらない最後の行は「未確定」。`record` が書く前に切り詰める。`split_inclusive`（区切りを残して分ける）、`is_some_and`、`let ... else` を使う。読み取り用（`FsReader`）は切り詰めない。確定範囲の通し番号が 1 から続き最後が `last_seq` と同じかも確かめる（`ensure_next`・`ensure_reaches`）。`log.ndjson` がリンクなら使わない（`reject_log_link`）。
-33. **強制終了で残った一時フォルダの掃除（fs_store.rs の `remove_orphans`・`remove_if_orphaned`・`is_old`）:** 持ち主の `lock` を `try_lock` できて、作ってから 60 秒以上たった `.paint.tmp-...` だけを消す。`lock` がまだ無いものは触らない。`let ... else`、`is_some_and`、`filter_map(Result::ok)` を使う。
+33. **強制終了で残った一時フォルダの掃除（fs_store.rs の `remove_orphans`・`remove_if_orphaned`・`is_old`）:** 持ち主の `lock` を `try_lock` できて、作ってから 60 秒以上たった `.paint.tmp-...` だけを消す。`lock` がまだ無いものは、フォルダ自体が 60 秒以上古いときだけ消す（lock を作る前に落ちたもの）。時刻が未来のものは、古さを出せないので消さない。`let ... else`、`is_some_and`、`filter_map(Result::ok)` を使う。
 
 ## よく出てくる記号
 
@@ -61,4 +61,4 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 | `\|x\| 式` | クロージャ（その場で書く無名関数） |
 | `Option<T>` | 値がある（`Some(値)`）か、無い（`None`） |
 | `&mut self` | メソッドを呼んだ値を、書き換える借り方 |
-34. **view の計算と色の変換（crates/paint-domain/src/{view,color}.rs）:** キャンバスの一部を切り出して拡大・縮小する計算。`f32`/`f64`（小数）、`as`（型の変換）、`const`、`type`（別名）、`(0..n).map(..).collect()`（範囲から作る）、`zip`・`iter_mut`、`as_chunks`・`flat_map`、`clamp`、`#[derive(Clone, Copy)]`。数学の関数は std ではなく `libm`（どの環境でも同じ結果）。色は線形に直し、透明度で重みづけ（premultiplied）してから混ぜる。
+34. **view の計算と色の変換（crates/paint-domain/src/{view,color}.rs）:** キャンバスの一部を切り出して拡大・縮小する計算。`f32`/`f64`（小数）、`as`（型の変換）、`const`、`type`（別名）、`(0..n).map(..).collect()`（範囲から作る）、`zip`・`iter_mut`、`BTreeMap` の `entry`・`split_off`（使い終わった行を捨てる）、`clamp`、`#[derive(Clone, Copy)]`。数学の関数は std ではなく `libm`（どの環境でも同じ結果）。色は線形に直し、透明度で重みづけ（premultiplied）してから混ぜる。

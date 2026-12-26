@@ -332,23 +332,31 @@ fn remove_orphans(project_dir: &Path) {
     }
 }
 
-// lock が取れる（持ち主が終了している）、かつ古い一時フォルダだけを消す。lock が無いものは、作っている途中かもしれないので触らない。
+// lock が取れる（持ち主が終了している）、かつ古い一時フォルダだけを消す。lock がまだ無いものは、フォルダ自体が古いときだけ消す（作っている途中ではなく、lock を作る前に落ちたもの）。
 fn remove_if_orphaned(dir: &Path) {
-    // lock を読み取りで開く。無ければ（まだ作っている途中かもしれないので）触らない。
-    let Ok(file) = File::open(dir.join("lock")) else {
-        return;
+    // lock を読み取りで開く。無いとき（NotFound）は、フォルダ自体の古さで決める。ほかの理由で開けないときは触らない。
+    let file = match File::open(dir.join("lock")) {
+        Ok(file) => file,
+        Err(error) => {
+            if error.kind() == io::ErrorKind::NotFound
+                && fs::metadata(dir).is_ok_and(|meta| is_old(&meta))
+            {
+                let _ = fs::remove_dir_all(dir);
+            }
+            return;
+        }
     };
     // try_lock が取れれば、持ち主はもういない（強制終了でも OS がロックを外す）。取れたら、そのフォルダを丸ごと消す。lock を持ったまま消すので、その間に他の掃除が入らない。
-    if is_old(&file) && file.try_lock().is_ok() {
+    if file.metadata().is_ok_and(|meta| is_old(&meta)) && file.try_lock().is_ok() {
         let _ = fs::remove_dir_all(dir);
     }
 }
 
-// lock ファイルの作成から STALE_AFTER 以上たっているか。作った直後の持ち主が lock を取る前に、横取りしないため。
-fn is_old(file: &File) -> bool {
-    file.metadata()
-        // metadata の modified は、最後に変えた時刻。lock は作ったあと書かないので、作った時刻と同じ。elapsed は、いまから見た経過時間。
-        .and_then(|meta| meta.modified())
+// 作成から STALE_AFTER 以上たっているか。作った直後の持ち主が lock を取る前に、横取りしないため。
+// 最後に変えた時刻を作成時刻とみなす。lock には作ったあと何も書かない（書くと時刻が新しくなり、古さが分からなくなる）。
+// 時刻が未来のとき（時計が戻った、時刻を進めて作られた）は、経過時間を出せず Err になる。その場合は「古くない」として、消さない。
+fn is_old(meta: &fs::Metadata) -> bool {
+    meta.modified()
         .ok()
         .and_then(|modified| modified.elapsed().ok())
         .is_some_and(|age| age >= STALE_AFTER)
@@ -1004,8 +1012,41 @@ mod tests {
     }
 
     #[test]
-    // フォルダだけで lock が無い。作っている途中かもしれないので、残る（作ったあとに落ちたものが残る欠点は、報告に書く）。
-    fn ロックがまだ無い一時フォルダは触らない() {
+    // lock の時刻が未来（時計が戻った、など）。経過時間が出せないので古いとは言わず、消さない。
+    fn ロックの時刻が未来の一時フォルダは消さない() {
+        let dir = TestDir::new("fs_stale_future");
+        let future = place_temp(&dir, ".paint.tmp-99999-4", 0);
+        let lock = File::options()
+            .write(true)
+            .open(future.join("lock"))
+            .expect("開ける");
+        lock.set_modified(SystemTime::now() + Duration::from_secs(3600))
+            .expect("時刻を変えられる");
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(future.join("blobs").is_dir());
+    }
+
+    #[test]
+    // lock を作る前に落ちたフォルダ。フォルダ自体が古く、lock も無いので、掃除される。
+    fn ロックが無くてフォルダ自体が古い一時フォルダは作るときに掃除される() {
+        let dir = TestDir::new("fs_stale_no_lock_old");
+        let path = dir.path().join(".paint.tmp-99999-5");
+        fs::create_dir_all(path.join("blobs")).expect("作れる");
+        File::open(&path)
+            .expect("開ける")
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .expect("時刻を変えられる");
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(!path.exists());
+    }
+
+    #[test]
+    // フォルダだけで lock が無く、フォルダ自体も新しい。作っている途中かもしれないので、残る。
+    fn ロックがまだ無い新しい一時フォルダは触らない() {
         let dir = TestDir::new("fs_stale_no_lock");
         let path = dir.path().join(".paint.tmp-99999-3");
         fs::create_dir_all(path.join("blobs")).expect("作れる");
