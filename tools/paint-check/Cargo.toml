@@ -1,0 +1,12 @@
+[package]
+name = "paint-check"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2.workspace = true
+syn.workspace = true
