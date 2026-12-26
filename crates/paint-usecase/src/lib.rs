@@ -6,6 +6,7 @@ pub mod error;
 // export は export コマンドのユースケース。
 pub mod export;
 pub mod init;
+pub mod record;
 pub mod store;
 
 // pub use は、別のクレートの名前を、ここから使えるように出し直す（再公開）。

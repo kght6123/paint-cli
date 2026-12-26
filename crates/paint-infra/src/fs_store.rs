@@ -315,6 +315,7 @@ mod tests {
     use paint_usecase::Image;
     use paint_usecase::error::Error;
     use paint_usecase::init::init;
+    use paint_usecase::record::{NewBlob, record};
     use paint_usecase::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     use std::fs::{self, File};
 
@@ -563,6 +564,41 @@ mod tests {
         let result = FsReader::open(dir.path());
 
         assert!(matches!(result, Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn 記録した操作はログの末尾に通し番号つきで足され_last_seq_が進む() {
+        let dir = TestDir::new("fs_store_record");
+        let mut created = FsStore::create(dir.path()).expect("作れる");
+        let first = init(&mut created, "0.1.0", &one_pixel()).expect("作れる");
+        drop(created);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+        let hash = "9".repeat(64);
+        let image = ImageRef {
+            blob: hash.clone(),
+            ..first.image.clone()
+        };
+        let blobs = [NewBlob {
+            hash: &hash,
+            pixels: &[4, 3, 2, 1],
+        }];
+
+        let second = record(&mut store, &first, &blobs, image.clone(), |seq| {
+            LogLine::Init {
+                image: image.clone(),
+                seq,
+            }
+        })
+        .expect("記録できる");
+        drop(store);
+
+        let log = fs::read_to_string(dir.path().join(".paint/log.ndjson")).expect("読める");
+        assert_eq!(log.lines().count(), 3);
+        assert!(log.lines().last().expect("行がある").contains("\"seq\":2"));
+        assert_eq!(second.last_seq, 2);
+        let reader = FsReader::open(dir.path()).expect("開ける");
+        assert_eq!(reader.read_project(), Ok(second));
+        assert_eq!(reader.read_blob(&hash, 4), Ok(vec![4, 3, 2, 1]));
     }
 
     #[test]
