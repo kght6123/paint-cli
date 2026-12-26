@@ -32,6 +32,9 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
 /// 大きさを先に調べて、上限を超えていれば読まずに断る。巨大なファイルでメモリを使い切らないため。
 /// # Errors
 /// 上限より大きいとき（`Error::InvalidInput`）、ファイルが無いとき（`Error::NotFound`）、読めないとき。
+/// path に書いたとき、dir の中に入るか。.. や相対パスを通した本当の場所で比べる（canonicalize）。
+// canonicalize は、.. やシンボリックリンクをたどった、本当の絶対パスにする。フォルダが無ければ失敗する。
+// 失敗したとき（出力先のフォルダが無いなど）は、「中ではない」とする。そのあとの書き込みが、対象なし（3）で止まる。
 pub fn is_inside(path: &Path, dir: &Path) -> bool {
     let Ok(dir) = fs::canonicalize(dir) else {
         return false;
@@ -43,6 +46,7 @@ pub fn is_inside(path: &Path, dir: &Path) -> bool {
     let Ok(parent) = fs::canonicalize(parent) else {
         return false;
     };
+    // starts_with は、パスが「その下か」を、フォルダ名の区切りで比べる（.paint.tmp は .paint の下とは見ない）。
     parent.starts_with(dir)
 }
 
@@ -206,6 +210,7 @@ mod tests {
     }
 
     #[test]
+    // create_dir_all は、途中のフォルダもまとめて作る。
     fn フォルダの中の出力先は中にあると判定する() {
         let dir = TestDir::new("fs_io_inside_yes");
         fs::create_dir_all(dir.path().join(".paint/blobs")).expect("作れる");
@@ -221,6 +226,7 @@ mod tests {
     }
 
     #[test]
+    // .paint/blobs/../out.png の本当の場所は .paint/out.png。見かけは blobs の下でも、中にある。
     fn 一つ上を指す名前を通っても中にあると判定する() {
         let dir = TestDir::new("fs_io_inside_dotdot");
         fs::create_dir_all(dir.path().join(".paint/blobs")).expect("作れる");
@@ -230,6 +236,7 @@ mod tests {
     }
 
     #[test]
+    // .paint.tmp は名前が似ているだけで、.paint の中ではない。
     fn フォルダの外の出力先や無いフォルダは中にないと判定する() {
         let dir = TestDir::new("fs_io_inside_no");
         fs::create_dir_all(dir.path().join(".paint")).expect("作れる");

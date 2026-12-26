@@ -487,6 +487,7 @@ fn 出力先を付けない_export_は引数エラーで終了コード2() {
 }
 
 #[test]
+// .paint/out.png と、.. を通る .paint/blobs/../out2.png の2つ。どちらも断り、project.json も変えない。
 fn 出力先が_paint_の中なら終了コード2で何も書かない() {
     let dir = Workdir::new("export_inside_paint");
     init_sample(&dir, &sample_pixels());
@@ -507,6 +508,7 @@ fn 出力先が_paint_の中なら終了コード2で何も書かない() {
 }
 
 #[test]
+// blob の最後に 16 バイトを足す。長さが project.json の 幅×高さ×4 と違うので、中身を読む前に断る。
 fn blob_が長くなっていても終了コード5で何も書かない() {
     let dir = Workdir::new("export_longer_blob");
     let init = init_sample(&dir, &sample_pixels());
@@ -526,6 +528,7 @@ fn blob_が長くなっていても終了コード5で何も書かない() {
 }
 
 #[test]
+// 出力先のフォルダが無いときは、書き込みが対象なし（3）で止まる。
 fn 出力先のフォルダが無ければ終了コード3のまま() {
     let dir = Workdir::new("export_no_out_dir");
     init_sample(&dir, &sample_pixels());
@@ -536,6 +539,7 @@ fn 出力先のフォルダが無ければ終了コード3のまま() {
 }
 
 #[test]
+// 出力 PNG は out.png.tmp に書いてから rename する。rename のあとは、一時ファイルが残らない。
 fn 出力のあとに一時ファイルが残らない() {
     let dir = Workdir::new("export_no_temp");
     init_sample(&dir, &sample_pixels());

@@ -63,7 +63,7 @@ impl Drop for FsStore {
 
 // 読む約束（usecase が決めた）を、ファイルで実装する。
 impl ProjectReader for FsStore {
-    // blob_path で名前を確かめてから読む（project.json が書き換えられていても、.paint の外は読まない）。
+    // blob_path で名前を確かめ、check_len で長さを確かめてから読む（project.json が書き換えられていても、.paint の外は読まない）。
     fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
         let path = blob_path(&self.dir, hash)?;
 
@@ -139,11 +139,13 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
 }
 
 // 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
+// blob のファイルの長さが、あるべき長さと同じかを、中身を読む前に確かめる。違えば HashMismatch（終了コード5）。巨大なファイルや途中で切れたファイルを、読まずに断る。
 fn check_len(path: &Path, expected_len: usize) -> Result<(), Error> {
     let context = format!("{} を調べられません", path.display());
     let len = fs::metadata(path)
         .map_err(|error| io_error(&context, &error))?
         .len();
+    // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、必ず違う扱いにする）。
     if len != u64::try_from(expected_len).unwrap_or(u64::MAX) {
         return Err(Error::HashMismatch(format!(
             "blob の長さが project.json と合いません（期待 {expected_len} バイト、実際 {len} バイト）"
@@ -498,6 +500,7 @@ mod tests {
     }
 
     #[test]
+    // 4 バイトの blob に、8 と 3 の長さを求める。どちらも合わないので断られ、4 なら読める。
     fn 長さが合わない_blob_は読まずにハッシュ不一致になる() {
         let dir = TestDir::new("fs_store_blob_len");
         let hash = "f".repeat(64);

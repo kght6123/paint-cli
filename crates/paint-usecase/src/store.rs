@@ -42,9 +42,10 @@ pub struct Project {
 // 読むだけの約束。Store（書く約束）とは別の trait にして、読むだけのユースケース（export）が、書く道具を受け取らないようにする。
 // &self は、読むだけの借り方（書き換えない）。
 pub trait ProjectReader {
-    /// ハッシュの名前の blob を読む。中身が名前と合うかは、使う側（export）が確かめる。
+    /// ハッシュの名前の blob を読む。読む前に、ファイルの長さが expected_len（幅×高さ×4）と同じかを確かめる。
+    /// 中身が名前（ハッシュ）と合うかは、使う側（export）が確かめる。
     /// # Errors
-    /// blob が無いとき（`Error::NotFound`）、読めないとき。
+    /// blob が無いとき（`Error::NotFound`）、長さが合わないとき（`Error::HashMismatch`）、読めないとき。
     fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error>;
 
     /// project.json を読む。

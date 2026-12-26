@@ -18,6 +18,7 @@ pub struct Exported {
 /// プロジェクトか blob が無いとき（3）、blob の中身がハッシュと違うとき（5）、project.json の大きさと blob が合わないとき（1）。
 pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Exported, Error> {
     let project = source.read_project()?;
+    // blob を読む前に、あるべき長さ（幅×高さ×4）を決めて渡す。長さが違うファイルは、読む側が先に断る。
     let expected = expected_len(&project.image)?;
     let pixels = source.read_blob(&project.image.blob, expected)?;
     // 画像は、ハッシュを確かめてから作る。
@@ -33,6 +34,7 @@ pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Ex
 
 // 画素の BLAKE3 が、blob の名前（project.json に書いてあるハッシュ）と同じかを確かめて、同じなら画像にする。
 // 違えば HashMismatch（終了コード5）。ファイルが書き換わった、途中で切れた、などをここで見つける。
+// project.json の幅と高さから、画素列の長さを数える。数えられないほど大きければ、project.json が壊れているので内部エラー。
 fn expected_len(reference: &ImageRef) -> Result<usize, Error> {
     Image::byte_len(reference.width, reference.height)
         .map_err(|error| Error::Internal(format!("project.json の大きさが不正です: {error:?}")))
@@ -70,6 +72,7 @@ mod tests {
 
     // blob と project.json の読み込み結果を、そのまま返す偽物。成功も失敗も入れられる。
     struct FakeSource {
+        // 偽物は、read_blob に渡された長さを覚える（まだ呼ばれていなければ None）。
         asked_len: Cell<Option<usize>>,
         blob: Result<Vec<u8>, Error>,
         project: Result<Project, Error>,
@@ -187,6 +190,7 @@ mod tests {
     }
 
     #[test]
+    // Cell は、借りたまま（&self）でも中身を書き換えられる入れ物。偽物が、渡された長さを覚えておく。
     fn blob_を読むとき_project_json_の幅かける高さかける4を長さとして渡す() {
         let pixels = [1, 2, 3, 4, 5, 6, 7, 8];
         let source = source(project_for(&pixels), &pixels);
@@ -197,6 +201,7 @@ mod tests {
     }
 
     #[test]
+    // u32::MAX 同士の掛け算は数えきれない。blob を読む前に断るので、asked_len は None のまま。
     fn 大きさを数えられない_project_json_はblobを読まずに内部エラーになる() {
         let mut project = project_for(&[0; 8]);
         project.image.width = u32::MAX;
