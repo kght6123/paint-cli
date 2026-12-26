@@ -501,6 +501,22 @@ fn project_json_が壊れていれば終了コード1になる() {
 }
 
 #[test]
+fn 別の手が読み取りのロックを持っていても_export_はできる() {
+    let dir = Workdir::new("export_shared");
+    init_sample(&dir, &sample_pixels());
+    let holder = fs::File::options()
+        .write(true)
+        .open(dir.file(".paint/lock"))
+        .expect("開ける");
+    holder.try_lock_shared().expect("共有ロックを取れる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(dir.file("out.png").is_file());
+}
+
+#[test]
 // 別のファイルの手（File）で、同じ lock を先に取っておく。paint は、ロックを取れずに終了コード4で止まる。
 fn 別の手がロックを持っていれば終了コード4で何も書かない() {
     let dir = Workdir::new("export_locked");
