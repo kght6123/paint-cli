@@ -1,4 +1,4 @@
-// a::b::c は「a の中の b の中の c」。paint_usecase の error モジュールの Error を使う。
+// :: の説明は crates/paint-usecase/src/error.rs。ここでは paint_usecase の error モジュールの Error を使う。
 use paint_usecase::error::Error;
 // json は JSON を組み立てるマクロ。
 use serde_json::json;
@@ -86,7 +86,8 @@ fn usecase_kind(error: &Error) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    // use の別の書き方は1つ上のファイルで説明済み。
+    // use super::名前 は、1つ上のモジュール（このファイルの本体）の名前を使う。
+    // 初出は crates/paint-usecase/src/error.rs のテスト（use super::Error;）。
     use super::Failure;
     use paint_usecase::error::Error;
     // Value は、中身が何でも入る JSON の値の型。

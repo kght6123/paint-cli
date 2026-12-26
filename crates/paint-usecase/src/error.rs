@@ -1,6 +1,8 @@
 // use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
+// :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
 use std::fmt;
 
+// #[...] は属性。すぐ下の項目（ここでは enum）に付ける、コンパイラへの指示。derive(...) はその1つ。
 // derive は、決まった機能を自動で作る。Debug は {:?} で中身を表示できる。PartialEq と Eq は == で比べられる。
 #[derive(Debug, Eq, PartialEq)]
 // enum は列挙型。「いくつかの形のうちどれか」を表す。pub は外のクレートからも使える。
@@ -37,6 +39,7 @@ impl Error {
 impl fmt::Display for Error {
     // &mut は「書き換えもする借り方」。f は書き出し先。'_ はライフタイム（借りた値がいつまで使えるか）を、コンパイラにおまかせする印。
     // fmt::Result は、成功か失敗かを返す型。
+    // fmt::Result の :: も同じ意味で、fmt の中の Result 型のこと。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // 最後の式に ; が無いと、その値がそのまま戻り値になる。
         f.write_str(self.message())
@@ -44,6 +47,7 @@ impl fmt::Display for Error {
 }
 
 // 標準の「エラー」のトレイトを実装する。決まったメソッドは既定のものを使うので、中身は空。
+// std::error::Error は、自作の Error と名前が同じ。:: を付けて、標準ライブラリのほうだと区別している。
 impl std::error::Error for Error {}
 
 // cfg(test) は「テストを動かすときだけ」の指示。mod は、まとまり（モジュール）を作る。
