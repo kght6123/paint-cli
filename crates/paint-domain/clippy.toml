@@ -3,6 +3,7 @@
 # clippy は「いちばん近い clippy.toml」を1つだけ読み、ルート直下のファイルとは合体しない。
 # クレート直下のこのファイルがあると、ルートの clippy.toml は paint-domain では使われない。
 # だから、ルートの3つの設定をここにも同じ値で書く。ルートを変えたら、こちらも変えること。
+allow-expect-in-tests = true
 allow-unwrap-in-tests = true
 source-item-ordering = ["module"]
 too-many-lines-threshold = 60
@@ -32,6 +33,7 @@ disallowed-methods = [
     { path = "f32::ln_1p", reason = "代わりに libm::log1pf を使う（環境で結果がずれないようにする）" },
     { path = "f32::log2", reason = "代わりに libm::log2f を使う（環境で結果がずれないようにする）" },
     { path = "f32::log10", reason = "代わりに libm::log10f を使う（環境で結果がずれないようにする）" },
+    { path = "f32::log", reason = "代わりに libm::logf(x) / libm::logf(base) を使う（環境で結果がずれないようにする）" },
     { path = "f32::cbrt", reason = "代わりに libm::cbrtf を使う（環境で結果がずれないようにする）" },
     { path = "f32::hypot", reason = "代わりに libm::hypotf を使う（環境で結果がずれないようにする）" },
     { path = "f32::mul_add", reason = "代わりに libm::fmaf を使う（環境で結果がずれないようにする）" },
@@ -59,6 +61,7 @@ disallowed-methods = [
     { path = "f64::ln_1p", reason = "代わりに libm::log1p を使う（環境で結果がずれないようにする）" },
     { path = "f64::log2", reason = "代わりに libm::log2 を使う（環境で結果がずれないようにする）" },
     { path = "f64::log10", reason = "代わりに libm::log10 を使う（環境で結果がずれないようにする）" },
+    { path = "f64::log", reason = "代わりに libm::log(x) / libm::log(base) を使う（環境で結果がずれないようにする）" },
     { path = "f64::cbrt", reason = "代わりに libm::cbrt を使う（環境で結果がずれないようにする）" },
     { path = "f64::hypot", reason = "代わりに libm::hypot を使う（環境で結果がずれないようにする）" },
     { path = "f64::mul_add", reason = "代わりに libm::fma を使う（環境で結果がずれないようにする）" },
@@ -96,6 +99,9 @@ disallowed-methods = [
     { path = "std::path::Path::metadata", reason = "paint-domain はファイルに触れない。調べるのは paint-infra に置く" },
     { path = "std::path::Path::read_dir", reason = "paint-domain はファイルに触れない。調べるのは paint-infra に置く" },
     { path = "std::path::Path::canonicalize", reason = "paint-domain はファイルに触れない。調べるのは paint-infra に置く" },
+    { path = "std::path::Path::symlink_metadata", reason = "paint-domain はファイルに触れない。調べるのは paint-infra に置く" },
+    { path = "std::path::Path::read_link", reason = "paint-domain はファイルに触れない。調べるのは paint-infra に置く" },
+    { path = "std::path::absolute", reason = "paint-domain は現在のフォルダやファイルシステムに触れない。パスの解決は paint-infra に置く" },
     # 時計・待ち
     { path = "std::time::SystemTime::now", reason = "paint-domain は現在時刻を読まない。時計は paint-usecase の trait 経由で paint-infra から受け取る" },
     { path = "std::time::Instant::now", reason = "paint-domain は現在時刻を読まない。時計は paint-usecase の trait 経由で paint-infra から受け取る" },
@@ -121,10 +127,27 @@ disallowed-methods = [
     { path = "std::net::UdpSocket::bind", reason = "paint-domain は通信しない。通信は paint-infra か paint-web に置く" },
     # プロセス
     { path = "std::process::Command::new", reason = "paint-domain は別のプロセスを起動しない。必要なら paint-infra に置く" },
+    { path = "std::process::exit", reason = "paint-domain はプログラムを終わらせない。終了は paint-cli で決める（エラーは Result で返す）" },
+    { path = "std::process::abort", reason = "paint-domain はプログラムを終わらせない。終了は paint-cli で決める（エラーは Result で返す）" },
+    { path = "std::io::stdin", reason = "paint-domain は標準入出力に触れない。入出力は paint-cli か paint-infra に置く" },
+    { path = "std::io::stdout", reason = "paint-domain は標準入出力に触れない。入出力は paint-cli か paint-infra に置く" },
+    { path = "std::io::stderr", reason = "paint-domain は標準入出力に触れない。入出力は paint-cli か paint-infra に置く" },
 ]
 
 # 型そのものも止める。値を持ち回るだけでも、ファイルや時刻に触れる入口になるため。
 disallowed-types = [
     { path = "std::fs::File", reason = "paint-domain はファイルに触れない。保存と読み込みは paint-infra に置く" },
     { path = "std::time::SystemTime", reason = "paint-domain は現在時刻を扱わない。時刻は paint-usecase の trait 経由で受け取る" },
+    { path = "std::time::Instant", reason = "paint-domain は現在時刻を扱わない。時刻は paint-usecase の trait 経由で受け取る" },
+    { path = "std::fs::DirBuilder", reason = "paint-domain はファイルに触れない。フォルダの作成は paint-infra に置く" },
+    { path = "std::collections::HashMap", reason = "HashMap は実行ごとに並びが変わる（乱数のシードを使うため）。再現できるように、代わりに BTreeMap を使う" },
+    { path = "std::collections::HashSet", reason = "HashSet は実行ごとに並びが変わる（乱数のシードを使うため）。再現できるように、代わりに BTreeSet を使う" },
+]
+
+disallowed-macros = [
+    { path = "std::print", reason = "paint-domain は標準入出力に触れない。出力は paint-cli に置く" },
+    { path = "std::println", reason = "paint-domain は標準入出力に触れない。出力は paint-cli に置く" },
+    { path = "std::eprint", reason = "paint-domain は標準入出力に触れない。出力は paint-cli に置く" },
+    { path = "std::eprintln", reason = "paint-domain は標準入出力に触れない。出力は paint-cli に置く" },
+    { path = "std::dbg", reason = "paint-domain は標準入出力に触れない。出力は paint-cli に置く" },
 ]
