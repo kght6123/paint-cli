@@ -69,6 +69,7 @@ impl Failure {
 fn usecase_exit_code(error: &Error) -> u8 {
     match error {
         Error::Internal(_) => 1,
+        Error::InvalidInput(_) => 2,
         Error::NotFound(_) => 3,
         Error::Conflict(_) => 4,
         Error::HashMismatch(_) => 5,
@@ -78,6 +79,7 @@ fn usecase_exit_code(error: &Error) -> u8 {
 fn usecase_kind(error: &Error) -> &'static str {
     match error {
         Error::Internal(_) => "internal",
+        Error::InvalidInput(_) => "invalid_input",
         Error::NotFound(_) => "not_found",
         Error::Conflict(_) => "conflict",
         Error::HashMismatch(_) => "hash_mismatch",
@@ -103,6 +105,7 @@ mod tests {
         // (a, b) はタプル（違う型をまとめた組）。表のように並べて、1つのテストで全部確かめる。
         let table = [
             (usecase(Error::Internal(String::new())), 1),
+            (usecase(Error::InvalidInput(String::new())), 2),
             (Failure::Usage(String::new()), 2),
             (usecase(Error::NotFound(String::new())), 3),
             (usecase(Error::Conflict(String::new())), 4),
@@ -120,6 +123,7 @@ mod tests {
     fn エラーの種類ごとに決めた名前になる() {
         let table = [
             (usecase(Error::Internal(String::new())), "internal"),
+            (usecase(Error::InvalidInput(String::new())), "invalid_input"),
             (Failure::Usage(String::new()), "usage"),
             (usecase(Error::NotFound(String::new())), "not_found"),
             (usecase(Error::Conflict(String::new())), "conflict"),

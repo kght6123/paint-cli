@@ -1,5 +1,6 @@
 // use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
 // :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
+use paint_domain::image::ImageError;
 use std::fmt;
 
 // #[...] は属性。すぐ下の項目（ここでは enum）に付ける、コンパイラへの指示。derive(...) はその1つ。
@@ -12,6 +13,7 @@ pub enum Error {
     Conflict(String),
     HashMismatch(String),
     Internal(String),
+    InvalidInput(String),
     NotFound(String),
 }
 
@@ -29,6 +31,7 @@ impl Error {
             Self::Conflict(message)
             | Self::HashMismatch(message)
             | Self::Internal(message)
+            | Self::InvalidInput(message)
             | Self::NotFound(message) => message,
         }
     }
@@ -50,11 +53,23 @@ impl fmt::Display for Error {
 // std::error::Error は、自作の Error と名前が同じ。:: を付けて、標準ライブラリのほうだと区別している。
 impl std::error::Error for Error {}
 
+impl From<ImageError> for Error {
+    fn from(error: ImageError) -> Self {
+        match error {
+            ImageError::LengthMismatch => {
+                Self::InvalidInput("画素列の長さが 幅×高さ×4 と合いません".to_string())
+            }
+            ImageError::TooLarge => Self::InvalidInput("画像が大きすぎます".to_string()),
+        }
+    }
+}
+
 // cfg(test) は「テストを動かすときだけ」の指示。mod は、まとまり（モジュール）を作る。
 #[cfg(test)]
 mod tests {
     // super は1つ上のモジュール。ここでは、上のファイルの Error を使う。
     use super::Error;
+    use paint_domain::image::ImageError;
 
     // test は、テスト関数の印。cargo test が動かす。
     #[test]
@@ -73,6 +88,7 @@ mod tests {
             Error::Conflict("a".to_string()),
             Error::HashMismatch("b".to_string()),
             Error::Internal("c".to_string()),
+            Error::InvalidInput("e".to_string()),
             Error::NotFound("d".to_string()),
         ];
 
@@ -80,6 +96,15 @@ mod tests {
         // iter() は1つずつ取り出す。map(f) は各要素に f を当てる。collect() は結果を集めて Vec にする。
         let messages: Vec<&str> = errors.iter().map(Error::message).collect();
 
-        assert_eq!(messages, ["a", "b", "c", "d"]);
+        assert_eq!(messages, ["a", "b", "c", "e", "d"]);
+    }
+
+    #[test]
+    fn 画像の長さの誤りは入力の誤りになる() {
+        let mismatch = Error::from(ImageError::LengthMismatch);
+        let too_large = Error::from(ImageError::TooLarge);
+
+        assert!(matches!(mismatch, Error::InvalidInput(_)));
+        assert!(matches!(too_large, Error::InvalidInput(_)));
     }
 }
