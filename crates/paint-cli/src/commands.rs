@@ -1,6 +1,6 @@
 // crate:: は、このクレート（paint-cli）の一番上から数えたパス。
 use crate::failure::Failure;
-// paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。
+// paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。read_file_limited は、読む前にファイルの大きさを見る。
 use paint_infra::fs_io::read_file_limited;
 use paint_infra::fs_store::FsStore;
 use paint_infra::png_codec::PngCodec;
@@ -12,18 +12,19 @@ use paint_usecase::store::Project;
 use serde_json::{Value, json};
 use std::path::Path;
 
+// --from に渡せるファイルの大きさの上限（512 MiB）。u64 は、ファイルの大きさを表す整数。巨大なファイルで、メモリを使い切らないための歯止め。
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// paint init --from <PNG>: PNG を読んで、いまのフォルダに .paint/ を作る。
 /// # Errors
 /// 入力が無い（3）、PNG として読めない（2）、すでに .paint がある（4）、保存に失敗（1）。
-// 順番は、入力を読む → PNG を読む → .paint を作る → 保存。.paint は最後まで作らないので、入力の失敗で .paint が残ることはない。
+// 順番は、入力を読む → PNG を読む → 保存を組み立てる（一時フォルダ）→ 確定（.paint）。入力の失敗では何も作らず、保存の途中の失敗でも .paint は残らない。
 pub fn run_init(from: &Path) -> Result<(), Failure> {
     // ? は、Err ならその場で返す。エラーは From で Failure に変わる。
     let bytes = read_file_limited(from, MAX_INPUT_BYTES)?;
     // PngCodec は中身の無い型。PngCodec.decode(...) で、そのまま呼べる。
     let image = PngCodec.decode(&bytes)?;
-    // Path::new(".") は、いまのフォルダ。すでに .paint があれば、ここで競合（終了コード4）になる。
+    // Path::new(".") は、いまのフォルダ。すでに .paint があれば、ここで競合（終了コード4）になる。この時点では一時フォルダに組み立てるだけで、確定は init の最後（commit）。
     let mut store = FsStore::create(Path::new("."))?;
 
     // env!("CARGO_PKG_VERSION") は、ビルドのときに Cargo.toml の version を文字として埋める。ログのヘッダの「アプリの版」になる。
@@ -35,6 +36,7 @@ pub fn run_init(from: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+// init の結果の1行。Value は JSON の値の型。組み立てと表示を分けて、組み立てだけを単体で確かめられるようにしている。
 fn init_line(project: &Project) -> Value {
     json!({
         "command": "init",
@@ -47,6 +49,7 @@ fn init_line(project: &Project) -> Value {
 
 #[cfg(test)]
 mod tests {
+    // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::init_line;
     use paint_usecase::store::{ImageRef, Project};
     use serde_json::json;

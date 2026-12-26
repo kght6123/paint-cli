@@ -230,11 +230,13 @@ fn from_を付けない_init_は引数エラーで終了コード2() {
 }
 
 #[test]
+// フォルダの中の名前を並べて、入力の in.png と .paint だけが残っていることを見る（.paint.tmp-* が残らない）。
 fn init_のあとに残るのは_paint_だけで一時フォルダは残らない() {
     let dir = Workdir::new("init_no_temp");
 
     init_sample(&dir, &sample_pixels());
 
+    // read_dir はフォルダの中身を並べる。file_name() は名前、to_string_lossy は文字にする。sort() で順番をそろえる。
     let mut names: Vec<String> = fs::read_dir(&dir.path)
         .expect("読める")
         .map(|entry| {
@@ -250,6 +252,7 @@ fn init_のあとに残るのは_paint_だけで一時フォルダは残らな�
 }
 
 #[test]
+// set_len(n) でファイルの大きさだけを n バイトにする（中身は書かない穴あきファイルなので、ディスクはほとんど使わない）。上限は 512 MiB なので、600 MiB で断られる。
 fn 大きすぎる入力は読まずに終了コード2で_paint_も作らない() {
     let dir = Workdir::new("init_too_big");
     let file = fs::File::create(dir.file("in.png")).expect("作れる");
@@ -264,6 +267,7 @@ fn 大きすぎる入力は読まずに終了コード2で_paint_も作らない
 }
 
 #[test]
+// 16 ビットの RGBA 1 画素。0x40FF（64.74）は 65 に、0x00FF（0.99）は 1 になる。切り捨てなら 64 と 0 になる。
 fn 十六ビットの_png_は四捨五入で八ビットになって保存される() {
     let dir = Workdir::new("init_sixteen_bit");
     let file = fs::File::create(dir.file("in.png")).expect("作れる");
