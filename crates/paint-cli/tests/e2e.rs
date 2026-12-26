@@ -1122,6 +1122,7 @@ fn view_は余白を付けなければ_bbox_そのままを切り出す() {
 }
 
 #[test]
+// 余白が巨大でも、幅の足し算があふれても、panic せずに画像の範囲へ切り詰めて成功する（誤りではないので終了コード 0）。
 fn 巨大な余白や幅でも_view_は画像の範囲に切り詰めて成功する() {
     let dir = Workdir::new("view_huge");
     init_sample(&dir, &sample_pixels());

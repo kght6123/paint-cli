@@ -36,6 +36,7 @@ pub fn save_view_in(paint_dir: &Path, png: &[u8], info: &ViewInfo) -> Result<Str
 
 #[must_use]
 /// 記録（と、標準出力に出す行）の中身。どの画像から、どう頼まれて、どう計算したか。origin は、viewport_to_canvas の原点（余白込みの範囲の左上）。
+/// origin.x/y は padded_bbox.x/y と同じ値。座標の変換（canvas = origin + viewport / scale）には origin を使う。padded_bbox は、切り出した範囲の幅と高さ（w, h）を見るためのもの。
 pub fn view_json(id: &str, info: &ViewInfo) -> Value {
     let request = &info.request;
     let plan = &info.plan;
