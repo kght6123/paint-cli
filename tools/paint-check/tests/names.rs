@@ -6,7 +6,8 @@ use std::fs;
 use std::path::Path;
 
 fn check(source: &str) -> Vec<Violation> {
-    check_names("fixture.rs", source).expect("fixture は構文として読める")
+    check_names("fixture.rs", source)
+        .unwrap_or_else(|error| panic!("fixture が構文として読めません: {error}"))
 }
 
 fn lines(source: &str) -> Vec<usize> {
