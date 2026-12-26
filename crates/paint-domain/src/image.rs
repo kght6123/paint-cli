@@ -2,6 +2,7 @@
 // derive の意味は error.rs で説明済み。
 #[derive(Debug, Eq, PartialEq)]
 pub enum ImageError {
+    Empty,
     LengthMismatch,
     TooLarge,
 }
@@ -59,6 +60,9 @@ impl Image {
     // usize は、配列の長さなどに使う整数（環境のポインタの幅と同じ）。
     // 幅×高さ×4 を計算する。掛け算があふれたら、失敗にする。読み込む前に「この大きさの画素列は作ってよいか」を調べるのにも使うので pub にしている。
     pub fn byte_len(width: u32, height: u32) -> Result<usize, ImageError> {
+        if width == 0 || height == 0 {
+            return Err(ImageError::Empty);
+        }
         // u64::from は、小さい整数（u32）を大きい整数（u64）に広げる。広げてから掛けるので、途中ではあふれない。
         // checked_mul は、掛け算があふれたら None、あふれなければ Some(結果) を返す。
         // and_then(|x| ...) は、Some のときだけ次の計算を続ける。|x| 式 はクロージャ（その場で書く無名関数）。
@@ -108,6 +112,19 @@ mod tests {
             Image::byte_len(u32::MAX, u32::MAX),
             Err(ImageError::TooLarge)
         );
+    }
+
+    #[test]
+    fn 幅か高さが0の画像は作れない() {
+        assert_eq!(Image::new(0, 3, Vec::new()), Err(ImageError::Empty));
+        assert_eq!(Image::new(3, 0, Vec::new()), Err(ImageError::Empty));
+        assert_eq!(Image::new(0, 0, Vec::new()), Err(ImageError::Empty));
+    }
+
+    #[test]
+    fn 画素列の長さを数えるときも0は通さない() {
+        assert_eq!(Image::byte_len(0, 5), Err(ImageError::Empty));
+        assert_eq!(Image::byte_len(5, 0), Err(ImageError::Empty));
     }
 
     #[test]

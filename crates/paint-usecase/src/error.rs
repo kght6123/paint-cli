@@ -59,6 +59,9 @@ impl From<ImageError> for Error {
     // Self は Error のこと。
     fn from(error: ImageError) -> Self {
         match error {
+            ImageError::Empty => {
+                Self::InvalidInput("画像の幅と高さは1以上にしてください".to_string())
+            }
             // match の腕が1行で入りきらないときは { } で囲む。ImageError の形は2つとも書いている。
             ImageError::LengthMismatch => {
                 Self::InvalidInput("画素列の長さが 幅×高さ×4 と合いません".to_string())
@@ -108,7 +111,9 @@ mod tests {
     fn 画像の長さの誤りは入力の誤りになる() {
         let mismatch = Error::from(ImageError::LengthMismatch);
         let too_large = Error::from(ImageError::TooLarge);
+        let empty = Error::from(ImageError::Empty);
 
+        assert!(matches!(empty, Error::InvalidInput(_)));
         assert!(matches!(mismatch, Error::InvalidInput(_)));
         assert!(matches!(too_large, Error::InvalidInput(_)));
     }
