@@ -31,6 +31,8 @@ internal = ["paint-usecase"]
 external = []
 
 # tools/paint-check は別枠。syn と proc-macro2 は Rust のコードを読むため、serde_json はテストで cargo metadata の出力を読むため。
+# toml は Cargo.toml を表として読んで比べるため（行ごとの文字の判定だと書き方を変えるだけで抜けられる）。
+# toml につられて入る推移的な依存: serde_core、serde_spanned、toml_datetime、toml_parser、winnow（人が確認して了承済み）。
 [paint-check]
 internal = []
-external = ["proc-macro2", "serde_json", "syn"]
+external = ["proc-macro2", "serde_json", "syn", "toml"]

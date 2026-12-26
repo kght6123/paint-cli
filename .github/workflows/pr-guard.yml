@@ -1,0 +1,60 @@
+# PR の差分の検査（設定・大きさ・テスト数・依存）。ラベルがあれば、その検査は通す。
+# ci.yml とは別のワークフローにしてある。ラベルを付け外ししても、check（ci.yml）が流れ直さないようにするため。
+# 限界: pull_request のワークフローは PR の側のファイルで動くので、PR がこのファイルを消したり弱めたりすると、ベース側の paint-check でも止められない（人が .github/ の変更を見る）。
+# pull_request_target は使わない（外の PR のコードに書き込み権限や秘密を渡さないため）。公開リポジトリなので、外から来る入力を信用しない。
+name: PR guard
+
+on:
+  # labeled と unlabeled を足してあるのは、あとからラベルを付けても流れ直すようにするため。
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+# 権限は、リポジトリの読み取りだけ。
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pr-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # ベース側（PR がマージされる先）の paint-check で、PR の作業ツリーを見る。PR 自身の paint-check・設定・.cargo/config.toml は、PR が弱められるので信用しない。
+      # そのため、PR 側を pr/、ベース側を base/ に、並べて取る。base/ の中のものだけを、ビルドして使う。
+      # actions/checkout は、コミットの SHA で固定している（末尾の v4.4.0 は、その SHA のタグ。gh api で確かめた）。版を上げるときは、SHA とタグを一緒に直す。
+      # persist-credentials: false は、あとの手順にトークンを残さない。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: pr
+          # 全部の履歴を取る（base との共通の祖先を求めるため）。
+          fetch-depth: 0
+          persist-credentials: false
+      # ベース側を base/ に取る。ref は、ベースのブランチ名。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
+          persist-credentials: false
+      # Rust の版は、ベース側の rust-toolchain.toml から読む（PR 側の版には従わない）。
+      - name: Rust を入れる
+        run: |
+          version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' base/rust-toolchain.toml)
+          [ -n "$version" ] || { echo "base/rust-toolchain.toml の channel を読めません" >&2; exit 1; }
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          rustup default "$version"
+      # ビルドは base/ の中だけで行う。cargo は、いまのフォルダから見える .cargo/config.toml を読む。pr/ の中で cargo を動かすと、PR が仕込んだ設定（runner など）が効いてしまう。
+      # --locked は、Cargo.lock を書き換えず、そのとおりの版で作る（lock が古ければ失敗にする）。
+      - name: ベース側の paint-check をビルド
+        working-directory: base
+        run: cargo build --locked -q -p paint-check
+      # できた実行ファイルを、pr/ の中で直接動かす（cargo run は使わない）。paint-check pr は、置いてある場所ではなく、いまのフォルダのリポジトリを見る。
+      - name: PR の差分の検査
+        working-directory: pr
+        env:
+          # ${{ }} の値は、シェルに直接書かず、環境変数に入れて渡す。ブランチ名やラベル名にシェルの記号が入っていても、命令として動かない。
+          BASE_REF: ${{ github.base_ref }}
+          # join(..., ',') は、ラベル名をカンマでつなぐ（PAINT_PR_LABELS の形）。
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: PAINT_PR_LABELS="$PR_LABELS" "$GITHUB_WORKSPACE/base/target/debug/paint-check" pr --base "origin/$BASE_REF"
