@@ -1,4 +1,5 @@
-use crate::fs_io::{io_error, write_atomic};
+use crate::fs_io::{io_error, sync_parent, write_atomic};
+use crate::fs_store::is_old;
 use paint_usecase::error::Error;
 use paint_usecase::view::ViewInfo;
 use serde_json::{Value, json};
@@ -17,8 +18,9 @@ const MAX_CLAIMS: u32 = 1000;
 pub fn save_view_in(paint_dir: &Path, png: &[u8], info: &ViewInfo) -> Result<String, Error> {
     let dir = views_dir(paint_dir)?;
     let start = next_number(&dir)?;
-    let (id, file) = claim_png(&dir, start)?;
+    let (id, file) = claim_png(&dir, start, MAX_CLAIMS)?;
     let record = record_bytes(&id, info)?;
+    remove_unfinished(&dir);
 
     write_view(
         file,
@@ -58,8 +60,8 @@ pub fn view_json(id: &str, info: &ViewInfo) -> Value {
 
 // 画像のファイルを、新しく作って確保する。同じ名前がすでにあれば（他の paint が先に取った、リンクが置いてある、など）、次の番号を試す。
 // create_new(true) は、同じ名前がすでにあれば失敗する。リンクがあっても、その先は開かない（リンクの先に書かない）。
-fn claim_png(dir: &Path, start: u32) -> Result<(String, File), Error> {
-    for number in start..start.saturating_add(MAX_CLAIMS) {
+fn claim_png(dir: &Path, start: u32, attempts: u32) -> Result<(String, File), Error> {
+    for number in start..start.saturating_add(attempts) {
         let id = format!("vp-{number:04}");
         let opened = OpenOptions::new()
             .write(true)
@@ -71,19 +73,24 @@ fn claim_png(dir: &Path, start: u32) -> Result<(String, File), Error> {
             Err(error) => return Err(io_error("view の画像を作れません", &error)),
         }
     }
-    Err(Error::Conflict(
-        "view の番号を確保できませんでした".to_string(),
+    Err(Error::Internal(
+        "view の番号を確保できませんでした（vp-XXXX の名前が使われすぎています）".to_string(),
     ))
+}
+
+fn create_views_dir(paint_dir: &Path) -> Result<PathBuf, Error> {
+    let dir = paint_dir.join("views");
+    match fs::create_dir(&dir) {
+        Ok(()) => sync_parent(&dir).map_err(|error| io_error("views を同期できません", &error))?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(io_error("views を作れません", &error)),
+    }
+    Ok(dir)
 }
 
 // views フォルダを、無ければ作る。リンクやフォルダでないものは断る（リンクの先、.paint の外に書かないため）。
 fn views_dir(paint_dir: &Path) -> Result<PathBuf, Error> {
-    let dir = paint_dir.join("views");
-    match fs::create_dir(&dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(io_error("views を作れません", &error)),
-    }
+    let dir = create_views_dir(paint_dir)?;
     // symlink_metadata は、リンクを辿らずに調べる。
     let meta =
         fs::symlink_metadata(&dir).map_err(|error| io_error("views を調べられません", &error))?;
@@ -127,6 +134,24 @@ fn view_number(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+fn remove_unfinished(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let unfinished = name.ends_with(".png")
+            && view_number(&name).is_some()
+            && !path.with_extension("json").exists();
+        let old = fs::symlink_metadata(&path)
+            .is_ok_and(|meta| meta.file_type().is_file() && is_old(&meta));
+        if unfinished && old {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 // 画像を全部書いて同期してから、記録を書く（記録は一時ファイル経由の rename で、半分の記録は見えない）。失敗したら、確保した画像を消す。
 fn write_view(
     mut file: File,
@@ -139,6 +164,7 @@ fn write_view(
     let result = file
         .write_all(png)
         .and_then(|()| file.sync_all())
+        .and_then(|()| sync_parent(png_path))
         .map_err(|error| io_error(&context, &error))
         .and_then(|()| write_atomic(json_path, record));
 
@@ -159,6 +185,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::thread;
+    use std::time::{Duration, SystemTime};
 
     fn info() -> ViewInfo {
         let src = Bbox {
@@ -321,7 +348,7 @@ mod tests {
         // リンクの先は、まだ無いファイル（ぶら下がったリンク）。開くと、先に作られてしまう。
         std::os::unix::fs::symlink(&target, dir.path().join("views/vp-0001.png")).expect("作れる");
 
-        let (id, _file) = claim_png(&dir.path().join("views"), 1).expect("取れる");
+        let (id, _file) = claim_png(&dir.path().join("views"), 1, 1000).expect("取れる");
 
         assert_eq!(id, "vp-0002");
         assert!(!target.exists());
@@ -346,11 +373,65 @@ mod tests {
     }
 
     #[test]
+    fn 番号を確保できなければ内部エラーになる() {
+        let dir = TestDir::new("views_claim_full");
+        for number in 1..=3 {
+            fs::write(dir.path().join(format!("vp-{number:04}.png")), b"x").expect("書ける");
+        }
+
+        let result = claim_png(dir.path(), 1, 3);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    fn age(path: &Path, age_secs: u64) {
+        let file = fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap_or_else(|error| panic!("開けません: {error}"));
+        file.set_modified(SystemTime::now() - Duration::from_secs(age_secs))
+            .unwrap_or_else(|error| panic!("時刻を変えられません: {error}"));
+    }
+
+    #[test]
+    fn 記録の無い古い画像は次の記録のときに消える() {
+        let dir = TestDir::new("views_sweep");
+        let views = dir.path().join("views");
+        fs::create_dir(&views).expect("作れる");
+        fs::write(views.join("vp-0003.png"), b"half").expect("書ける");
+        age(&views.join("vp-0003.png"), 3600);
+
+        let id = save_view_in(dir.path(), b"new", &info()).expect("書ける");
+
+        assert_eq!(id, "vp-0004");
+        assert!(!views.join("vp-0003.png").exists());
+    }
+
+    #[test]
+    fn 完成した画像と新しい画像とリンクは消さない() {
+        let dir = TestDir::new("views_sweep_keep");
+        let views = dir.path().join("views");
+        fs::create_dir(&views).expect("作れる");
+        fs::write(views.join("vp-0001.png"), b"done").expect("書ける");
+        fs::write(views.join("vp-0001.json"), b"{}").expect("書ける");
+        age(&views.join("vp-0001.png"), 3600);
+        fs::write(views.join("vp-0002.png"), b"fresh").expect("書ける");
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), views.join("vp-0003.png"))
+            .expect("作れる");
+
+        save_view_in(dir.path(), b"new", &info()).expect("書ける");
+
+        assert!(views.join("vp-0001.png").is_file());
+        assert!(views.join("vp-0002.png").is_file());
+        assert!(fs::symlink_metadata(views.join("vp-0003.png")).is_ok());
+    }
+
+    #[test]
     fn 記録を書けなければ確保した画像も残さない() {
         let dir = TestDir::new("views_rollback");
         let views = dir.path().join("views");
         fs::create_dir(&views).expect("作れる");
-        let (id, file) = claim_png(&views, 1).expect("取れる");
+        let (id, file) = claim_png(&views, 1, 1000).expect("取れる");
         // 記録の置き場所が無いフォルダの中。記録は書けない。
         let missing = views.join("missing/vp-0001.json");
 
@@ -373,7 +454,7 @@ mod tests {
         fs::create_dir(&views).expect("作れる");
 
         // 番号を確保しただけの状態（落ちたときの姿）。画像はあるが、記録は無い。
-        let (id, _file) = claim_png(&views, 1).expect("取れる");
+        let (id, _file) = claim_png(&views, 1, 1000).expect("取れる");
 
         assert!(views.join(format!("{id}.png")).is_file());
         assert!(!views.join(format!("{id}.json")).exists());
