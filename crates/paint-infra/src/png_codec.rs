@@ -44,7 +44,6 @@ fn open_reader(bytes: &[u8]) -> Result<Reader<Cursor<&[u8]>>, Error> {
     decoder.read_info().map_err(invalid)
 }
 
-// png の失敗を、入力の誤り（終了コード2）にする。
 // 読み込む前に、大きさが上限以内かを確かめる。確かめるのは2つ。
 // 1つめは、最終的な画像（幅×高さ×4 バイトの RGBA）。1ビットのグレーのように、元の PNG は小さくても、広げると 32 倍になる画像を、広げる前に断る。
 // 2つめは、png が画素を書き出すときの入れ物の大きさ（output_buffer_size。大きすぎて数えられなければ None）。
@@ -83,6 +82,7 @@ fn to_eight(depth: BitDepth, data: &[u8]) -> Vec<u8> {
     }
 }
 
+// png の失敗を、入力の誤り（終了コード2）にする。
 fn invalid(error: png::DecodingError) -> Error {
     Error::InvalidInput(format!("PNG として読めません: {error}"))
 }
