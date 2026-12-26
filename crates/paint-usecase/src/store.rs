@@ -1,7 +1,10 @@
 use crate::error::Error;
 
+// const は、変わらない値（定数）。保存するファイルの形式の版。形を変えたら上げる。
 pub const FORMAT_VERSION: u32 = 1;
 
+// 画像1枚の参照。blob は画素のファイルの名前（BLAKE3 のハッシュ）、幅と高さは画素を読むときに要る。
+// フィールドに pub があるので、外から直接作ったり読んだりできる。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageRef {
     pub blob: String,
@@ -11,6 +14,9 @@ pub struct ImageRef {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LogLine {
+    // ログの1行。形ごとに持つ値が違う。名前つきの { } で持つ形も作れる。
+    // Header は先頭の行（形式の版・アプリの版・入力画像のハッシュ）。Init は init の操作で、通し番号 seq を持つ。
+    // u64 は 64 ビットの符号なしの整数。
     Header {
         app_version: String,
         format: u32,
@@ -23,16 +29,30 @@ pub enum LogLine {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+// project.json の中身。これが「いまの状態」の正本。last_seq は、反映済みのログの最後の通し番号。
+// project_revision は、状態が変わるたびに上がる番号。
 pub struct Project {
     pub image: ImageRef,
     pub last_seq: u64,
     pub project_revision: u64,
 }
 
+// 保存の約束。中身は paint-infra が実装する。
+// &mut self は、呼んだ値を書き換える借り方。保存の順番（blob → ログ → project.json）は、使う側の init が決める。
 pub trait Store {
+    /// ログ（log.ndjson）に1行足す。
+    /// # Errors
+    /// 書き込めないとき。
+    // Result<(), Error> の () は、成功しても返す値は無いという意味。
     fn append_log(&mut self, line: &LogLine) -> Result<(), Error>;
 
+    /// 画素を、ハッシュの名前で blobs に置く。
+    /// # Errors
+    /// 書き込めないとき。
     fn put_blob(&mut self, hash: &str, pixels: &[u8]) -> Result<(), Error>;
 
+    /// project.json を書き換える。最後に呼ぶ。
+    /// # Errors
+    /// 書き込めないとき。
     fn write_project(&mut self, project: &Project) -> Result<(), Error>;
 }

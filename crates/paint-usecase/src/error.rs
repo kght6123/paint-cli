@@ -53,9 +53,13 @@ impl fmt::Display for Error {
 // std::error::Error は、自作の Error と名前が同じ。:: を付けて、標準ライブラリのほうだと区別している。
 impl std::error::Error for Error {}
 
+// From<A> for B は、A から B へ変える約束。? のときに自動で使われ、ImageError を Error に変えられる。
+// 画像の型の誤り（paint-domain）を、入力の誤り（終了コード2）にそろえる。
 impl From<ImageError> for Error {
+    // Self は Error のこと。
     fn from(error: ImageError) -> Self {
         match error {
+            // match の腕が1行で入りきらないときは { } で囲む。ImageError の形は2つとも書いている。
             ImageError::LengthMismatch => {
                 Self::InvalidInput("画素列の長さが 幅×高さ×4 と合いません".to_string())
             }
@@ -100,6 +104,7 @@ mod tests {
     }
 
     #[test]
+    // matches!(値, 形) は、値がその形かを true / false で返す。_ は中身は見ないという意味。
     fn 画像の長さの誤りは入力の誤りになる() {
         let mismatch = Error::from(ImageError::LengthMismatch);
         let too_large = Error::from(ImageError::TooLarge);

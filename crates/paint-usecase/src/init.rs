@@ -3,44 +3,63 @@ use crate::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Store};
 use paint_domain::hash::blake3_hex;
 use paint_domain::image::Image;
 
+/// プロジェクトを作る。保存の順番は、blob → ログ（通し番号つき）→ project.json（最後）。
+/// 途中で止まっても、project.json が古いままなので、どこまで反映済みかがずれない。
+/// # Errors
+/// 保存に失敗したとき。そこから先は書かない。
+// impl Store は「Store の約束を守る何か」。本物（ファイル）でも、テストの偽物でも渡せる。
+// &mut は書き換える借り方。&Image は、画像を借りるだけ（コピーしない）。
 pub fn init(store: &mut impl Store, app_version: &str, image: &Image) -> Result<Project, Error> {
+    // 画素から名前（ハッシュ）を決める。同じ画素なら同じ名前になる。
     let blob = blake3_hex(image.pixels());
+    // ImageRef { 名前: 値, ... } で構造体を作る。
     let image_ref = ImageRef {
+        // .clone() は値を複製する。blob は後でも使うので、ここでは複製を渡す。
         blob: blob.clone(),
         height: image.height(),
         width: image.width(),
     };
     let header = LogLine::Header {
+        // .to_string() は、&str（借りた文字）から持ち主のある String を作る。
         app_version: app_version.to_string(),
         format: FORMAT_VERSION,
         input_blake3: blob.clone(),
     };
+    // seq: 1 は、ログの最初の操作の通し番号。
     let operation = LogLine::Init {
         image: image_ref.clone(),
         seq: 1,
     };
+    // project.json の中身。last_seq はいま書いたログの最後の番号と同じ、revision は作った直後なので 1。
     let project = Project {
         image: image_ref,
         last_seq: 1,
         project_revision: 1,
     };
 
+    // ここから先が、ファイルを変える実行。順番は 1) blob 2) ログのヘッダ 3) 操作の行 4) project.json。
+    // どれかが失敗したら、? でそこで抜け、あとの書き込みはしない。
     store.put_blob(&blob, image.pixels())?;
     store.append_log(&header)?;
     store.append_log(&operation)?;
     store.write_project(&project)?;
 
+    // 最後の式（; なし）が戻り値。作った Project を返す。
     Ok(project)
 }
 
 #[cfg(test)]
 mod tests {
+    // テストでは、ファイルの代わりにメモリ上の偽物を使う。
     use super::init;
     use crate::error::Error;
     use crate::store::{ImageRef, LogLine, Project, Store};
     use paint_domain::hash::blake3_hex;
     use paint_domain::image::Image;
 
+    // メモリ上の偽の保存。呼ばれた順番と、書かれた中身を覚える。Default は FakeStore::default() で空の状態を作れる。
+    // &'static str は、プログラムの最後まで生きる文字（"blob" のような書き込み済みの文字）。Option は、値がある（Some）か無い（None）か。
+    // fail_on に名前を入れると、その段で失敗を返す（途中で止まったときの確認に使う）。
     #[derive(Default)]
     struct FakeStore {
         calls: Vec<&'static str>,
@@ -50,16 +69,21 @@ mod tests {
         project: Option<Project>,
     }
 
+    // 偽物の中で使う補助。
     impl FakeStore {
+        // 呼ばれた段を記録して、fail_on と同じ名前なら失敗を返す。
         fn step(&mut self, name: &'static str) -> Result<(), Error> {
+            // push は Vec の最後に足す。
             self.calls.push(name);
             if self.fail_on == Some(name) {
+                // format! は文字列を組み立てるマクロ。{name} は変数 name を埋める。
                 return Err(Error::Internal(format!("{name} に失敗")));
             }
             Ok(())
         }
     }
 
+    // 偽物に Store の約束を実装する。本物と同じ形で init に渡せる。
     impl Store for FakeStore {
         fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
             self.step("log")?;
@@ -80,6 +104,7 @@ mod tests {
         }
     }
 
+    // 2×1 画素の画像を作る補助。
     fn image_with(pixels: Vec<u8>) -> Image {
         Image::new(2, 1, pixels).expect("長さは合っている")
     }
@@ -91,6 +116,7 @@ mod tests {
 
         init(&mut store, "0.1.0", &image).expect("保存できる");
 
+        // ログはヘッダと操作の2回呼ばれる。
         assert_eq!(store.calls, ["blob", "log", "log", "project"]);
     }
 
@@ -144,6 +170,7 @@ mod tests {
 
     #[test]
     fn blob_の保存に失敗したらログもプロジェクトも書かない() {
+        // ..FakeStore::default() は、残りのフィールドを既定の値で埋める（構造体の更新の書き方）。
         let mut store = FakeStore {
             fail_on: Some("blob"),
             ..FakeStore::default()

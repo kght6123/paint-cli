@@ -1,9 +1,14 @@
+// 画像を作れなかった理由。LengthMismatch は画素の長さが 幅×高さ×4 と違う、TooLarge は大きすぎて数えられない。
+// derive の意味は error.rs で説明済み。
 #[derive(Debug, Eq, PartialEq)]
 pub enum ImageError {
     LengthMismatch,
     TooLarge,
 }
 
+// 画像。幅・高さ・画素列（赤・緑・青・透明度の順に 1 画素 4 バイト。straight alpha の sRGB 8bit）を持つ。
+// Clone は .clone() で複製できる。Vec<u8> は、バイトを並べた伸びる配列。u32 は 32 ビットの符号なしの整数。
+// フィールドに pub を付けていないので、外からは直接作れない。Image::new を通すと、長さが合っていることが保証される。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Image {
     height: u32,
@@ -11,12 +16,22 @@ pub struct Image {
     width: u32,
 }
 
+// Image に、関数とメソッドを足す（impl は error.rs で説明済み）。
 impl Image {
+    /// 画像を作る。
+    /// # Errors
+    /// 画素列の長さが 幅×高さ×4 と違うとき、または大きすぎて数えられないとき。
+    // &self が無い関数は、Image::new(...) の形で呼ぶ（関連関数）。Self は Image のこと。
+    // Result<Self, ImageError> は、成功なら Image、失敗なら ImageError。
     pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, ImageError> {
+        // ? は、Err ならその場で関数を抜けてエラーを返す。Ok なら中の値を取り出す。
         let expected = Self::byte_len(width, height)?;
+        // .len() は要素の数。!= は「等しくない」。長さが合わなければ、作らずにエラーを返す。
         if pixels.len() != expected {
+            // return は、関数をここで終えて値を返す。Err(...) は失敗の値。
             return Err(ImageError::LengthMismatch);
         }
+        // Ok(...) は成功の値。Self { 名前, ... } で構造体を作る。名前だけ書くと、同じ名前の変数を入れる（height: height の省略）。
         Ok(Self {
             height,
             pixels,
@@ -25,12 +40,14 @@ impl Image {
     }
 
     #[must_use]
+    // 値を読むだけのメソッド。フィールドは非公開なので、外からはこれで読む。
     pub fn height(&self) -> u32 {
         self.height
     }
 
     #[must_use]
     pub fn pixels(&self) -> &[u8] {
+        // & は借りる。コピーせず、持ち主（Image）のまま中身を見せる。
         &self.pixels
     }
 
@@ -39,7 +56,13 @@ impl Image {
         self.width
     }
 
+    // pub が無い関数は、このファイルの中でだけ使える。usize は、配列の長さなどに使う整数（環境のポインタの幅と同じ）。
+    // 幅×高さ×4 を計算する。掛け算があふれたら、失敗にする。
     fn byte_len(width: u32, height: u32) -> Result<usize, ImageError> {
+        // u64::from は、小さい整数（u32）を大きい整数（u64）に広げる。広げてから掛けるので、途中ではあふれない。
+        // checked_mul は、掛け算があふれたら None、あふれなければ Some(結果) を返す。
+        // and_then(|x| ...) は、Some のときだけ次の計算を続ける。|x| 式 はクロージャ（その場で書く無名関数）。
+        // usize::try_from(..).ok() は、入りきらなければ None にする。ok_or(...) は、None を指定したエラーに変える。
         u64::from(width)
             .checked_mul(u64::from(height))
             .and_then(|count| count.checked_mul(4))
@@ -50,18 +73,22 @@ impl Image {
 
 #[cfg(test)]
 mod tests {
+    // { } で、同じ場所から2つの名前をまとめて使う。
     use super::{Image, ImageError};
 
     #[test]
     fn 長さが幅かける高さかける4なら作れる() {
+        // vec![0; 8] は、0 を 8 個並べた Vec を作るマクロ。expect("...") は、失敗ならメッセージつきで止まる（テストの中だけで使ってよい）。
         let image = Image::new(2, 1, vec![0; 8]).expect("長さは合っている");
 
+        // (a, b) はタプル（値の組）。組どうしを == で比べる。
         assert_eq!((image.width(), image.height()), (2, 1));
         assert_eq!(image.pixels().len(), 8);
     }
 
     #[test]
     fn 長さが足りなければ作れない() {
+        // 2×2 画素なら 16 バイト要るが、15 バイトしかない。
         let result = Image::new(2, 2, vec![0; 15]);
 
         assert_eq!(result, Err(ImageError::LengthMismatch));
@@ -76,6 +103,7 @@ mod tests {
 
     #[test]
     fn 数えきれない大きさは大きすぎるとして断る() {
+        // u32::MAX は u32 の最大値。掛けると u64 にも入らない。Vec::new() は空の Vec。
         let result = Image::new(u32::MAX, u32::MAX, Vec::new());
 
         assert_eq!(result, Err(ImageError::TooLarge));

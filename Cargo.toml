@@ -16,6 +16,7 @@ version = "0.1.0"
 
 # [workspace.dependencies] は、使うクレートの版と場所を1か所で決める表。
 [workspace.dependencies]
+# blake3 は、BLAKE3 というハッシュ（内容から決まる短い指紋）を計算するクレート。計算だけでファイルに触れないので、paint-domain で使う。
 blake3 = "1"
 # features は、そのクレートの追加機能のスイッチ。derive は #[derive(Parser)] を使うために要る。
 clap = { version = "4", features = ["derive"] }

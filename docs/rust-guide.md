@@ -22,6 +22,8 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 16. **tools/paint-check/src/pr.rs:** PR の差分の検査。`std::process::Command` で git を呼ぶ、`BTreeSet`、`partition`、`then`、クロージャを変数に入れる、`fn(&str) -> Vec<String>` の型、ライフタイム `'a` と `'_`。
 17. **tools/paint-check/tests/deps.rs と deps-allowed.toml:** 依存の許可表と、`cargo metadata` で比べるテスト。`BTreeMap`・`BTreeSet`、`partition`、`let .. else`、テストの補助関数での `unwrap_or_else` と `panic!`。
 18. **tools/paint-check/tests/fixtures.rs、dirs.rs、real_crates.rs、names.rs、guards.rs、pr.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。一時フォルダは `Drop` で片付ける。
+19. **crates/paint-domain/src/{image,hash}.rs:** 画像の型（幅・高さ・画素列）とハッシュ。`pub` と非公開のフィールド、`Vec<u8>` と `&[u8]`、`Result` を返す `new`、`checked_mul` と `and_then`、`ok_or`、外のクレートの呼び出し（`blake3::hash`）。
+20. **crates/paint-usecase/src/{codec,store,init}.rs:** 画像の読み込みと保存の約束（`trait`）と、init のユースケース。`trait` と `impl Trait`、`const`、名前つきの値を持つ `enum`、`pub use`（再公開）、`From`（`?` で型を変える）、テストの偽物（`Default`、`..` で残りを埋める）。保存の順番は blob → ログ → project.json。
 
 ## よく出てくる記号
 
