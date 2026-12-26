@@ -78,6 +78,7 @@ fn members() -> Vec<Member> {
 
 // deps-allowed.toml を読む。toml のクレートを足さないために、[名前] の見出しと、キー = ["a", "b"] の1行だけの形に限って読む。
 // 読めない行は panic! で止める（許可表の書き間違いを見逃さない）。
+// （注: paint-check は pr 検査のために toml クレートを使うようになったので、ここも toml で読み直せる。いまは、1行の形だけを厳密に確かめる読み方のままにしている。）
 fn table() -> BTreeMap<String, Allowed> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deps-allowed.toml");
     let text =
@@ -86,6 +87,8 @@ fn table() -> BTreeMap<String, Allowed> {
     parse_table(&text)
 }
 
+// 許可表の文字を読む本体。table() はファイルを読んでここへ渡す。文字で渡せるので、書き間違いの例をテストできる。
+// 値は [ ] で囲まれた1行の形だけ。行末コメントや囲みの無い値は、assert! で止める（以前は、末尾の ] を削る処理が合わず、おかしな名前が混ざっても気づけなかった）。
 fn parse_table(text: &str) -> BTreeMap<String, Allowed> {
     let mut table = BTreeMap::new();
     let mut current = String::new();
@@ -110,6 +113,7 @@ fn parse_table(text: &str) -> BTreeMap<String, Allowed> {
                 "見出しが重複しています: {name}"
             );
         } else if let Some((key, list)) = line.split_once('=') {
+            // trim は、前後の空白を取る。starts_with / ends_with は、文字の先頭・末尾を調べる。assert! の後ろの文は、失敗したときの説明（{line} で、その行を埋める）。
             let list = list.trim();
             assert!(
                 list.starts_with('[') && list.ends_with(']'),
@@ -308,6 +312,7 @@ fn 許可表に無いクレートは違反として見つかる() {
 }
 
 #[test]
+// #[should_panic(expected = "文")] は、テストの中で panic! が起き、その文に expected の文が含まれたら成功にする属性（失敗するはずのことを確かめる）。
 #[should_panic(expected = "値が [ ... ] の形ではありません")]
 fn 許可表の行末コメントは明確に失敗する() {
     parse_table("[paint-check]\nexternal = [\"syn\"] # 説明\n");
@@ -320,6 +325,7 @@ fn 許可表の値が角括弧で囲まれていなければ失敗する() {
 }
 
 #[test]
+// 正しい形は、いままでどおり読める。
 fn 許可表の1行の形は読める() {
     let table = parse_table("[paint-check]\ninternal = []\nexternal = [\"syn\", \"toml\"]\n");
 

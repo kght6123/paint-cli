@@ -20,7 +20,7 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 14. **tools/paint-check/src/names.rs:** テスト名に日本語があるかの検査。`char` と範囲 `'a'..='z'`、`any`、`last()`、`ends_with`、`&Signature` を受ける共通の関数、`cfg_attr( )` の中を `Punctuated` で読んで自分を呼ぶ（再帰）。`Visit` は check.rs で説明済み。
 15. **tools/paint-check/src/guards.rs:** 抜け道の検査。`#[allow]`・`#[ignore]`・`todo!` などを木で見つける。`parse_nested_meta` とクロージャ、`TokenTree` の再帰と `match` のガード、`let Ok(..) = .. else`、スライスのパターン、`if let Some(..)`、`matches!`、`parse2`（字句の並びを型として読む）。`Visit` は check.rs で説明済み。
 16. **tools/paint-check/src/pr.rs:** PR の差分の検査。`std::process::Command` で git を呼ぶ、`BTreeSet`、`partition`、`then`、クロージャを変数に入れる、`fn(&str) -> Vec<String>` の型、ライフタイム `'a` と `'_`、`toml::Table` と `Value`（`as_table`、`and_then`、`map_err`）、`Option` を `extend` や `flatten` に渡す書き方、NUL 区切り（`-z`）。
-17. **tools/paint-check/tests/deps.rs と deps-allowed.toml:** 依存の許可表と、`cargo metadata` で比べるテスト。`BTreeMap`・`BTreeSet`、`partition`、`let .. else`、テストの補助関数での `unwrap_or_else` と `panic!`。
+17. **tools/paint-check/tests/deps.rs と deps-allowed.toml:** 依存の許可表と、`cargo metadata` で比べるテスト。`BTreeMap`・`BTreeSet`、`partition`、`let .. else`、テストの補助関数での `unwrap_or_else` と `panic!`、`#[should_panic(expected = ..)]`（失敗するはずのことを確かめる）。
 18. **tools/paint-check/tests/fixtures.rs、dirs.rs、real_crates.rs、names.rs、guards.rs、pr.rs、args.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。一時フォルダは `Drop` で片付ける。args.rs は、ビルドした実行ファイルを `Command` で動かして終了コードを確かめる。
 
 ## よく出てくる記号
