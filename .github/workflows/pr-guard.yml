@@ -45,6 +45,7 @@ jobs:
           rustup toolchain install "$version" --profile minimal --no-self-update
           rustup default "$version"
       # ビルドは base/ の中だけで行う。cargo は、いまのフォルダから見える .cargo/config.toml を読む。pr/ の中で cargo を動かすと、PR が仕込んだ設定（runner など）が効いてしまう。
+      # --locked は、Cargo.lock を書き換えず、そのとおりの版で作る（lock が古ければ失敗にする）。
       - name: ベース側の paint-check をビルド
         working-directory: base
         run: cargo build --locked -q -p paint-check
