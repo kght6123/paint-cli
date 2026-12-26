@@ -47,7 +47,7 @@ jobs:
       # ビルドは base/ の中だけで行う。cargo は、いまのフォルダから見える .cargo/config.toml を読む。pr/ の中で cargo を動かすと、PR が仕込んだ設定（runner など）が効いてしまう。
       - name: ベース側の paint-check をビルド
         working-directory: base
-        run: cargo build -q -p paint-check
+        run: cargo build --locked -q -p paint-check
       # できた実行ファイルを、pr/ の中で直接動かす（cargo run は使わない）。paint-check pr は、置いてある場所ではなく、いまのフォルダのリポジトリを見る。
       - name: PR の差分の検査
         working-directory: pr
