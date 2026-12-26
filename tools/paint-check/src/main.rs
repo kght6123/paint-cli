@@ -16,6 +16,8 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     // args() は引数を順に出す。nth(1) は1番目（0番目は自分の名前）で、Option（無いかもしれない値）。
     let mode = env::args().nth(1);
+    // skip(2) は、先頭の2つ（自分の名前と mode）を飛ばす。残りがあれば、余分な引数。
+    let extra: Vec<String> = env::args().skip(2).collect();
     // env!("...") はビルドのときに環境変数を読むマクロ。CARGO_MANIFEST_DIR はこのクレートのフォルダ（tools/paint-check）。
     // join は、パスの後ろにつなぐ。ここは、リポジトリの一番上になる。
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -24,7 +26,15 @@ fn main() -> ExitCode {
     }
     // as_deref() は、Option<String> を Option<&str>（借りた文字）にする。
     // パターンの中の | は「どちらか」。None（引数なし）か、order か names か guards なら検査を流す。
+    // 条件つきの枝（ガード）。order か names か guards のあとに余分な引数があれば、検査を流さず失敗にする。
     let result = match mode.as_deref() {
+        // extra.join(" ") は、余分な引数を空白でつないで1つの文にする。
+        None | Some("order" | "names" | "guards") if !extra.is_empty() => {
+            Err(io::Error::other(format!(
+                "使い方: paint-check [order|names|guards]（余分な引数: {}）",
+                extra.join(" ")
+            )))
+        }
         None | Some("order" | "names" | "guards") => run(mode.as_deref(), &repo),
         // io::Error::other(文) は、自分で決めた文を持つ io のエラーを作る。知らない引数は、ここで失敗にする。
         Some(other) => Err(io::Error::other(format!(
