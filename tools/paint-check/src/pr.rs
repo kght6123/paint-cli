@@ -11,6 +11,7 @@ use syn::{Attribute, parse_file};
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
 const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
+// 検査を緩められる Cargo.toml の表の見出し（空白で区切る）。[lints と [workspace.lints は lint の強さ、[patch と [replace は依存の差し替え、[profile はビルドの設定。
 const GUARDED_TABLES: &str = "[lints [workspace.lints [patch [replace [profile";
 const MAX_ADDED_LINES: usize = 300;
 
@@ -50,7 +51,7 @@ impl Git<'_> {
         }
     }
 
-    // ある commit の、あるファイルの中身。無ければ（新しいファイルなど）空の文字。unwrap_or_default() は、Err なら空にする。
+    // ある commit の、あるファイルの中身。その commit にファイルが無ければ（新しいファイルなど）空の文字。
     fn show(&self, rev: &str, path: &str) -> io::Result<String> {
         if self
             .run(&["ls-tree", "--name-only", rev, "--", path])?
@@ -78,11 +79,12 @@ impl Git<'_> {
 }
 
 #[derive(Default)]
+// #[test] の数を数える。derive(Default) で、count は 0 から始まる。
 struct TestCounter {
     count: usize,
 }
 
-// Visit と 'ast の説明は check.rs。fn・impl のメソッド・trait のメソッドを、中の fn も含めてたどる。
+// Visit と 'ast の説明は check.rs。属性を1つずつ見て、#[test] の仲間（names.rs の is_test_fn と同じ判定）を数える。
 impl<'ast> Visit<'ast> for TestCounter {
     fn visit_attribute(&mut self, node: &'ast Attribute) {
         if is_test_fn(std::slice::from_ref(node)) {
@@ -98,6 +100,8 @@ impl<'ast> Visit<'ast> for TestCounter {
 pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrReport> {
     // merge-base は、base と HEAD の共通の祖先。ここから HEAD までが、このPRの変更。
     // Git { ... }.run(...) は、値を作ってすぐメソッドを呼ぶ書き方。
+    // - で始まる base は、git がオプションと取り違える（--independent などで差分が空になり、全部通ってしまう）ので断る。
+    // InvalidInput は「渡された値が正しくない」という io エラーの種類。
     if base.starts_with('-') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -108,6 +112,7 @@ pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrRepo
         repo,
         base: String::new(),
     }
+    // --end-of-options は、これより後ろを全部 ref として読ませる git の印（守りの二重化）。
     .run(&["merge-base", "--end-of-options", base, "HEAD"])?;
     let git = Git {
         repo,
@@ -133,7 +138,7 @@ pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrRepo
     Ok(PrReport { failed, labeled })
 }
 
-// 検査の設定を触っていないか。設定ファイルの名前、ルート Cargo.toml の [workspace.lints]、acceptance.json の passes 以外。
+// 検査の設定を触っていないか。設定ファイルの名前、.cargo/config、すべての Cargo.toml の [lints] など、acceptance.json の passes 以外。
 // then(|| ...) は、条件が true のときだけ Some(値) にする。|| は引数なしのクロージャ。
 fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> {
     let mut hits: Vec<String> = changed
@@ -142,6 +147,8 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
         .cloned()
         .collect();
 
+    // Cargo.toml はすべて、acceptance.json は passes 以外を、base と HEAD で比べる。
+    // lines は行を整える関数、note は説明の言葉。(関数, 文字) の組をまとめて受け取る。continue は、比べない種類のファイルを飛ばして次へ進む。
     for path in changed {
         let (lines, note): (fn(&str) -> Vec<String>, &str) = if is_cargo_toml(path) {
             (guarded_lines, "[lints]・[patch]・[replace]・[profile]")
@@ -150,6 +157,7 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
         } else {
             continue;
         };
+        // 整えた行が base と HEAD で違えば、そのファイルを触ったことになる。? は、git の失敗ならここで Err を返す。
         if lines(&git.show(&git.base, path)?) != lines(&git.show("HEAD", path)?) {
             hits.push(format!("{path}（{note}）"));
         }
@@ -217,6 +225,7 @@ fn is_cargo_toml(path: &str) -> bool {
     path.rsplit('/').next() == Some("Cargo.toml")
 }
 
+// Cargo.toml の、検査を緩められる場所の行（コメントと空行を除く）。ほかの場所の変更では変わらない。
 fn guarded_lines(text: &str) -> Vec<String> {
     let mut guarded = false;
     let mut lines = Vec::new();
