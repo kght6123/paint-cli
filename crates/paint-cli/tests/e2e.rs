@@ -761,6 +761,7 @@ fn project_json_の幅か高さが0なら終了コード1で何も書かない()
 }
 
 #[test]
+// ログの末尾に、last_seq（1）より後ろの行（seq=9）と、改行のない半端な行を足す。export は読むだけ（共有ロック）なので、切り詰めない。書き換えるのは、record が呼ぶ discard_unconfirmed だけ。
 fn 未確定のログ行があっても_export_はログを書き換えない() {
     let dir = Workdir::new("export_keeps_log");
     init_sample(&dir, &sample_pixels());
