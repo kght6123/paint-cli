@@ -138,7 +138,6 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
     Ok(dir.join("blobs").join(hash))
 }
 
-// 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
 // blob のファイルの長さが、あるべき長さと同じかを、中身を読む前に確かめる。違えば HashMismatch（終了コード5）。巨大なファイルや途中で切れたファイルを、読まずに断る。
 fn check_len(path: &Path, expected_len: usize) -> Result<(), Error> {
     let context = format!("{} を調べられません", path.display());
@@ -154,6 +153,7 @@ fn check_len(path: &Path, expected_len: usize) -> Result<(), Error> {
     Ok(())
 }
 
+// 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
 fn create_layout(final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
     ensure_absent(final_dir)?;
     remove_stale(temp_dir);

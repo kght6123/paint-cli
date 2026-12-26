@@ -32,14 +32,14 @@ pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Ex
     })
 }
 
-// 画素の BLAKE3 が、blob の名前（project.json に書いてあるハッシュ）と同じかを確かめて、同じなら画像にする。
-// 違えば HashMismatch（終了コード5）。ファイルが書き換わった、途中で切れた、などをここで見つける。
 // project.json の幅と高さから、画素列の長さを数える。数えられないほど大きければ、project.json が壊れているので内部エラー。
 fn expected_len(reference: &ImageRef) -> Result<usize, Error> {
     Image::byte_len(reference.width, reference.height)
         .map_err(|error| Error::Internal(format!("project.json の大きさが不正です: {error:?}")))
 }
 
+// 画素の BLAKE3 が、blob の名前（project.json に書いてあるハッシュ）と同じかを確かめて、同じなら画像にする。
+// 違えば HashMismatch（終了コード5）。ファイルが書き換わった、途中で切れた、などをここで見つける。
 fn verified_image(reference: &ImageRef, pixels: Vec<u8>) -> Result<Image, Error> {
     let actual = blake3_hex(&pixels);
     if actual != reference.blob {
