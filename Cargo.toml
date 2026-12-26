@@ -25,6 +25,7 @@ paint-domain = { path = "crates/paint-domain" }
 paint-infra = { path = "crates/paint-infra" }
 paint-usecase = { path = "crates/paint-usecase" }
 paint-web = { path = "crates/paint-web" }
+# png は PNG 画像を読み書きするクレート。ファイルの入出力の側（paint-infra）だけが使う。
 png = "0.18"
 # serde_json は JSON を作る・読むクレート。エラーの出力に使う。
 serde_json = "1"

@@ -2,31 +2,44 @@ use crate::fs_io::{io_error, write_atomic};
 use crate::project_json::{log_line_json, project_json};
 use paint_usecase::error::Error;
 use paint_usecase::store::{LogLine, Project, Store};
+// OpenOptions は、ファイルを開くときの細かい指定（追記・新規作成など）。TryLockError は、ロックを試して失敗したときの理由（std 1.89 から）。
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+// .paint/ フォルダへの保存（Store の実装）。dir は .paint の場所。
+// _lock はロックをかけたファイル。使わないが、持っている間だけロックが続くので、FsStore と一緒に持ち回る（先頭の _ は「使わない」印）。
+// FsStore が無くなるとファイルも閉じ、ロックも外れる。
 pub struct FsStore {
     dir: PathBuf,
     _lock: File,
 }
 
 impl FsStore {
+    /// プロジェクトのフォルダに .paint/ を新しく作り、ロックを取る。
+    /// # Errors
+    /// すでに .paint があるとき、またはロックを取れないとき（`Error::Conflict`）、作れないとき。
+    // join は、パスをつなぐ。
     pub fn create(project_dir: &Path) -> Result<Self, Error> {
         let dir = project_dir.join(".paint");
         let lock = create_layout(&dir)?;
 
+        // Self { 名前, 名前: 値 } で作る。名前だけの dir は、同じ名前の変数 dir を入れる省略。
         Ok(Self { dir, _lock: lock })
     }
 }
 
+// Store の約束（usecase が決めた）を、ファイルで実装する。
 impl Store for FsStore {
+    // ログ（log.ndjson）に1行足す。1行は JSON で、最後に改行を付ける（NDJSON は、1行に1つの JSON を並べた形式）。
     fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
         let path = self.dir.join("log.ndjson");
         let text = format!("{}\n", log_line_json(line));
         let context = format!("{} に追記できません", path.display());
 
+        // write_atomic と同じく、? をまとめて使うためのクロージャ。
         let append = || -> io::Result<()> {
+            // append(true) は、いつも末尾に書く指定。create(true) は、無ければ作る。メソッドを . でつなげて指定を重ねる。
             let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
             file.write_all(text.as_bytes())?;
             file.sync_all()
@@ -34,12 +47,15 @@ impl Store for FsStore {
         append().map_err(|error| io_error(&context, &error))
     }
 
+    // 画素を .paint/blobs/<ハッシュ> に置く。名前は blob_path で確かめてから使う。
     fn put_blob(&mut self, hash: &str, pixels: &[u8]) -> Result<(), Error> {
         let path = blob_path(&self.dir, hash)?;
 
+        // 戻り値の Result をそのまま返す（; なし）。
         write_atomic(&path, pixels)
     }
 
+    // project.json は、一時ファイル経由の rename で置き換える。保存の最後の段。
     fn write_project(&mut self, project: &Project) -> Result<(), Error> {
         let path = self.dir.join("project.json");
         let text = project_json(project).to_string();
@@ -48,20 +64,25 @@ impl Store for FsStore {
     }
 }
 
+// blob の置き場所を作る。ハッシュは 16 進の64文字だけ許す。../ などを含む名前で、.paint の外に書かれないようにする。
 fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
+    // && は「かつ」。bytes() は文字をバイトにして並べ、all(条件) は全部が条件を満たすか。is_ascii_hexdigit は 0-9 a-f A-F か。
     let is_hash = hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit());
+    // ! は「でない」。
     if !is_hash {
         return Err(Error::Internal(format!("blob の名前が不正です: {hash}")));
     }
     Ok(dir.join("blobs").join(hash))
 }
 
+// .paint/ と .paint/blobs/ を作り、ロックを取る。create_dir は、すでにあれば失敗する（それが「二重 init」の印になる）。
 fn create_layout(dir: &Path) -> Result<File, Error> {
     fs::create_dir(dir).map_err(|error| create_error(dir, &error))?;
     fs::create_dir(dir.join("blobs")).map_err(|error| io_error("blobs を作れません", &error))?;
     lock_file(dir)
 }
 
+// .paint がすでにあるなら競合（終了コード4）、それ以外は io_error と同じ。
 fn create_error(dir: &Path, error: &io::Error) -> Error {
     if error.kind() == io::ErrorKind::AlreadyExists {
         return Error::Conflict(format!("{} は作成済みです", dir.display()));
@@ -69,15 +90,20 @@ fn create_error(dir: &Path, error: &io::Error) -> Error {
     io_error(&format!("{} を作れません", dir.display()), error)
 }
 
+// ロック用のファイル（.paint/lock）を開いて、try_lock で排他ロックを試す。
+// 排他ロックは、同時に1つの paint しか持てない。ファイルがあるかどうかではなく、OS のロックを見るので、paint が異常終了しても自動で外れる。
 fn lock_file(dir: &Path) -> Result<File, Error> {
     let path = dir.join("lock");
     let file = OpenOptions::new()
         .create(true)
+        // truncate(false) は、すでにあっても中身を空にしない。write(true) は書き込みで開く（ロックに必要）。
         .truncate(false)
         .write(true)
         .open(&path)
         .map_err(|error| io_error("lock を開けません", &error))?;
 
+    // try_lock は、待たずにロックを試す。取れたら Ok(())、他が持っていたら WouldBlock、それ以外の失敗は Error。
+    // TryLockError の形は2つとも書く（_ で残りを括らない）。
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(Error::Conflict(
@@ -89,12 +115,14 @@ fn lock_file(dir: &Path) -> Result<File, Error> {
 
 #[cfg(test)]
 mod tests {
+    // テストでは、本物の一時フォルダに作って確かめる。
     use super::FsStore;
     use crate::test_dir::TestDir;
     use paint_usecase::error::Error;
     use paint_usecase::store::{ImageRef, LogLine, Project, Store};
     use std::fs::{self, File};
 
+    // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
     fn project() -> Project {
         Project {
             image: ImageRef {
@@ -111,6 +139,7 @@ mod tests {
     fn 作ると_paint_の下に_blobs_と_lock_ができる() {
         let dir = TestDir::new("fs_store_create");
 
+        // _store は使わないが、持っている間だけロックが続く。先頭の _ は「使わない」印。
         let _store = FsStore::create(dir.path()).expect("作れる");
 
         assert!(dir.path().join(".paint/blobs").is_dir());
@@ -121,11 +150,13 @@ mod tests {
     fn すでに_paint_があれば競合になり中身は変わらない() {
         let dir = TestDir::new("fs_store_exists");
         let first = FsStore::create(dir.path()).expect("作れる");
+        // drop は、値をここで捨てる（ファイルを閉じてロックを外す）。
         drop(first);
         fs::write(dir.path().join(".paint/keep"), b"x").expect("書ける");
 
         let second = FsStore::create(dir.path());
 
+        // Err(Error::Conflict(_)) は、「失敗で、種類は Conflict」という形。
         assert!(matches!(second, Err(Error::Conflict(_))));
         assert!(dir.path().join(".paint/keep").is_file());
     }
@@ -135,6 +166,7 @@ mod tests {
         let dir = TestDir::new("fs_store_lock");
         let _store = FsStore::create(dir.path()).expect("作れる");
 
+        // 別の手でも同じ lock ファイルを開き、try_lock が失敗する（ロックが効いている）ことを見る。
         let other = File::options()
             .write(true)
             .open(dir.path().join(".paint/lock"))
@@ -160,6 +192,7 @@ mod tests {
         let dir = TestDir::new("fs_store_bad_blob");
         let mut store = FsStore::create(dir.path()).expect("作れる");
 
+        // ../ を含む名前は、.paint の外を指せてしまうので断る。
         let result = store.put_blob("../escape", &[0]);
 
         assert!(matches!(result, Err(Error::Internal(_))));
@@ -185,6 +218,7 @@ mod tests {
 
         let text = fs::read_to_string(dir.path().join(".paint/log.ndjson")).expect("読める");
         assert!(text.ends_with('\n'));
+        // lines() は行ごと、collect() は並べて Vec にする。
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("\"type\":\"header\""));
