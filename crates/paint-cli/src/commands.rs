@@ -12,6 +12,7 @@ use paint_usecase::MAX_BYTES;
 use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::init::init;
+use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::store::Project;
 use paint_usecase::view::{ViewRequest, view};
 use paint_usecase::{Bbox, Sampling};
@@ -128,12 +129,54 @@ fn parse_digits(part: &str) -> Option<u32> {
     part.parse().ok()
 }
 
+/// # Errors
+pub fn parse_point(text: &str) -> Result<(u32, u32), String> {
+    let parts: Option<Vec<u32>> = text.split(',').map(parse_digits).collect();
+    match parts.as_deref() {
+        Some([x, y]) => Ok((*x, *y)),
+        Some(_) | None => Err(format!(
+            "x,y の2つの0以上の整数をカンマで区切って指定してください（受け取った値: {text}）"
+        )),
+    }
+}
+
 /// --sampling の値（lanczos か nearest）を読む。clap の value_parser として使う。
 /// # Errors
 /// 知らない名前のとき。
 pub fn parse_sampling(text: &str) -> Result<Sampling, String> {
     Sampling::from_name(text)
         .ok_or_else(|| format!("lanczos か nearest を指定してください（受け取った値: {text}）"))
+}
+
+/// # Errors
+pub fn run_pick(x: u32, y: u32) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let result = pick(&store, x, y)?;
+
+    println!("{}", pick_line(&result));
+    Ok(())
+}
+
+fn pick_line(result: &PickResult) -> Value {
+    let picked = &result.picked;
+    let [r, g, b] = picked.srgb;
+    let [linear_r, linear_g, linear_b] = picked.linear.map(round6);
+    let [l, oklab_a, oklab_b] = picked.oklab.map(round6);
+
+    json!({
+        "command": "pick",
+        "x": result.x,
+        "y": result.y,
+        "srgb": { "r": r, "g": g, "b": b },
+        "alpha": picked.alpha,
+        "linear": { "r": linear_r, "g": linear_g, "b": linear_b },
+        "oklab": { "l": l, "a": oklab_a, "b": oklab_b },
+        "project_revision": result.project_revision,
+    })
+}
+
+fn round6(value: f64) -> f64 {
+    (value * 1e6).round() / 1e6 + 0.0
 }
 
 /// paint view --bbox x,y,w,h --scale S: 画像の一部を切り出して拡大・縮小し、.paint/views/ に vp-XXXX.png と vp-XXXX.json を書く。
@@ -153,7 +196,11 @@ pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
-    use super::{init_line, max_input_bytes, parse_bbox, parse_sampling};
+    use super::{
+        init_line, max_input_bytes, parse_bbox, parse_point, parse_sampling, pick_line, round6,
+    };
+    use paint_usecase::Picked;
+    use paint_usecase::pick::PickResult;
     use paint_usecase::store::{ImageRef, Project};
     use paint_usecase::{Bbox, Sampling};
     use serde_json::json;
@@ -226,5 +273,66 @@ mod tests {
         assert_eq!(parse_sampling("lanczos"), Ok(Sampling::Lanczos));
         assert_eq!(parse_sampling("nearest"), Ok(Sampling::Nearest));
         assert!(parse_sampling("bicubic").is_err());
+    }
+
+    #[test]
+    fn 座標は2つの整数をカンマで区切って読む() {
+        assert_eq!(parse_point("3,4"), Ok((3, 4)));
+        assert_eq!(parse_point("0,0"), Ok((0, 0)));
+    }
+
+    #[test]
+    fn 整数が2つでない座標は読めない() {
+        for text in [
+            "",
+            "1",
+            "1,2,3",
+            "a,b",
+            "-1,2",
+            "1,-2",
+            " 1,2",
+            "1, 2",
+            "+1,2",
+            "1.5,2",
+            "4294967296,0",
+        ] {
+            assert!(parse_point(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn 小数は6桁に丸めて負のゼロは0にする() {
+        assert_eq!(round6(0.123_456_789), 0.123_457);
+        assert_eq!(round6(-0.000_000_4).to_string(), "0");
+        assert_eq!(round6(1.0), 1.0);
+    }
+
+    #[test]
+    fn pick_の結果の行は座標と色の3通りと版を持つ() {
+        let result = PickResult {
+            picked: Picked {
+                alpha: 128,
+                linear: [1.0, 0.000_000_1, 0.5],
+                oklab: [0.627_955_44, -0.000_000_2, 0.125_846_5],
+                srgb: [255, 0, 128],
+            },
+            project_revision: 3,
+            x: 7,
+            y: 9,
+        };
+
+        let line = pick_line(&result);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "pick", "x": 7, "y": 9,
+                "srgb": { "r": 255, "g": 0, "b": 128 },
+                "alpha": 128,
+                "linear": { "r": 1.0, "g": 0.0, "b": 0.5 },
+                "oklab": { "l": 0.627_955, "a": 0.0, "b": 0.125_847 },
+                "project_revision": 3
+            })
+        );
     }
 }

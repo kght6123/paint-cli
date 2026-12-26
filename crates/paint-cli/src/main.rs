@@ -40,6 +40,10 @@ enum Command {
         #[arg(long)]
         from: PathBuf,
     },
+    Pick {
+        #[arg(value_parser = commands::parse_point)]
+        point: (u32, u32),
+    },
     // View は、画像の一部を切り出して拡大・縮小し、.paint/views/ に記録する。--bbox x,y,w,h と --scale は必須。
     // value_parser = 関数 は、文字を自分の関数で値にする（失敗は引数エラーになる）。default_value_t は、値で決める既定値。default_value は、文字で決める既定値（value_parser を通る）。
     View {
@@ -85,6 +89,7 @@ fn run() -> Result<(), Failure> {
         Ok(cli) => match cli.command {
             Command::Export { out } => commands::run_export(&out),
             Command::Init { from } => commands::run_init(&from),
+            Command::Pick { point } => commands::run_pick(point.0, point.1),
             Command::View {
                 bbox,
                 context_pad,

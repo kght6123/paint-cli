@@ -1159,3 +1159,168 @@ fn 巨大な余白や幅でも_view_は画像の範囲に切り詰めて成功�
         serde_json::json!({ "x": 2, "y": 0, "w": 2, "h": 2 })
     );
 }
+
+fn red_first_pixels() -> Vec<u8> {
+    let mut pixels = sample_pixels();
+    pixels[..4].copy_from_slice(&[255, 0, 0, 255]);
+    pixels
+}
+
+#[test]
+fn pick_は赤の画素を_srgb_線形_oklab_で標準出力に1行だけ出す() {
+    let dir = Workdir::new("pick_red");
+    init_sample(&dir, &red_first_pixels());
+
+    let output = dir.paint(&["pick", "0,0"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "pick");
+    assert_eq!((line["x"].as_u64(), line["y"].as_u64()), (Some(0), Some(0)));
+    assert_eq!(
+        line["srgb"],
+        serde_json::json!({ "r": 255, "g": 0, "b": 0 })
+    );
+    assert_eq!(line["alpha"], 255);
+    assert_eq!(
+        line["linear"],
+        serde_json::json!({ "r": 1.0, "g": 0.0, "b": 0.0 })
+    );
+    assert_eq!(
+        line["oklab"],
+        serde_json::json!({ "l": 0.627_955, "a": 0.224_863, "b": 0.125_846 })
+    );
+    assert_eq!(line["project_revision"], 1);
+}
+
+#[test]
+fn pick_は座標の画素を選び透明度は色に掛けず別に返す() {
+    let dir = Workdir::new("pick_alpha");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["pick", "1,1"]);
+
+    let line = stdout_json(&output);
+    assert_eq!(
+        line["srgb"],
+        serde_json::json!({ "r": 105, "g": 150, "b": 200 })
+    );
+    assert_eq!(line["alpha"], 128);
+    let red = line["linear"]["r"].as_f64().unwrap_or_default();
+    assert!((red - 0.1413).abs() < 1e-3);
+}
+
+#[test]
+fn pick_は画像の端の画素も取れる() {
+    let dir = Workdir::new("pick_edge");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["pick", "3,2"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(
+        line["srgb"],
+        serde_json::json!({ "r": 231, "g": 24, "b": 200 })
+    );
+    assert_eq!(line["alpha"], 0);
+}
+
+#[test]
+fn pick_はプロジェクトを書き換えず_views_も作らない() {
+    let dir = Workdir::new("pick_readonly");
+    init_sample(&dir, &sample_pixels());
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&["pick", "2,1"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn 別の手が読み取りのロックを持っていても_pick_はできる() {
+    let dir = Workdir::new("pick_shared");
+    init_sample(&dir, &sample_pixels());
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock_shared().expect("共有ロックを取れる");
+
+    let output = dir.paint(&["pick", "0,0"]);
+
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn 書く側が排他ロックを持っていれば_pick_は終了コード4で何も出さない() {
+    let dir = Workdir::new("pick_locked");
+    init_sample(&dir, &sample_pixels());
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+
+    let output = dir.paint(&["pick", "0,0"]);
+
+    assert_eq!(output.status.code(), Some(4));
+    assert!(output.stdout.is_empty());
+    assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+}
+
+#[test]
+fn プロジェクトが無ければ_pick_は終了コード3で何も作らない() {
+    let dir = Workdir::new("pick_no_project");
+
+    let output = dir.paint(&["pick", "0,0"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    assert!(!dir.file(".paint").exists());
+}
+
+#[test]
+fn blob_が壊れていれば_pick_は終了コード5で何も出さない() {
+    let dir = Workdir::new("pick_broken_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    let mut blob = fs::read(blob_path(&dir, &init)).expect("読める");
+    blob[0] ^= 1;
+    fs::write(blob_path(&dir, &init), blob).expect("書ける");
+
+    let output = dir.paint(&["pick", "0,0"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stdout.is_empty());
+    assert_eq!(error_json(&output)["error"]["kind"], "hash_mismatch");
+}
+
+#[test]
+fn pick_の座標の誤りは終了コード2で何も出さない() {
+    let dir = Workdir::new("pick_bad_args");
+    init_sample(&dir, &sample_pixels());
+    let before = snapshot(&dir.file(".paint"));
+    let cases: [&[&str]; 12] = [
+        &["pick"],
+        &["pick", "4,0"],
+        &["pick", "0,3"],
+        &["pick", "4294967295,0"],
+        &["pick", "4294967296,0"],
+        &["pick", "1"],
+        &["pick", "1,2,3"],
+        &["pick", "a,b"],
+        &["pick", "-1,2"],
+        &["pick", " 1,2"],
+        &["pick", "1.5,2"],
+        &["pick", "1,2", "3,4"],
+    ];
+
+    for args in cases {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let kind = error_json(&output)["error"]["kind"].clone();
+        assert!(
+            kind == "usage" || kind == "invalid_input",
+            "{args:?}: {kind}"
+        );
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
