@@ -1,20 +1,16 @@
 // tests/ の下のファイルは、ライブラリを外から使う統合テスト。テストの中の "..." は、検査される側のソースコード（fixture）。
-// tests/ の下のファイルは、ライブラリを外から使う統合テスト。テストの中の "..." は、検査される側のソースコード（fixture）。
 use paint_check::check::{Violation, check_source};
 
-// テスト用の小さな関数。
 // テスト用の小さな関数。
 fn check(source: &str) -> Vec<Violation> {
     check_source("fixture.rs", source).expect("fixture は構文として読める")
 }
 
 // 違反の行番号だけを並べる。
-// 違反の行番号だけを並べる。
 fn lines(source: &str) -> Vec<usize> {
     check(source)
         .iter()
-        // iter().map(関数).collect() は、1つずつ取り出して変え、Vec に集める。
-        // iter().map(関数).collect() は、1つずつ取り出して変え、Vec に集める。
+        // iter().map().collect() は、main.rs で説明済み。
         .map(|violation| violation.line)
         .collect()
 }
@@ -29,7 +25,6 @@ fn run(store: &Store) -> Result<Output, Error> {
     Ok(Output::from(image))
 }";
 
-    // assert! は式が true か確かめる。違反が0件か。
     // assert! は式が true か確かめる。違反が0件か。
     assert!(check(source).is_empty());
 }
@@ -65,7 +60,6 @@ fn run() -> i32 {
 }";
 
     assert_eq!(lines(source), [3]);
-    // [0] は最初の1件。contains は、文字が含まれるか。
     // [0] は最初の1件。contains は、文字が含まれるか。
     assert!(check(source)[0].message.contains("値を入れずに名前だけ"));
 }
@@ -232,6 +226,7 @@ fn a() {
 }
 
 #[test]
+// fixture の中で、型つきの let mut、None、i32::MAX で作った変数に書いても、実行に数えない。
 fn 型を付けた_let_mut_と_none_と定数で作った変数も宣言に入れてよい() {
     let source = "
 fn run() -> usize {
@@ -249,6 +244,7 @@ fn run() -> usize {
 }
 
 #[test]
+// let mut w = out; の w は、引数 out の可変の参照かもしれない。保守的に実行と数える。
 fn 引数をそのまま受けた変数への書き込みは宣言に入れない() {
     let source = "
 fn run(out: &mut Vec<i32>) {
@@ -261,6 +257,7 @@ fn run(out: &mut Vec<i32>) {
 }
 
 #[test]
+// let _ = 式; は、値を捨てて動かすだけの文。呼び出しなら実行。
 fn let_アンダースコアで捨てた呼び出しは実行として数える() {
     let source = "
 fn run(store: &Store) {
@@ -272,6 +269,7 @@ fn run(store: &Store) {
 }
 
 #[test]
+// let _ = n; のように、呼び出しの無い式を捨てるだけなら、外を変えない。
 fn let_アンダースコアで捨てただけの値は実行に数えない() {
     let source = "
 fn run(n: i32) -> i32 {

@@ -41,6 +41,7 @@ struct Checker {
 }
 
 // 関数の中の let を探して、locals に入れる名前を集める。
+// derive(Default) は、既定の値（空の HashSet）で作れるようにする。LocalFinder::default() で作る。
 #[derive(Default)]
 struct LocalFinder {
     names: HashSet<String>,
@@ -62,8 +63,9 @@ impl Checker {
             // if let は、形が合うときだけ中身を取り出して実行する。Stmt::Local は let の文。
             if let Stmt::Local(local) = stmt {
                 self.check_local(local, executed);
-                // ! は「でない」。まだ実行が無く、この文が外を変えるなら、ここが最初の実行。
             }
+            // ! は「でない」。まだ実行が無く、この文が外を変えるなら、ここが最初の実行。
+            // `let _ = 呼び出し();` も、stmt_writes が実行に数える。そのため、上の if let とは別の if にしている。
             if !tail && executed.is_none() && stmt_writes(stmt, &self.locals) {
                 executed = Some(stmt.span().start().line);
             }
@@ -142,13 +144,15 @@ impl<'ast> Visit<'ast> for Checker {
 // こちらは let だけを見て、名前を集める。
 impl<'ast> Visit<'ast> for LocalFinder {
     fn visit_local(&mut self, node: &'ast Local) {
-        // let の左が mut の1つの名前で、右（値）があるとき。
-        // if let に && で条件を続けて書ける（let chains。edition 2024 で使える）。
+        // let mut v: Vec<u8> = ...; のように型を書くと、let の左は Pat::Type で包まれる。
+        // 包みを外して、中の名前の形（Pat）を取り出す。if は式なので、値を let に入れられる。
         let pat = if let Pat::Type(typed) = &node.pat {
             &*typed.pat
         } else {
             &node.pat
         };
+        // let の左が mut の1つの名前で、右（値）があるとき。
+        // if let に && で条件を続けて書ける（let chains。edition 2024 で使える）。
         if let (Pat::Ident(ident), Some(init)) = (pat, &node.init)
             && ident.mutability.is_some()
             // 右の値が、この関数の中で新しく作る値のときだけ。
@@ -160,7 +164,7 @@ impl<'ast> Visit<'ast> for LocalFinder {
     }
 }
 
-// （説明は lib.rs の同じ見出し）。
+// （# Errors の意味は、lib.rs の check_dir の上に書いた。）
 /// # Errors
 /// 構文として読めなかったときに返す。
 // 文字（ソース）を読んで、違反を返す。テストでもこの関数を使う。
@@ -190,6 +194,8 @@ fn is_owned(expr: &Expr) -> bool {
         Expr::Lit(_) | Expr::Call(_) | Expr::Macro(_) | Expr::Struct(_) | Expr::Array(_) => true,
         Expr::Tuple(_) | Expr::Repeat(_) | Expr::Cast(_) | Expr::Binary(_) => true,
         Expr::MethodCall(call) => OWNED_METHODS.contains(&call.method.to_string().as_str()),
+        // None や i32::MAX のような決まった値（名前が :: で続くもの）。
+        // 1つだけの名前（let mut w = out; の out など）は、引数かもしれないので含めない。
         Expr::Path(path) => path.path.segments.len() > 1 || path.path.is_ident("None"),
         Expr::Try(inner) => is_owned(&inner.expr),
         // _ は「それ以外」。
@@ -201,6 +207,7 @@ fn is_owned(expr: &Expr) -> bool {
 fn is_test(attrs: &[Attribute]) -> bool {
     // any は、1つでも条件に合えば true。
     attrs.iter().any(|attr| match &attr.meta {
+        // Meta は属性の中身の形。Path は #[test]、List は #[cfg(test)] のように ( ) が付くもの、NameValue は #[名前 = 値]。
         Meta::Path(path) => path.is_ident("test"),
         Meta::List(list) => list.path.is_ident("cfg") && list.tokens.to_string() == "test",
         Meta::NameValue(_) => false,
