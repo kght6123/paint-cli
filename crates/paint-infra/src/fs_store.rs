@@ -2,8 +2,10 @@ use crate::fs_io::{
     io_error, read_file, read_file_limited, sync_parent, unique_suffix, write_atomic,
 };
 use crate::project_json::{confirmed_log_len, log_line_json, parse_project, project_json};
+use crate::views::save_view_in;
 use paint_usecase::error::Error;
 use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
+use paint_usecase::view::{ViewInfo, ViewSink};
 // OpenOptions は、ファイルを開くときの細かい指定（追記・新規作成など）。TryLockError は、ロックを試して失敗したときの理由（std 1.89 から）。
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -89,6 +91,12 @@ impl ProjectReader for FsReader {
 
     fn read_project(&self) -> Result<Project, Error> {
         read_project_in(&self.dir)
+    }
+}
+
+impl ViewSink for FsReader {
+    fn save_view(&self, png: &[u8], info: &ViewInfo) -> Result<String, Error> {
+        save_view_in(&self.dir, png, info)
     }
 }
 
@@ -442,6 +450,8 @@ mod tests {
     use paint_usecase::init::init;
     use paint_usecase::record::{NewBlob, record};
     use paint_usecase::store::{ImageRef, LogLine, Project, ProjectReader, Store};
+    use paint_usecase::view::{ViewInfo, ViewRequest, ViewSink};
+    use paint_usecase::{Bbox, Sampling, ViewPlan};
     use std::fs::{self, File, OpenOptions};
     use std::io::Write;
     use std::time::{Duration, SystemTime};
@@ -755,6 +765,69 @@ mod tests {
     fn initialized(dir: &TestDir) -> Project {
         let mut store = FsStore::create(dir.path()).expect("作れる");
         init(&mut store, "0.1.0", &one_pixel()).expect("作れる")
+    }
+
+    fn view_info() -> ViewInfo {
+        let src = Bbox {
+            h: 1,
+            w: 1,
+            x: 0,
+            y: 0,
+        };
+        ViewInfo {
+            blob: "abc".to_string(),
+            plan: ViewPlan {
+                out_h: 1,
+                out_w: 1,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                src,
+            },
+            project_revision: 1,
+            request: ViewRequest {
+                bbox: src,
+                context_pad: 0,
+                max_side: 1092,
+                sampling: Sampling::Nearest,
+                scale: 1.0,
+            },
+        }
+    }
+
+    #[test]
+    fn 読み取り用に開いたまま_view_を記録してもプロジェクトは変わらない() {
+        let dir = TestDir::new("fs_reader_view");
+        initialized(&dir);
+        let before = (
+            fs::read(dir.path().join(".paint/project.json")).expect("読める"),
+            fs::read(dir.path().join(".paint/log.ndjson")).expect("読める"),
+        );
+        let first = FsReader::open(dir.path()).expect("開ける");
+        let second = FsReader::open(dir.path()).expect("同時にも開ける");
+
+        let a = first.save_view(b"a", &view_info()).expect("書ける");
+        let b = second.save_view(b"b", &view_info()).expect("書ける");
+
+        assert_ne!(a, b);
+        assert_eq!(
+            fs::read(dir.path().join(".paint/project.json")).expect("読める"),
+            before.0
+        );
+        assert_eq!(
+            fs::read(dir.path().join(".paint/log.ndjson")).expect("読める"),
+            before.1
+        );
+        let mut top: Vec<String> = fs::read_dir(dir.path().join(".paint"))
+            .expect("読める")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        top.sort();
+        assert_eq!(
+            top,
+            ["blobs", "lock", "log.ndjson", "project.json", "views"]
+        );
+        assert!(dir.path().join(format!(".paint/views/{a}.json")).is_file());
     }
 
     #[test]

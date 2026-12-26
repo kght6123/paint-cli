@@ -5,6 +5,7 @@ pub mod fs_io;
 pub mod fs_store;
 pub mod png_codec;
 pub mod project_json;
+pub mod views;
 
 // テストのときだけ読み込む。テスト用の一時フォルダ（Drop で片付ける）。
 #[cfg(test)]
