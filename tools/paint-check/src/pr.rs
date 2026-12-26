@@ -54,7 +54,7 @@ impl Git<'_> {
     // ある commit の、あるファイルの中身。その commit にファイルが無ければ（新しいファイルなど）空の文字。
     fn show(&self, rev: &str, path: &str) -> io::Result<String> {
         if self
-            .run(&["ls-tree", "--name-only", rev, "--", path])?
+            .run(&["ls-tree", "--full-tree", "--name-only", rev, "--", path])?
             .is_empty()
         {
             return Ok(String::new());
@@ -65,7 +65,7 @@ impl Git<'_> {
 
     // ある commit にあるファイルの一覧（ls-tree）。
     fn files(&self, rev: &str) -> io::Result<Vec<String>> {
-        let listed = self.run(&["ls-tree", "-r", "--name-only", rev])?;
+        let listed = self.run(&["ls-tree", "--full-tree", "-r", "--name-only", rev])?;
 
         Ok(listed.lines().map(str::to_string).collect())
     }
@@ -216,6 +216,8 @@ fn is_config_path(path: &str) -> bool {
         || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
         || path.contains("/tests/golden/")
+        || path.starts_with("tools/paint-check/src/")
+        || path == "tools/paint-check/Cargo.toml"
         || path.ends_with(".cargo/config.toml")
         || path.ends_with(".cargo/config")
 }

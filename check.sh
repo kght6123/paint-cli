@@ -7,6 +7,12 @@ set -euo pipefail
 # このスクリプトの場所（リポジトリの一番上）へ移る。どこから呼んでも同じ動きにする。
 cd "$(dirname "$0")"
 
+want=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+have=$(rustc --version | cut -d' ' -f2)
+if [ "$have" != "$want" ]; then
+    echo "警告: rustc は ${have} ですが、rust-toolchain.toml は ${want} です（CI は ${want}）。~/.cargo/bin/cargo を使うとそろいます" >&2
+fi
+
 # いま流している段の名前。失敗したとき、どの段で落ちたかを出すために覚えておく。
 STEP=""
 # trap ... ERR は、コマンドが失敗したときに動く処理。標準エラー（>&2）に、落ちた段を出す。そのあと set -e で止まる。
@@ -33,4 +39,4 @@ step "ユニットテスト（cargo test）"
 cargo test
 
 # ゴールデン画像（まだ無い）。tests/golden/ ができたら、ユニットのあとのここに足す（ハーネス設計の順番: 書式 → 静的解析 → ユニット → ゴールデン画像）。
-echo "==> すべて通りました"
+echo "==> すべて通りました（${SECONDS} 秒）"

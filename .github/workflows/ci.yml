@@ -4,6 +4,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
 
@@ -23,7 +24,7 @@ jobs:
     steps:
       # 版は主版本のタグ（@v4）で固定している。コミットの SHA での固定は、確かめられていないので未対応。
       # persist-credentials: false は、あとの手順にトークンを残さない。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       # runner の rustup で、rust-toolchain.toml の channel の版を入れる（サードパーティの action は使わない）。
@@ -31,6 +32,7 @@ jobs:
       - name: Rust を入れる
         run: |
           version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$version" ] || { echo "rust-toolchain.toml の channel を読めません" >&2; exit 1; }
           rustup toolchain install "$version" --profile minimal -c clippy,rustfmt --no-self-update
           rustup default "$version"
       - name: check.sh
@@ -42,14 +44,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           # 全部の履歴を取る（base との共通の祖先を求めるため）。
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
+          persist-credentials: false
       - name: Rust を入れる
         run: |
           version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$version" ] || { echo "rust-toolchain.toml の channel を読めません" >&2; exit 1; }
           rustup toolchain install "$version" --profile minimal --no-self-update
           rustup default "$version"
       - name: PR の差分の検査
@@ -58,4 +66,4 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           # join(..., ',') は、ラベル名をカンマでつなぐ（PAINT_PR_LABELS の形）。
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        run: PAINT_PR_LABELS="$PR_LABELS" cargo run -q -p paint-check -- pr --base "origin/$BASE_REF"
+        run: PAINT_PR_LABELS="$PR_LABELS" cargo run -q --manifest-path base/Cargo.toml -p paint-check -- pr --base "origin/$BASE_REF"

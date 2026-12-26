@@ -12,8 +12,8 @@ Paint CLI: エージェント向けの Rust 製レタッチ CLI。正本は GitH
 ## 置き場所
 - `crates/` Rust の5クレート（paint-domain / usecase / infra / web / cli）
 - `tools/` 自作の検査
-- `check.sh` 手元と CI で同じ検査（書式 → 静的解析 → 自作チェック → ユニット。ゴールデン画像は入れたら最後に足す）
-- `rust-toolchain.toml` Rust の版の固定
+- `check.sh` 手元と CI で同じ検査（書式 → 静的解析 → ユニット。自作チェックは静的解析の一部として clippy の直後に流す。ゴールデン画像は入れたら最後に足す）
+- `rust-toolchain.toml` Rust の版の固定。手元で版をそろえるには `~/.cargo/bin/cargo`（rustup の cargo）を使う
 - `deps-allowed.toml` 依存の許可表（`tools/paint-check/tests/deps.rs` が比べる）
 - `tests/` E2E とゴールデン画像
 - `.github/` CI（`workflows/ci.yml`）

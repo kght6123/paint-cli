@@ -20,7 +20,7 @@ fn main() -> ExitCode {
     // join は、パスの後ろにつなぐ。ここは、リポジトリの一番上になる。
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     if mode.as_deref() == Some("pr") {
-        return run_pr(&repo);
+        return run_pr();
     }
     // as_deref() は、Option<String> を Option<&str>（借りた文字）にする。
     // パターンの中の | は「どちらか」。None（引数なし）か、order か names か guards なら検査を流す。
@@ -81,7 +81,7 @@ fn run(mode: Option<&str>, repo: &Path) -> io::Result<Vec<Violation>> {
 // pr の検査を流す。cargo run -p paint-check -- pr --base <ref>。引数なしの全体実行には入れない（CI の PR でだけ流す）。
 // 人が付けたラベルは、環境変数 PAINT_PR_LABELS にカンマ区切りで渡す。
 // 赤になるものは説明と付けるラベル名を標準エラーに、ラベルで通したものは標準出力に出す。
-fn run_pr(repo: &Path) -> ExitCode {
+fn run_pr() -> ExitCode {
     // skip(2) は、先頭の2つ（自分の名前と pr）を飛ばす。
     let args: Vec<String> = env::args().skip(2).collect();
     // split(',') はカンマで区切る。filter は条件に合うものだけ残す。ここでは、空のラベルを除く。
@@ -101,7 +101,12 @@ fn run_pr(repo: &Path) -> ExitCode {
     };
 
     // Ok なら、ラベルで通したものと、赤のものを出す。Err（git を動かせないなど）は、失敗として出す。
-    match check_pr(repo, base, &labels) {
+    let Ok(repo) = env::current_dir() else {
+        eprintln!("実行に失敗しました: いまのフォルダを取れません");
+        return ExitCode::FAILURE;
+    };
+
+    match check_pr(&repo, base, &labels) {
         Ok(report) => {
             for finding in &report.labeled {
                 // println! は標準出力に1行出す。
