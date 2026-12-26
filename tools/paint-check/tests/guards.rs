@@ -209,8 +209,7 @@ fn a() -> &'static str {
 }
 
 #[test]
-// tests/ の中は見る。tests/data は、検査自身の見本置き場なので見ない。
-fn testsフォルダの中も見て_tests_data_は見ない() {
+fn testsフォルダの中も見て_ほかのクレートの_tests_data_も見る() {
     let temp = TempDir::new("paint-check-guards");
     let root = temp.path();
     fs::create_dir_all(root.join("crate/tests/data")).expect("作れる");
@@ -220,15 +219,99 @@ fn testsフォルダの中も見て_tests_data_は見ない() {
     )
     .expect("書ける");
     fs::write(
-        root.join("crate/tests/data/sample.rs"),
+        root.join("crate/tests/data/mod.rs"),
         "#[allow(dead_code)]\nfn a() {}\n",
     )
     .expect("書ける");
 
     let found = check_guards(root).expect("読める");
 
-    assert_eq!(found.len(), 1);
-    assert!(found[0].file.ends_with("crate/tests/e2e.rs"));
+    assert_eq!(found.len(), 2);
+    assert!(found[0].file.ends_with("crate/tests/data/mod.rs"));
+    assert!(found[1].file.ends_with("crate/tests/e2e.rs"));
+}
+
+#[test]
+fn paint_check_の見本置き場だけは見ない() {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/guards_bad.rs");
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+
+    let source = fs::read_to_string(sample).expect("見本を読める");
+    let found = check_guards(&tools).expect("tools を読める");
+
+    assert_eq!(check(&source).len(), 1);
+    assert!(
+        found
+            .iter()
+            .all(|violation| !violation.file.contains("tests/data"))
+    );
+}
+
+#[test]
+fn cfg_attr_の中の_expect_も理由を見る() {
+    let source = "
+#[cfg_attr(test, expect(dead_code))]
+fn a() {}
+
+#[cfg_attr(test, expect(dead_code, reason = \"テストだけで使う\"))]
+fn b() {}
+
+#[cfg_attr(test, expect(dead_code, reason = \"\"))]
+fn c() {}";
+
+    assert_eq!(lines(source), [2, 8]);
+}
+
+#[test]
+fn マクロの引数の中の書きかけも違反する() {
+    let source = "
+fn a() {
+    println!(\"{}\", todo!());
+    let v = vec![dbg!(1)];
+    assert!(dbg!(1) == 1);
+    let w = [unimplemented!()];
+}";
+
+    assert_eq!(lines(source), [3, 4, 5, 6]);
+}
+
+#[test]
+fn マクロの本体の_unsafe_と_allow_も違反する() {
+    let source = "
+macro_rules! m {
+    () => {
+        unsafe { f() }
+    };
+}
+
+fn a() {
+    wrap!(#[allow(dead_code)] fn b() {});
+    wrap!(#![ignore] fn c() {});
+}";
+
+    assert_eq!(lines(source), [4, 9, 10]);
+}
+
+#[test]
+fn マクロの中の文字列と_todo_という名前の変数は違反しない() {
+    let source = "
+fn a(todo: i32) {
+    println!(\"todo!() unsafe #[allow]\");
+    assert!(todo != 1);
+    assert!(todo == 2);
+}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn use_で_todo_などを持ち込むのも違反する() {
+    let source = "
+use std::todo as t;
+use std::{dbg, unimplemented};
+use std::fmt;";
+
+    assert_eq!(lines(source), [2, 3, 3]);
 }
 
 #[test]

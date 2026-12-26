@@ -1,12 +1,13 @@
 use crate::check::Violation;
 use crate::names::is_test_fn;
 // TokenStream は属性の ( ) の中身の字句の並び、TokenTree はその1つ（名前・記号・文字・{ ( ) } のまとまり）。
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 // この検査が見る syn の型。Attribute は #[...]、Macro は todo!() などの呼び出し、Signature は fn の宣言、LitStr は "..." の文字列。
+use syn::punctuated::Punctuated;
 use syn::{
-    Attribute, Block, ExprUnsafe, ImplItemFn, ItemFn, ItemImpl, ItemTrait, LitStr, Macro,
-    Signature, TraitItemFn, parse_file,
+    Attribute, Block, ExprUnsafe, Ident, ImplItemFn, ItemFn, ItemImpl, ItemTrait, LitStr, Macro,
+    Meta, Signature, Token, TraitItemFn, UseName, UseRename, parse_file,
 };
 
 // 抜け道の検査の途中の状態。check.rs の Checker と同じ作り。
@@ -37,44 +38,124 @@ impl GuardChecker {
             );
         }
     }
+
+    fn check_meta(&mut self, line: usize, meta: &Meta) {
+        let path = meta.path();
+
+        if path.is_ident("allow") {
+            self.report(line, "#[allow] は使えません（コードを直すか、理由つきの #[expect(..., reason = \"...\")] にしてください）".to_string());
+        } else if path.is_ident("ignore") {
+            self.report(line, "#[ignore] は使えません（テストを飛ばさず、通るように直すか、いらなければ消してください）".to_string());
+        } else if path.is_ident("expect") && !has_reason(meta) {
+            self.report(line, "#[expect] に reason がありません（#[expect(..., reason = \"理由\")] の形にしてください）".to_string());
+        } else if path.is_ident("cfg_attr") {
+            self.check_cfg_attr(line, meta);
+        }
+    }
+
+    fn check_cfg_attr(&mut self, line: usize, meta: &Meta) {
+        let Ok(list) = meta.require_list() else {
+            return;
+        };
+        let parsed = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated);
+
+        if let Ok(inner) = parsed {
+            for item in inner.iter().skip(1) {
+                self.check_meta(line, item);
+            }
+        }
+    }
+
+    fn check_name(&mut self, ident: &Ident, line: usize) {
+        let name = ident.to_string();
+
+        if matches!(name.as_str(), "todo" | "dbg" | "unimplemented") {
+            self.report(line, format!("{name}! は残せません（書きかけや消し忘れです。本物の処理に直すか、消してください）"));
+        }
+    }
+
+    fn check_use(&mut self, ident: &Ident) {
+        let name = ident.to_string();
+
+        if matches!(name.as_str(), "todo" | "dbg" | "unimplemented") {
+            let line = ident.span().start().line;
+            self.report(line, format!("use で {name} を持ち込めません（書きかけや消し忘れのマクロです。本物の処理に直すか、消してください）"));
+        }
+    }
+
+    fn scan_tokens(&mut self, tokens: TokenStream) {
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+
+        for (index, tree) in trees.iter().enumerate() {
+            match tree {
+                TokenTree::Ident(ident) if ident == "unsafe" => {
+                    let line = ident.span().start().line;
+                    self.report(
+                        line,
+                        "マクロの中の unsafe は使えません（安全な書き方に直してください）"
+                            .to_string(),
+                    );
+                }
+                TokenTree::Ident(ident) if is_macro_call(&trees, index) => {
+                    self.check_name(ident, ident.span().start().line);
+                }
+                TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                    self.scan_attribute(&trees[index + 1..], punct.span().start().line);
+                }
+                TokenTree::Group(group) => self.scan_tokens(group.stream()),
+                TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
+    }
+
+    fn scan_attribute(&mut self, rest: &[TokenTree], line: usize) {
+        let body = match rest {
+            [TokenTree::Punct(bang), TokenTree::Group(group), ..] if bang.as_char() == '!' => group,
+            [TokenTree::Group(group), ..] => group,
+            _ => return,
+        };
+        let first = body.stream().into_iter().next();
+
+        if body.delimiter() == Delimiter::Bracket
+            && let Some(TokenTree::Ident(name)) = first
+            && (name == "allow" || name == "ignore")
+        {
+            self.report(
+                line,
+                format!("マクロの中の #[{name}] は使えません（コードを直してください）"),
+            );
+        }
+    }
 }
 
 // Visit と 'ast の説明は check.rs。ここでは、属性・マクロ・unsafe・関数だけを見る。
 impl<'ast> Visit<'ast> for GuardChecker {
     // #[...] と #![...] の1つ1つに来る。node.path() は属性の名前（allow、ignore など）。
     fn visit_attribute(&mut self, node: &'ast Attribute) {
-        // pound_token は属性の先頭の # の記号。その行を違反の行にする。
         let line = node.pound_token.span.start().line;
-        let path = node.path();
 
-        // is_ident("名前") は、パスが :: の無い1つの名前で、その名前と同じか。文字の検索ではなく、木の名前で比べている。
-        // else if で続けるので、1つの属性につき、違反は多くて1件。
-        if path.is_ident("allow") {
-            self.report(line, "#[allow] は使えません（コードを直すか、理由つきの #[expect(..., reason = \"...\")] にしてください）".to_string());
-        } else if path.is_ident("ignore") {
-            self.report(line, "#[ignore] は使えません（テストを飛ばさず、通るように直すか、いらなければ消してください）".to_string());
-        // expect は、理由（reason = "..."）があれば許す。無ければ違反。
-        } else if path.is_ident("expect") && !has_reason(node) {
-            self.report(line, "#[expect] に reason がありません（#[expect(..., reason = \"理由\")] の形にしてください）".to_string());
-        // #[cfg_attr(条件, 属性)] は、条件が合うときだけ属性が付く。その中の allow と ignore も見逃さない。
-        } else if path.is_ident("cfg_attr") && mentions_guarded(node) {
-            self.report(line, "cfg_attr の中に allow か ignore があります（その場で黙らせず、コードを直してください）".to_string());
-        }
+        self.check_meta(line, &node.meta);
         visit::visit_attribute(self, node);
     }
 
     // todo!() や dbg!(x) などのマクロの呼び出しに来る。式の中でも、文でも、項目としてでも来る。
     fn visit_macro(&mut self, node: &'ast Macro) {
-        // segments は a::b::c の各部分。last() は最後の1つ（std::todo! でも todo が取れる）。
         if let Some(last) = node.path.segments.last() {
-            let name = last.ident.to_string();
-            // as_str() は String を &str で借りる。| は「どれか」。
-            if matches!(name.as_str(), "todo" | "dbg" | "unimplemented") {
-                let line = last.ident.span().start().line;
-                self.report(line, format!("{name}! は残せません（書きかけや消し忘れです。本物の処理に直すか、消してください）"));
-            }
+            let line = last.ident.span().start().line;
+            self.check_name(&last.ident, line);
         }
+        self.scan_tokens(node.tokens.clone());
         visit::visit_macro(self, node);
+    }
+
+    fn visit_use_name(&mut self, node: &'ast UseName) {
+        self.check_use(&node.ident);
+        visit::visit_use_name(self, node);
+    }
+
+    fn visit_use_rename(&mut self, node: &'ast UseRename) {
+        self.check_use(&node.ident);
+        visit::visit_use_rename(self, node);
     }
 
     // unsafe { ... } のブロックに来る。
@@ -158,14 +239,12 @@ pub fn check_guards(file: &str, source: &str) -> Result<Vec<Violation>, syn::Err
     Ok(checker.violations)
 }
 
-// #[expect(..., reason = "理由")] の reason が、空でない文字列として付いているか。
-// parse_nested_meta は、( ) の中を「名前」か「名前 = 値」に分けて、1つずつ closure（|meta| { ... }）に渡す。
-// closure は、その場で書く名前の無い関数。外の found を書き換えられる。
-fn has_reason(attr: &Attribute) -> bool {
-    // found は、reason が見つかったかを覚える。let mut は、あとで書き換えられる変数。
+fn has_reason(meta: &Meta) -> bool {
+    let Ok(list) = meta.require_list() else {
+        return false;
+    };
     let mut found = false;
-    let parsed = attr.parse_nested_meta(|meta| {
-        // meta.value()? は = の右側を取り出す。.parse()? は、それを LitStr（文字列）として読む。? は、できなければ Err を返す。
+    let parsed = list.parse_nested_meta(|meta| {
         if meta.path.is_ident("reason") {
             let reason: LitStr = meta.value()?.parse()?;
             found = !reason.value().trim().is_empty();
@@ -173,24 +252,13 @@ fn has_reason(attr: &Attribute) -> bool {
         Ok(())
     });
 
-    // 読めなかった（理由が文字列でないなど）ときも、理由なしとして扱う。
     parsed.is_ok() && found
 }
 
-// cfg_attr( ... ) の中に、allow か ignore があるか。require_list() は、属性が name(...) の形ならその中身を返す。
-// is_ok_and(条件) は、Ok で、かつ中身が条件を満たすか。
-fn mentions_guarded(attr: &Attribute) -> bool {
-    attr.meta
-        .require_list()
-        .is_ok_and(|list| has_guarded(list.tokens.clone()))
-}
-
-// 字句の並びを順に見て、allow か ignore の名前があれば true。( ) などで包まれた中（Group）は、自分を呼んでたどる（再帰）。
-// match は enum の形ごとに分ける。Ident は名前、Group は ( ) で包んだ中身、Punct は記号、Literal は 1 や "a" など。
-fn has_guarded(tokens: TokenStream) -> bool {
-    tokens.into_iter().any(|tree| match tree {
-        TokenTree::Ident(ident) => ident == "allow" || ident == "ignore",
-        TokenTree::Group(group) => has_guarded(group.stream()),
-        TokenTree::Punct(_) | TokenTree::Literal(_) => false,
-    })
+fn is_macro_call(trees: &[TokenTree], index: usize) -> bool {
+    matches!(
+        (trees.get(index + 1), trees.get(index + 2)),
+        (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
+            if bang.as_char() == '!'
+    )
 }
