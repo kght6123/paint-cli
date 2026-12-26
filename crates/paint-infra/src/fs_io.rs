@@ -29,6 +29,20 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(|error| io_error(&format!("{} を読めません", path.display()), &error))
 }
 
+pub fn read_file_limited(path: &Path, max_len: u64) -> Result<Vec<u8>, Error> {
+    let context = format!("{} を調べられません", path.display());
+    let len = fs::metadata(path)
+        .map_err(|error| io_error(&context, &error))?
+        .len();
+    if len > max_len {
+        return Err(Error::InvalidInput(format!(
+            "{} が大きすぎます（{len} バイト、上限 {max_len} バイト）",
+            path.display()
+        )));
+    }
+    read_file(path)
+}
+
 /// ファイルを「全部書けたときだけ」置き換える。一時ファイル（名前の最後に .tmp）に書いて、rename で名前を付け替える。
 /// 書いている途中で止まっても、元のファイルは壊れない（rename は一瞬で終わる）。
 /// # Errors
@@ -46,11 +60,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         file.write_all(bytes)?;
         // sync_all は、OS が持っている分をディスクに書き出させる（停電でも消えにくくする）。
         file.sync_all()?;
-        // rename は名前を付け替える。最後の式なので、その結果がクロージャの値になる。
-        fs::rename(&temp, path)
+        // rename は名前を付け替える。
+        fs::rename(&temp, path)?;
+        sync_parent(path)
     };
-    // write() でクロージャを動かし、失敗なら paint の Error にして返す。
-    write().map_err(|error| io_error(&context, &error))
+    let result = write();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|error| io_error(&context, &error))
+}
+
+pub fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    File::open(parent)?.sync_all()
 }
 
 // 一時ファイルの名前を作る。project.json なら project.json.tmp。OsString は OS のパスの文字（UTF-8 でないものも含む）。
@@ -63,7 +89,7 @@ fn temp_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     // テストは、使う関数を上のファイルから読み込む。
-    use super::{io_error, read_file, write_atomic};
+    use super::{io_error, read_file, read_file_limited, write_atomic};
     // crate:: は、このクレートの一番上から数えたパス。
     use crate::test_dir::TestDir;
     use paint_usecase::error::Error;
@@ -108,5 +134,50 @@ mod tests {
         write_atomic(&path, b"new").expect("書ける");
 
         assert_eq!(fs::read(&path).expect("読める"), b"new");
+    }
+
+    #[test]
+    fn 名前の付け替えに失敗したら一時ファイルを消す() {
+        let dir = TestDir::new("fs_io_rename_fail");
+        let target = dir.path().join("target");
+        fs::create_dir(&target).expect("作れる");
+        fs::write(target.join("keep"), b"x").expect("書ける");
+
+        let result = write_atomic(&target, b"new");
+
+        assert!(result.is_err());
+        assert!(!dir.path().join("target.tmp").exists());
+        assert!(target.join("keep").is_file());
+    }
+
+    #[test]
+    fn 上限より大きいファイルは読まずに入力の誤りにする() {
+        let dir = TestDir::new("fs_io_limited_big");
+        let path = dir.path().join("big");
+        fs::write(&path, b"12345").expect("書ける");
+
+        let result = read_file_limited(&path, 4);
+
+        assert!(matches!(result, Err(Error::InvalidInput(_))));
+    }
+
+    #[test]
+    fn 上限ちょうどのファイルは読める() {
+        let dir = TestDir::new("fs_io_limited_ok");
+        let path = dir.path().join("ok");
+        fs::write(&path, b"1234").expect("書ける");
+
+        let result = read_file_limited(&path, 4);
+
+        assert_eq!(result, Ok(b"1234".to_vec()));
+    }
+
+    #[test]
+    fn 上限つきでも無いファイルは対象なしになる() {
+        let dir = TestDir::new("fs_io_limited_missing");
+
+        let result = read_file_limited(&dir.path().join("none"), 4);
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
     }
 }

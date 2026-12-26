@@ -3,7 +3,7 @@ use paint_usecase::Image;
 use paint_usecase::codec::ImageCodec;
 use paint_usecase::error::Error;
 // png は外のクレート。Decoder は PNG を読む部品、Transformations は読むときの変換の指定、ColorType は色の並びの種類。
-use png::{ColorType, Decoder, Reader, Transformations};
+use png::{BitDepth, ColorType, Decoder, Reader, Transformations};
 // Cursor は、メモリ上のバイト列を「ファイルのように」読めるようにする。
 use std::io::Cursor;
 
@@ -18,19 +18,15 @@ impl ImageCodec for PngCodec {
     // PNG のバイト列を、straight alpha の sRGB 8bit RGBA の画像にする。
     fn decode(&self, bytes: &[u8]) -> Result<Image, Error> {
         let mut reader = open_reader(bytes)?;
-        let size = reader
-            .output_buffer_size()
-            // output_buffer_size() は、読んだあとの画素の大きさ（Option。大きすぎて数えられなければ None）。
-            // filter(条件) は、条件を満たさなければ None にする。ok_or_else(関数) は、None を、その関数が作るエラーに変える。
-            .filter(|&size| size <= MAX_BYTES)
-            .ok_or_else(too_large)?;
+        let size = buffer_size(&reader)?;
         // 0 で埋めた、読み込み先の入れ物。
         let mut buffer = vec![0; size];
 
         // next_frame は、画素を buffer に書く。info は、幅・高さ・色の種類などの情報。&mut buffer は、書き換える借り方。
         let info = reader.next_frame(&mut buffer).map_err(invalid)?;
         // &buffer[..n] は、先頭から n 個のスライス。読んだ分だけを使う。
-        let rgba = to_rgba(info.color_type, &buffer[..info.buffer_size()])?;
+        let samples = to_eight(info.bit_depth, &buffer[..info.buffer_size()]);
+        let rgba = to_rgba(info.color_type, &samples)?;
 
         // Image::new の失敗（ImageError）は、? が From で paint の Error（入力の誤り）に変える。
         Ok(Image::new(info.width, info.height, rgba)?)
@@ -42,11 +38,40 @@ fn open_reader(bytes: &[u8]) -> Result<Reader<Cursor<&[u8]>>, Error> {
     let mut decoder = Decoder::new(Cursor::new(bytes));
     // EXPAND は、パレットの画像や、1〜4 ビットの画像、透明の指定（tRNS）を、普通の色の並びに広げる。STRIP_16 は、16 ビットを 8 ビットにする（上位の 1 バイトを取る）。
     // | は、2つの指定を合わせる。透明度は、そのまま（straight alpha）で取り出す。黒との掛け算はしない。
-    decoder.set_transformations(Transformations::EXPAND | Transformations::STRIP_16);
+    decoder.set_transformations(Transformations::EXPAND);
     decoder.read_info().map_err(invalid)
 }
 
 // png の失敗を、入力の誤り（終了コード2）にする。
+fn buffer_size(reader: &Reader<Cursor<&[u8]>>) -> Result<usize, Error> {
+    let info = reader.info();
+    Image::byte_len(info.width, info.height)
+        .ok()
+        .filter(|&rgba| rgba <= MAX_BYTES)
+        .ok_or_else(too_large)?;
+    reader
+        .output_buffer_size()
+        .filter(|&size| size <= MAX_BYTES)
+        .ok_or_else(too_large)
+}
+
+fn round_to_eight(value: u16) -> u8 {
+    let scaled = (u32::from(value) * 255 + 32767) / 65535;
+    u8::try_from(scaled).unwrap_or(255)
+}
+
+fn to_eight(depth: BitDepth, data: &[u8]) -> Vec<u8> {
+    match depth {
+        BitDepth::Sixteen => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| round_to_eight(u16::from_be_bytes(pair)))
+            .collect(),
+        BitDepth::One | BitDepth::Two | BitDepth::Four | BitDepth::Eight => data.to_vec(),
+    }
+}
+
 fn invalid(error: png::DecodingError) -> Error {
     Error::InvalidInput(format!("PNG として読めません: {error}"))
 }
@@ -187,12 +212,33 @@ mod tests {
     }
 
     #[test]
-    // 16 ビットは上位の 1 バイトだけになる。
     fn 十六ビットの色は八ビットにして読める() {
         let data = [0xAB, 0x12, 0x00, 0xFF, 0xFF, 0xFF, 0x80, 0x00];
         let bytes = png_bytes(ColorType::Rgba, BitDepth::Sixteen, (1, 1), &data, |_| {});
 
-        assert_eq!(decode(&bytes), [0xAB, 0x00, 0xFF, 0x80]);
+        assert_eq!(decode(&bytes), [0xAA, 0x01, 0xFF, 0x80]);
+    }
+
+    #[test]
+    fn 十六ビットから八ビットへは切り捨てでなく四捨五入になる() {
+        let data = [0x40, 0xFF, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF];
+        let bytes = png_bytes(ColorType::Rgba, BitDepth::Sixteen, (1, 1), &data, |_| {});
+
+        assert_eq!(decode(&bytes), [0x41, 0x01, 0x00, 0xFF]);
+    }
+
+    #[test]
+    fn 十六ビットのグレーも四捨五入で八ビットになる() {
+        let data = [0x40, 0xFF, 0x00, 0x00];
+        let bytes = png_bytes(
+            ColorType::Grayscale,
+            BitDepth::Sixteen,
+            (2, 1),
+            &data,
+            |_| {},
+        );
+
+        assert_eq!(decode(&bytes), [0x41, 0x41, 0x41, 255, 0, 0, 0, 255]);
     }
 
     #[test]
@@ -229,6 +275,27 @@ mod tests {
         let mut encoder = Encoder::new(&mut bytes, 60_000, 60_000);
         encoder.set_color(ColorType::Rgba);
         encoder.set_depth(BitDepth::Eight);
+        let writer = encoder
+            .write_header()
+            .unwrap_or_else(|error| panic!("ヘッダを書けません: {error}"));
+        drop(writer);
+        bytes.truncate(bytes.len() - 12);
+        bytes.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T', 0x35, 0xAF, 0x06, 0x1E]);
+
+        let result = PngCodec.decode(&bytes);
+
+        let Err(Error::InvalidInput(message)) = result else {
+            panic!("入力の誤りになるはずです: {result:?}");
+        };
+        assert!(message.contains("大きすぎ"), "{message}");
+    }
+
+    #[test]
+    fn 広げたあとの大きさで断る_グレー1ビットでも() {
+        let mut bytes = Vec::new();
+        let mut encoder = Encoder::new(&mut bytes, 20_000, 20_000);
+        encoder.set_color(ColorType::Grayscale);
+        encoder.set_depth(BitDepth::One);
         let writer = encoder
             .write_header()
             .unwrap_or_else(|error| panic!("ヘッダを書けません: {error}"));
