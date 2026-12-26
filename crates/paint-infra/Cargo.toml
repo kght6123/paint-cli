@@ -9,3 +9,5 @@ workspace = true
 
 [dependencies]
 paint-usecase.workspace = true
+png.workspace = true
+serde_json.workspace = true
