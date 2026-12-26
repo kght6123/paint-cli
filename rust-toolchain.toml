@@ -1,3 +1,5 @@
+# Rust の版を固定する（ハーネス設計 §7）。CI も、この channel の版を入れる。
+# 手元の rustup（~/.cargo/bin/cargo）では効く。Homebrew の cargo は rustup ではないので、この指定を読まない。
 [toolchain]
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]

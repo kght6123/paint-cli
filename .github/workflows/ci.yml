@@ -1,3 +1,5 @@
+# CI の設定。手元と同じ ./check.sh を流す（ハーネス設計 §4）。公開リポジトリなので、外から来る入力を信用しない。
+# pull_request_target は使わない（外の PR のコードに書き込み権限を渡さないため）。
 name: CI
 
 on:
@@ -5,20 +7,27 @@ on:
   push:
     branches: [main]
 
+# 権限は、リポジトリの読み取りだけ。ジョブごとの追加はしない。
 permissions:
   contents: read
 
+# 色つきの出力にする。
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # ジョブ1: 手元と同じ check.sh。
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # 版は主版本のタグ（@v4）で固定している。コミットの SHA での固定は、確かめられていないので未対応。
+      # persist-credentials: false は、あとの手順にトークンを残さない。
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # runner の rustup で、rust-toolchain.toml の channel の版を入れる（サードパーティの action は使わない）。
+      # --profile minimal は最小の構成、-c は追加する部品。
       - name: Rust を入れる
         run: |
           version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
@@ -27,6 +36,7 @@ jobs:
       - name: check.sh
         run: ./check.sh
 
+  # ジョブ2: PR のときだけ、PR の差分の検査（設定・大きさ・テスト数・依存）。ラベルがあれば、その検査は通す。
   pr-guard:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -34,6 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # 全部の履歴を取る（base との共通の祖先を求めるため）。
           fetch-depth: 0
           persist-credentials: false
       - name: Rust を入れる
@@ -43,6 +54,8 @@ jobs:
           rustup default "$version"
       - name: PR の差分の検査
         env:
+          # ${{ }} の値は、シェルに直接書かず、環境変数に入れて渡す。ブランチ名やラベル名にシェルの記号が入っていても、命令として動かない。
           BASE_REF: ${{ github.base_ref }}
+          # join(..., ',') は、ラベル名をカンマでつなぐ（PAINT_PR_LABELS の形）。
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: PAINT_PR_LABELS="$PR_LABELS" cargo run -q -p paint-check -- pr --base "origin/$BASE_REF"
