@@ -1,3 +1,5 @@
+pub const MAX_BYTES: usize = 512 * 1024 * 1024;
+
 // 画像を作れなかった理由。Empty は幅か高さが0、LengthMismatch は画素の長さが 幅×高さ×4 と違う、TooLarge は大きすぎて数えられない。
 // derive の意味は error.rs で説明済み。
 #[derive(Debug, Eq, PartialEq)]
@@ -79,7 +81,7 @@ impl Image {
 #[cfg(test)]
 mod tests {
     // { } で、同じ場所から2つの名前をまとめて使う。
-    use super::{Image, ImageError};
+    use super::{Image, ImageError, MAX_BYTES};
 
     #[test]
     fn 長さが幅かける高さかける4なら作れる() {
@@ -113,6 +115,12 @@ mod tests {
             Image::byte_len(u32::MAX, u32::MAX),
             Err(ImageError::TooLarge)
         );
+    }
+
+    #[test]
+    fn 画素列の上限は512メビバイトで幅高さ4の最大の画像が入る() {
+        assert_eq!(MAX_BYTES, 536_870_912);
+        assert_eq!(Image::byte_len(8192, 16384), Ok(MAX_BYTES));
     }
 
     #[test]

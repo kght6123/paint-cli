@@ -8,4 +8,4 @@ pub mod store;
 
 // pub use は、別のクレートの名前を、ここから使えるように出し直す（再公開）。
 // paint-infra は paint-domain に直接つながらない（依存の向きの決まり）ので、画像の型は usecase を通して使う。
-pub use paint_domain::image::{Image, ImageError};
+pub use paint_domain::image::{Image, ImageError, MAX_BYTES};
