@@ -7,12 +7,19 @@ use std::path::Path;
 use std::process::Command;
 use syn::visit::Visit;
 use syn::{Attribute, parse_file};
+use toml::{Table, Value};
 
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
 const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
-// 検査を緩められる Cargo.toml の表の見出し（空白で区切る）。[lints と [workspace.lints は lint の強さ、[patch と [replace は依存の差し替え、[profile はビルドの設定。
-const GUARDED_TABLES: &str = "[lints [workspace.lints [patch [replace [profile";
+const GUARDED_TABLES: [&str; 4] = ["lints", "patch", "replace", "profile"];
+const DEPENDENCY_TABLES: [&str; 5] = [
+    "dependencies",
+    "dev-dependencies",
+    "build-dependencies",
+    "dev_dependencies",
+    "build_dependencies",
+];
 const MAX_ADDED_LINES: usize = 300;
 
 // 見つけたもの1件。message は説明、label は通すために人が付けるラベル名。'static は、プログラムの最後まで生きる文字（直接書いた文字）。
@@ -67,16 +74,26 @@ impl Git<'_> {
 
     // ある commit にあるファイルの一覧（ls-tree）。
     fn files(&self, rev: &str) -> io::Result<Vec<String>> {
-        let listed = self.run(&["ls-tree", "-r", "--name-only", rev])?;
+        let listed = self.run(&["ls-tree", "-r", "--name-only", "-z", rev])?;
 
-        Ok(listed.lines().map(str::to_string).collect())
+        Ok(split_nul(&listed))
     }
 
     // base...HEAD の差分。option は --name-only（ファイル名だけ）か -U0（前後の行なしの差分）。base...HEAD は、2つの共通の祖先から HEAD までの変更だけを見る。
-    fn diff(&self, option: &str) -> io::Result<String> {
+    fn diff(&self, options: &[&str]) -> io::Result<String> {
         let range = format!("{}...HEAD", self.base);
+        let mut args = vec!["diff"];
 
-        self.run(&["diff", option, "--no-color", "--no-renames", &range])
+        args.extend(options);
+        args.extend([
+            "--text",
+            "--no-ext-diff",
+            "--no-color",
+            "--no-renames",
+            &range,
+        ]);
+
+        self.run(&args)
     }
 }
 
@@ -120,11 +137,7 @@ pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrRepo
         repo,
         base: merge_base.trim().to_string(),
     };
-    let changed: Vec<String> = git
-        .diff("--name-only")?
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let changed = split_nul(&git.diff(&["--name-only", "-z"])?);
     let mut findings = Vec::new();
 
     findings.extend(config_finding(&git, &changed)?);
@@ -150,17 +163,23 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
         .collect();
 
     // Cargo.toml はすべて、acceptance.json は passes 以外を、base と HEAD で比べる。
-    // lines は行を整える関数、note は説明の言葉。(関数, 文字) の組をまとめて受け取る。continue は、比べない種類のファイルを飛ばして次へ進む。
     for path in changed {
-        let (lines, note): (fn(&str) -> Vec<String>, &str) = if is_cargo_toml(path) {
-            (guarded_lines, "[lints]・[patch]・[replace]・[profile]")
+        let (touched, note) = if is_cargo_toml(path) {
+            (
+                guarded_part(&manifest(git, &git.base, path)?)
+                    != guarded_part(&manifest(git, "HEAD", path)?),
+                "[lints]・[patch]・[replace]・[profile]",
+            )
         } else if path == "acceptance.json" {
-            (criteria_lines, "passes 以外")
+            (
+                criteria_lines(&git.show(&git.base, path)?)
+                    != criteria_lines(&git.show("HEAD", path)?),
+                "passes 以外",
+            )
         } else {
             continue;
         };
-        // 整えた行が base と HEAD で違えば、そのファイルを触ったことになる。? は、git の失敗ならここで Err を返す。
-        if lines(&git.show(&git.base, path)?) != lines(&git.show("HEAD", path)?) {
+        if touched {
             hits.push(format!("{path}（{note}）"));
         }
     }
@@ -173,7 +192,7 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
 
 // PR が大きすぎないか。
 fn size_finding(git: &Git) -> io::Result<Option<Finding>> {
-    let added = count_added(&git.diff("-U0")?);
+    let added = count_added(&git.diff(&["-U0"])?);
 
     Ok((added > MAX_ADDED_LINES).then(|| Finding {
         message: format!(
@@ -210,6 +229,13 @@ fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Findin
     }))
 }
 
+fn split_nul(text: &str) -> Vec<String> {
+    text.split('\0')
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 // このパスが、検査の設定ファイルか。rsplit('/').next() は、最後の / の後ろ（ファイル名）。
 fn is_config_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -229,23 +255,31 @@ fn is_cargo_toml(path: &str) -> bool {
     path.rsplit('/').next() == Some("Cargo.toml")
 }
 
-// Cargo.toml の、検査を緩められる場所の行（コメントと空行を除く）。ほかの場所の変更では変わらない。
-fn guarded_lines(text: &str) -> Vec<String> {
-    let mut guarded = false;
-    let mut lines = Vec::new();
+fn manifest(git: &Git, rev: &str, path: &str) -> io::Result<Table> {
+    let text = git.show(rev, path)?;
 
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            guarded = GUARDED_TABLES
-                .split(' ')
-                .any(|table| line.starts_with(table));
-        }
-        if (guarded || line.starts_with("lints")) && !line.is_empty() && !line.starts_with('#') {
-            lines.push(line.to_string());
+    text.parse::<Table>().map_err(|error| {
+        io::Error::other(format!("{rev} の {path} を TOML として読めません: {error}"))
+    })
+}
+
+fn guarded_part(manifest: &Table) -> Table {
+    let mut part = Table::new();
+
+    for name in GUARDED_TABLES {
+        if let Some(value) = manifest.get(name) {
+            part.insert(name.to_string(), value.clone());
         }
     }
+    if let Some(lints) = manifest
+        .get("workspace")
+        .and_then(Value::as_table)
+        .and_then(|workspace| workspace.get("lints"))
+    {
+        part.insert("workspace.lints".to_string(), lints.clone());
+    }
 
-    lines
+    part
 }
 
 // acceptance.json の行。"passes": true/false を同じ印に置き換えるので、passes だけの変更では base と HEAD が同じになる。
@@ -268,6 +302,8 @@ fn count_added(diff: &str) -> usize {
     for line in diff.lines() {
         if let Some(name) = line.strip_prefix("+++ b/") {
             path = name;
+        } else if line.starts_with("+++ \"") {
+            path = "";
         } else if let Some(text) = line.strip_prefix('+')
             && !line.starts_with("+++")
             && is_counted(path, text)
@@ -320,33 +356,36 @@ fn dependency_names(git: &Git, rev: &str) -> io::Result<BTreeSet<String>> {
 
     for path in git.files(rev)? {
         if is_cargo_toml(&path) {
-            names.extend(names_in(&git.show(rev, &path)?));
+            names.extend(names_in(&manifest(git, rev, &path)?));
         }
     }
 
     Ok(names)
 }
 
-// Cargo.toml の中身から、依存の名前を取り出す。[dependencies] [dev-dependencies] [build-dependencies] [workspace.dependencies] と、[dependencies.名前] の形を見る。
-// 名前は、行の最初の =・.・空白の手前（serde.workspace = true でも serde）。名前に使えない文字があれば、依存の行ではないとして飛ばす。
-fn names_in(text: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut in_deps = false;
+fn names_in(manifest: &Table) -> Vec<String> {
+    let mut scopes = vec![manifest];
+    scopes.extend(manifest.get("workspace").and_then(Value::as_table));
+    scopes.extend(
+        manifest
+            .get("target")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(|targets| targets.values().filter_map(Value::as_table)),
+    );
 
-    for line in text.lines().map(str::trim) {
-        if let Some(header) = line.strip_prefix('[') {
-            let header = header.trim_end_matches(']');
-            in_deps = header.ends_with("dependencies");
-            if let Some((_, name)) = header.split_once("dependencies.") {
-                names.push(name.trim_matches('"').to_string());
-            }
-        } else if in_deps && !line.is_empty() && !line.starts_with('#') {
-            let name = line.split(['=', '.', ' ']).next().unwrap_or_default();
-            if name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
-                names.push(name.to_string());
+    let mut names = Vec::new();
+    for scope in scopes {
+        for table in DEPENDENCY_TABLES {
+            let deps = scope.get(table).and_then(Value::as_table);
+            for (key, value) in deps.into_iter().flatten() {
+                names.push(key.clone());
+                names.extend(
+                    value
+                        .get("package")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                );
             }
         }
     }
