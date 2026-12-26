@@ -76,36 +76,44 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
 }
 
 /// log.ndjson のうち、確定している先頭部分の長さ（バイト）。
-/// last_seq より後ろの通し番号の行と、改行で終わらない最後の行は、確定していないので含めない。
+/// last_seq より後ろの通し番号の行と、改行で終わらない最後の行は、確定していないので含めない。確定している範囲の通し番号は 1 から1つずつ続き、最後が last_seq と同じでなければならない（欠けたり重なったりしたログには、追記しない）。
 /// # Errors
-/// 確定している範囲に、JSON として読めない行があるとき（`Error::Internal`）。
+/// 確定している範囲に、JSON として読めない行があるとき、通し番号が続いていないとき、最後の通し番号が last_seq と違うとき（`Error::Internal`）。
 pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
+    // len は残すバイト数、last は確定済みの最後の通し番号（まだ無ければ 0）。split_inclusive は、区切り（改行）を行の末尾に含めたまま、バイト列を行ごとに分ける。|byte| *byte == b'\n' は、改行かどうかを調べるクロージャ。
     let mut len = 0;
     let mut last = 0;
     for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
+        // 改行で終わらない行（書き途中）で止める。
         if !chunk.ends_with(b"\n") {
             break;
         }
+        // seq は、この行の通し番号（ヘッダには無いので Option。無ければ None）。
         let seq = line_seq(chunk)?;
+        // last_seq より後ろの行が最初に出たところで止める。それより後ろは、有効な行に見えても、全部捨てる。is_some_and は、Some のときだけ条件を調べる。
         if seq.is_some_and(|seq| seq > last_seq) {
             break;
         }
+        // 通し番号のある行は、前の番号の次でなければならない。通し番号の無い行（ヘッダ）は、確定済みとして残す。
         if let Some(seq) = seq {
             ensure_next(last, seq)?;
             last = seq;
         }
         len += chunk.len();
     }
+    // 最後の通し番号が last_seq まで届いているか（ログが短すぎて、確定した操作が欠けていないか）を確かめる。
     ensure_reaches(last, last_seq)?;
     Ok(len)
 }
 
+// 1行の JSON から、通し番号（"seq"）を取り出す。JSON として読めなければ内部エラー。
 fn line_seq(line: &[u8]) -> Result<Option<u64>, Error> {
     let value: Value = serde_json::from_slice(line)
         .map_err(|error| Error::Internal(format!("log.ndjson の行を読めません: {error}")))?;
     Ok(value["seq"].as_u64())
 }
 
+// seq が last の次（last + 1）か。checked_add は、あふれたら None を返す足し算。違えば、欠けているか重なっているので、内部エラー。
 fn ensure_next(last: u64, seq: u64) -> Result<(), Error> {
     if last.checked_add(1) != Some(seq) {
         return Err(Error::Internal(format!(
@@ -115,6 +123,7 @@ fn ensure_next(last: u64, seq: u64) -> Result<(), Error> {
     Ok(())
 }
 
+// 確定範囲の最後の通し番号が、project.json の last_seq と同じか。
 fn ensure_reaches(last: u64, last_seq: u64) -> Result<(), Error> {
     if last != last_seq {
         return Err(Error::Internal(format!(
@@ -340,6 +349,7 @@ mod tests {
     }
 
     #[test]
+    // 1 の次が 3（2 が欠けている）。
     fn 通し番号が欠けているログは内部エラーになる() {
         let result = confirmed_log_len(b"{\"seq\":1}\n{\"seq\":3}\n", 3);
 
@@ -347,6 +357,7 @@ mod tests {
     }
 
     #[test]
+    // 1 が2回ある。
     fn 通し番号が重なっているログは内部エラーになる() {
         let result = confirmed_log_len(b"{\"seq\":1}\n{\"seq\":1}\n", 1);
 
@@ -354,6 +365,7 @@ mod tests {
     }
 
     #[test]
+    // 先頭の操作が 2（1 が欠けている）。
     fn 通し番号が1から始まらないログは内部エラーになる() {
         let result = confirmed_log_len(b"{\"seq\":2}\n", 2);
 
@@ -361,6 +373,7 @@ mod tests {
     }
 
     #[test]
+    // ログは 1 までしか無いのに、project.json は 2 まで確定したと言っている（ログの後ろが失われている）。
     fn 最後の通し番号が_last_seq_に届かないログは内部エラーになる() {
         let result = confirmed_log_len(b"{\"type\":\"header\"}\n{\"seq\":1}\n", 2);
 
