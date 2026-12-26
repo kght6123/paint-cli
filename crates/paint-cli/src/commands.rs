@@ -7,6 +7,7 @@ use paint_infra::png_codec::PngCodec;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::codec::ImageCodec;
 // 出力先の誤りを、paint-usecase の Error（入力の誤り）にするために使う。
+use paint_usecase::MAX_BYTES;
 use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::init::init;
@@ -15,8 +16,9 @@ use paint_usecase::store::Project;
 use serde_json::{Value, json};
 use std::path::Path;
 
-// --from に渡せるファイルの大きさの上限（512 MiB）。u64 は、ファイルの大きさを表す整数。巨大なファイルで、メモリを使い切らないための歯止め。
-const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+fn max_input_bytes() -> u64 {
+    u64::try_from(MAX_BYTES).unwrap_or(u64::MAX)
+}
 
 /// paint init --from <PNG>: PNG を読んで、いまのフォルダに .paint/ を作る。
 /// # Errors
@@ -24,7 +26,7 @@ const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 // 順番は、入力を読む → PNG を読む → 保存を組み立てる（一時フォルダ）→ 確定（.paint）。入力の失敗では何も作らず、保存の途中の失敗でも .paint は残らない。
 pub fn run_init(from: &Path) -> Result<(), Failure> {
     // ? は、Err ならその場で返す。エラーは From で Failure に変わる。
-    let bytes = read_file_limited(from, MAX_INPUT_BYTES)?;
+    let bytes = read_file_limited(from, max_input_bytes())?;
     // PngCodec は中身の無い型。PngCodec.decode(...) で、そのまま呼べる。
     let image = PngCodec.decode(&bytes)?;
     // Path::new(".") は、いまのフォルダ。すでに .paint があれば、ここで競合（終了コード4）になる。この時点では一時フォルダに組み立てるだけで、確定は init の最後（commit）。
@@ -96,9 +98,14 @@ pub fn run_export(out: &Path) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
-    use super::init_line;
+    use super::{init_line, max_input_bytes};
     use paint_usecase::store::{ImageRef, Project};
     use serde_json::json;
+
+    #[test]
+    fn 入力の上限は画素列の上限と同じ値から作る() {
+        assert_eq!(max_input_bytes(), 536_870_912);
+    }
 
     #[test]
     fn init_の結果の行は_blob_と大きさと版を持つ() {

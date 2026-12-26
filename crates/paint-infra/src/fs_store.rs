@@ -70,7 +70,7 @@ impl ProjectReader for FsStore {
         // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、上限なしと同じ扱いにする）。
         let limit = u64::try_from(expected_len).unwrap_or(u64::MAX);
 
-        let bytes = read_file_limited(&path, limit).map_err(blob_error)?;
+        let bytes = read_blob_file(&path, limit)?;
         check_len(&bytes, expected_len)?;
         Ok(bytes)
     }
@@ -159,6 +159,23 @@ fn check_len(bytes: &[u8], expected_len: usize) -> Result<(), Error> {
 
 // read_file_limited は、大きすぎるものと通常のファイルでないものを InvalidInput（終了コード2）で断る。blob では、保存の中身が project.json と合わないことなので、HashMismatch（終了コード5）にそろえる。見つからない（3）などは、そのまま返す。
 // if let は、形が合うときだけ中の処理をする。&error は借りるだけなので、合わなかったとき error をそのまま返せる。
+fn read_blob_file(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
+    reject_link(path)?;
+    read_file_limited(path, limit).map_err(blob_error)
+}
+
+fn reject_link(path: &Path) -> Result<(), Error> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|error| io_error(&format!("{} を調べられません", path.display()), &error))?;
+    if meta.file_type().is_symlink() {
+        return Err(Error::HashMismatch(format!(
+            "blob {} はリンクです（.paint の外を指せてしまうので読みません）",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn blob_error(error: Error) -> Error {
     if let Error::InvalidInput(message) = &error {
         return Error::HashMismatch(format!("blob を読めません: {message}"));
@@ -545,6 +562,22 @@ mod tests {
         assert!(matches!(result, Err(Error::Conflict(_))));
         assert!(dir.path().join(".paint/other").is_file());
         assert!(temp_dirs(&dir).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 外のファイルを指すリンクの_blob_は読まずにハッシュ不一致になる() {
+        let dir = TestDir::new("fs_store_blob_link");
+        let hash = "f".repeat(64);
+        let store = FsStore::create(dir.path()).expect("作れる");
+        let outside = dir.path().join("outside");
+        fs::write(&outside, [1, 2, 3, 4]).expect("書ける");
+        std::os::unix::fs::symlink(&outside, store.dir.join("blobs").join(&hash))
+            .expect("リンクを作れる");
+
+        let result = store.read_blob(&hash, 4);
+
+        assert!(matches!(&result, Err(Error::HashMismatch(m)) if m.contains("リンク")));
     }
 
     #[test]

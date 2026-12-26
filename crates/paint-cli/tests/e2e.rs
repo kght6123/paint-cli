@@ -658,3 +658,73 @@ fn blob_が通常のファイルでなければ終了コード5で何も書か�
     assert_eq!(output.status.code(), Some(5));
     assert!(!dir.file("out.png").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn blob_が外のファイルを指すリンクなら終了コード5で外を読まず何も書かない() {
+    let dir = Workdir::new("export_blob_link");
+    let init = init_sample(&dir, &sample_pixels());
+    let outside = dir.file("outside.bin");
+    fs::rename(blob_path(&dir, &init), &outside).expect("動かせる");
+    std::os::unix::fs::symlink(&outside, blob_path(&dir, &init)).expect("リンクを作れる");
+    let outside_before = fs::read(&outside).expect("読める");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(
+        error_json(&output)["error"]["message"]
+            .to_string()
+            .contains("リンク")
+    );
+    assert!(!dir.file("out.png").exists());
+    assert_eq!(fs::read(&outside).expect("読める"), outside_before);
+}
+
+#[cfg(unix)]
+#[test]
+fn init_の入力がリンクでも読める() {
+    let dir = Workdir::new("init_from_link");
+    write_png(&dir.file("real.png"), &sample_pixels());
+    std::os::unix::fs::symlink(dir.file("real.png"), dir.file("in.png")).expect("リンクを作れる");
+
+    let output = dir.paint(&["init", "--from", "in.png"]);
+
+    assert_eq!(output.status.code(), Some(0));
+}
+
+fn set_size(dir: &Workdir, width: u64, height: u64) {
+    let mut value = dir.read_json(".paint/project.json");
+    value["image"]["width"] = width.into();
+    value["image"]["height"] = height.into();
+    fs::write(dir.file(".paint/project.json"), value.to_string())
+        .unwrap_or_else(|error| panic!("書けません: {error}"));
+}
+
+#[test]
+fn project_json_の大きさが上限を超えていれば終了コード1で何も書かない() {
+    let dir = Workdir::new("export_size_over");
+    init_sample(&dir, &sample_pixels());
+    set_size(&dir, 16384, 8193);
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error_json(&output)["error"]["kind"], "internal");
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+fn project_json_の幅か高さが0なら終了コード1で何も書かない() {
+    let dir = Workdir::new("export_size_zero");
+    init_sample(&dir, &sample_pixels());
+
+    for (width, height) in [(0, 3), (4, 0), (0, 0)] {
+        set_size(&dir, width, height);
+
+        let output = dir.paint(&["export", "out.png"]);
+
+        assert_eq!(output.status.code(), Some(1), "{width}x{height}");
+        assert!(!dir.file("out.png").exists());
+    }
+}

@@ -240,10 +240,11 @@ mod tests {
         let mut project = project_for(&[0; 8]);
         project.image.width = 16384;
         project.image.height = 8192;
-        let source = source(project, &[0; 8]);
+        let source = source(project, &[1; 8]);
 
-        let _ = export(&source, &FakeCodec);
+        let result = export(&source, &FakeCodec);
 
+        assert!(matches!(result, Err(Error::HashMismatch(_))));
         assert_eq!(source.asked_len.get(), Some(536_870_912));
     }
 
