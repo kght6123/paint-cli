@@ -661,6 +661,7 @@ fn blob_が通常のファイルでなければ終了コード5で何も書か�
 
 #[cfg(unix)]
 #[test]
+// blob を .paint の外（outside.bin）に動かし、元の場所からリンクを張る。外のファイルは正しい画素なので、リンクを許していれば export が成功してしまう。断られ、外のファイルも変わらない。
 fn blob_が外のファイルを指すリンクなら終了コード5で外を読まず何も書かない() {
     let dir = Workdir::new("export_blob_link");
     let init = init_sample(&dir, &sample_pixels());
@@ -683,6 +684,7 @@ fn blob_が外のファイルを指すリンクなら終了コード5で外を�
 
 #[cfg(unix)]
 #[test]
+// --from の入力側は、利用者が選ぶファイルなので、リンクでも読んでよい。
 fn init_の入力がリンクでも読める() {
     let dir = Workdir::new("init_from_link");
     write_png(&dir.file("real.png"), &sample_pixels());
@@ -693,6 +695,7 @@ fn init_の入力がリンクでも読める() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+// project.json の image の幅と高さを書き換える。
 fn set_size(dir: &Workdir, width: u64, height: u64) {
     let mut value = dir.read_json(".paint/project.json");
     value["image"]["width"] = width.into();
@@ -702,6 +705,7 @@ fn set_size(dir: &Workdir, width: u64, height: u64) {
 }
 
 #[test]
+// 16384×8193×4 は、上限（512 MiB）より 1 行ぶん大きい。blob を読む前に、内部エラー（1）で断る。
 fn project_json_の大きさが上限を超えていれば終了コード1で何も書かない() {
     let dir = Workdir::new("export_size_over");
     init_sample(&dir, &sample_pixels());
@@ -715,6 +719,7 @@ fn project_json_の大きさが上限を超えていれば終了コード1で何
 }
 
 #[test]
+// 幅だけ 0、高さだけ 0、両方 0。for は、組を順に取り出して繰り返す。blob の長さは合わないが、それを見る前に、大きさが不正として内部エラー（1）になる。
 fn project_json_の幅か高さが0なら終了コード1で何も書かない() {
     let dir = Workdir::new("export_size_zero");
     init_sample(&dir, &sample_pixels());

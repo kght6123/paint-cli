@@ -16,6 +16,8 @@ use paint_usecase::store::Project;
 use serde_json::{Value, json};
 use std::path::Path;
 
+// --from に渡せる PNG ファイルの大きさの上限。
+// --from に渡せる PNG ファイルの大きさの上限。意味は MAX_BYTES（画素列＝幅×高さ×4 の上限）とは違うが、同じ 512 MiB にそろえる。値は MAX_BYTES から作り、2か所に同じ数を書かない。u64::try_from は、usize を u64 に直す（入らなければ最大値）。const では try_from を使えないので、関数にしている。
 fn max_input_bytes() -> u64 {
     u64::try_from(MAX_BYTES).unwrap_or(u64::MAX)
 }
@@ -103,6 +105,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    // 536_870_912 は 512 × 1024 × 1024。
     fn 入力の上限は画素列の上限と同じ値から作る() {
         assert_eq!(max_input_bytes(), 536_870_912);
     }

@@ -64,7 +64,7 @@ impl Drop for FsStore {
 
 // 読む約束（usecase が決めた）を、ファイルで実装する。
 impl ProjectReader for FsStore {
-    // blob_path で名前を確かめ（project.json が書き換えられていても、.paint の外は読まない）、read_file_limited で「通常のファイルか」と「あるべき長さを超えないか」を見ながら読み、check_len で長さが合うかを確かめる。
+    // blob_path で名前を確かめ（project.json が書き換えられていても、.paint の外は読まない）、reject_link でリンクを断り、read_file_limited で「通常のファイルか」と「あるべき長さを超えないか」を見ながら読み、check_len で長さが合うかを確かめる。
     fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
         let path = blob_path(&self.dir, hash)?;
         // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、上限なしと同じ扱いにする）。
@@ -159,11 +159,13 @@ fn check_len(bytes: &[u8], expected_len: usize) -> Result<(), Error> {
 
 // read_file_limited は、大きすぎるものと通常のファイルでないものを InvalidInput（終了コード2）で断る。blob では、保存の中身が project.json と合わないことなので、HashMismatch（終了コード5）にそろえる。見つからない（3）などは、そのまま返す。
 // if let は、形が合うときだけ中の処理をする。&error は借りるだけなので、合わなかったとき error をそのまま返せる。
+// blob を読む。リンクは先に断り、そのあと上限つきで読む。
 fn read_blob_file(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
     reject_link(path)?;
     read_file_limited(path, limit).map_err(blob_error)
 }
 
+// blob がリンク（シンボリックリンク）なら HashMismatch（終了コード5）で断る。fs::metadata はリンクの先を見てしまうので、リンクそのものを見る fs::symlink_metadata を使う。リンクを許すと、blob が .paint の外のファイルを指して、その中身を読めてしまう。--from の入力は、利用者が自分で選ぶファイルなので、リンクでも読む。
 fn reject_link(path: &Path) -> Result<(), Error> {
     let meta = fs::symlink_metadata(path)
         .map_err(|error| io_error(&format!("{} を調べられません", path.display()), &error))?;
@@ -566,6 +568,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    // 外のファイルは、長さも中身も正しい blob のように見える。リンクを許していれば読めてしまうが、断られる。
     fn 外のファイルを指すリンクの_blob_は読まずにハッシュ不一致になる() {
         let dir = TestDir::new("fs_store_blob_link");
         let hash = "f".repeat(64);

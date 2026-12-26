@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    // let _ = ... は、結果を使わない印。ここでは、偽の blob の長さが合わず失敗してもよく、読みに行ったこと（asked_len）だけを見る。
+    // 上限ちょうどは、断らずに blob を読みに行く（asked_len が入る）。偽の blob は、project.json のハッシュと違う中身（[1; 8]）なので、読んだあとのハッシュで HashMismatch になる。内部エラー（上限超え）にはならない。> を >= にすると、ここで内部エラーになって落ちる。
     fn 上限ちょうどの大きさの_project_json_はblobを読みに行く() {
         let mut project = project_for(&[0; 8]);
         project.image.width = 16384;
