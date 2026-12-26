@@ -3,6 +3,7 @@ mod effect;
 
 // pub mod は、外（tests/ や main.rs）からも使えるモジュール。
 pub mod check;
+pub mod guards;
 pub mod names;
 
 // { } で、同じ場所から2つの名前をまとめて読む。
@@ -24,6 +25,12 @@ type SourceCheck = fn(&str, &str) -> Result<Vec<Violation>, syn::Error>;
 pub fn check_dir(root: &Path) -> io::Result<Vec<Violation>> {
     // false は、tests/ の中を見ない（テストは宣言の順番の対象外）。
     scan(root, false, check_source)
+}
+
+/// # Errors
+/// ディレクトリやファイルを読めなかったときに返す。
+pub fn check_guards(root: &Path) -> io::Result<Vec<Violation>> {
+    scan(root, true, guards::check_guards)
 }
 
 /// # Errors
@@ -73,6 +80,7 @@ fn rust_files(dir: &Path, with_tests: bool) -> io::Result<Vec<PathBuf>> {
         // && は「かつ」。is_none_or(条件) は、値が無いか、あれば条件を満たすか。target（ビルドの置き場）は飛ばす。
         // target は飛ばす。tests/ は、with_tests が false のときだけ飛ばす。
         if path.is_dir()
+            && !path.ends_with("tests/data")
             && path
                 .file_name()
                 .is_none_or(|name| name != "target" && (with_tests || name != "tests"))

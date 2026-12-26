@@ -82,7 +82,7 @@ fn is_japanese(c: char) -> bool {
 
 // 属性のパスの最後の名前が test で終わるか、rstest か test_case ならテスト関数。
 // #[test]・#[tokio::test]・#[tokio_test]・#[rstest]・#[test_case(..)] が当てはまる。last() は並びの最後の1つ。
-fn is_test_fn(attrs: &[Attribute]) -> bool {
+pub(crate) fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         let last = attr.path().segments.last();
         last.is_some_and(|segment| {

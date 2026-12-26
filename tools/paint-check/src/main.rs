@@ -1,6 +1,6 @@
 // paint_check は、同じパッケージの lib.rs（ライブラリ側）。パッケージ名の - は _ になる。
 use paint_check::check::Violation;
-use paint_check::{check_dir, check_test_names};
+use paint_check::{check_dir, check_guards, check_test_names};
 // env は、実行時の引数や環境変数を扱うモジュール。
 use std::env;
 // io は入出力のモジュール。io::Error は入出力の失敗を表す型。
@@ -20,10 +20,10 @@ fn main() -> ExitCode {
     // as_deref() は、Option<String> を Option<&str>（借りた文字）にする。
     // パターンの中の | は「どちらか」。None（引数なし）か、order か names なら検査を流す。
     let result = match mode.as_deref() {
-        None | Some("order" | "names") => run(mode.as_deref(), &repo),
+        None | Some("order" | "names" | "guards") => run(mode.as_deref(), &repo),
         // io::Error::other(文) は、自分で決めた文を持つ io のエラーを作る。知らない引数は、ここで失敗にする。
         Some(other) => Err(io::Error::other(format!(
-            "使い方: paint-check [order|names]（知らない引数: {other}）"
+            "使い方: paint-check [order|names|guards]（知らない引数: {other}）"
         ))),
     };
     // 結果を、画面に出す文の並びにそろえる。Ok なら違反を1件1行、Err なら失敗を1行。
@@ -55,14 +55,17 @@ fn run(mode: Option<&str>, repo: &Path) -> io::Result<Vec<Violation>> {
     let tools = repo.join("tools").canonicalize()?;
     let mut found = Vec::new();
 
-    // Option<&str> どうしは != で比べられる。names のときだけ、順番の検査を飛ばす。
-    if mode != Some("names") {
-        // extend は、別の並びの中身を全部足す。
+    // mode が None なら、3つとも流す。Some(名前) なら、その検査だけ。
+    if mode.is_none_or(|m| m == "order") {
         found.extend(check_dir(&crates)?);
     }
-    if mode != Some("order") {
+    if mode.is_none_or(|m| m == "names") {
         found.extend(check_test_names(&crates)?);
         found.extend(check_test_names(&tools)?);
+    }
+    if mode.is_none_or(|m| m == "guards") {
+        found.extend(check_guards(&crates)?);
+        found.extend(check_guards(&tools)?);
     }
 
     Ok(found)
