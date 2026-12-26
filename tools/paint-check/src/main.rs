@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 // cargo run -p paint-check で動く。引数なしなら、宣言の順番・テスト名・抜け道の3つの検査をすべて流す。
 // 引数 order なら順番だけ、names ならテスト名だけ、guards なら抜け道だけ。違反があれば終了コード 1。
+// 引数 pr --base <ref> は、PR の差分の検査（引数なしの全体実行には入れない）。
 fn main() -> ExitCode {
     // args() は引数を順に出す。nth(1) は1番目（0番目は自分の名前）で、Option（無いかもしれない値）。
     let mode = env::args().nth(1);
@@ -77,14 +78,20 @@ fn run(mode: Option<&str>, repo: &Path) -> io::Result<Vec<Violation>> {
     Ok(found)
 }
 
+// pr の検査を流す。cargo run -p paint-check -- pr --base <ref>。引数なしの全体実行には入れない（CI の PR でだけ流す）。
+// 人が付けたラベルは、環境変数 PAINT_PR_LABELS にカンマ区切りで渡す。
+// 赤になるものは説明と付けるラベル名を標準エラーに、ラベルで通したものは標準出力に出す。
 fn run_pr(repo: &Path) -> ExitCode {
+    // skip(2) は、先頭の2つ（自分の名前と pr）を飛ばす。
     let args: Vec<String> = env::args().skip(2).collect();
+    // split(',') はカンマで区切る。filter は条件に合うものだけ残す。ここでは、空のラベルを除く。
     let labels: Vec<String> = env::var("PAINT_PR_LABELS")
         .unwrap_or_default()
         .split(',')
         .map(|label| label.trim().to_string())
         .filter(|label| !label.is_empty())
         .collect();
+    // as_slice() は Vec を [T]（並びの借り）として見る。[flag, base] は、ちょうど2つの並びのパターン。if flag == ... は、条件が合うときだけその枝に入る（ガード）。
     let base = match args.as_slice() {
         [flag, base] if flag == "--base" => base,
         _ => {
@@ -93,9 +100,11 @@ fn run_pr(repo: &Path) -> ExitCode {
         }
     };
 
+    // Ok なら、ラベルで通したものと、赤のものを出す。Err（git を動かせないなど）は、失敗として出す。
     match check_pr(repo, base, &labels) {
         Ok(report) => {
             for finding in &report.labeled {
+                // println! は標準出力に1行出す。
                 println!("ラベル {} で通しました: {}", finding.label, finding.message);
             }
             for finding in &report.failed {

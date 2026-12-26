@@ -1,30 +1,40 @@
 use crate::names::is_test_fn;
+// BTreeSet は、重複しない値を、並べ替えて持つ集まり。2つの集まりの差（difference）を取れる。
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
+// Command は、外のプログラム（ここでは git）を動かす。paint-check は検査ツールなので、git を呼んでよい（domain ではない）。
 use std::process::Command;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ImplItemFn, ItemFn, TraitItemFn, parse_file};
 
+// 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
 const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml";
+// PR の追加行の上限。ハーネス設計の「PR 300行」。
 const MAX_ADDED_LINES: usize = 300;
 
+// 見つけたもの1件。message は説明、label は通すために人が付けるラベル名。'static は、プログラムの最後まで生きる文字（直接書いた文字）。
 pub struct Finding {
     pub message: String,
     pub label: &'static str,
 }
 
+// 結果。failed はラベルが無くて赤になるもの、labeled はラベルがあって通したもの。
 pub struct PrReport {
     pub failed: Vec<Finding>,
     pub labeled: Vec<Finding>,
 }
 
+// git を呼ぶための入れ物。repo は git を動かす場所、base は比べる元（merge-base の commit）。'a は、repo を借りている間の名前（ライフタイム）。
 struct Git<'a> {
     repo: &'a Path,
     base: String,
 }
 
+// <'_> は、ライフタイムを書かずに省く書き方。
 impl Git<'_> {
+    // git に引数を渡して動かし、標準出力の文字を返す。失敗（終了コードが 0 でない）なら、git のエラー文を持つ Err。
+    // output() は、終わるまで待って、出力をまとめて返す。from_utf8_lossy は、文字として読めない部分があっても止まらず読む。
     fn run(&self, args: &[&str]) -> io::Result<String> {
         let output = Command::new("git")
             .current_dir(self.repo)
@@ -39,17 +49,20 @@ impl Git<'_> {
         }
     }
 
+    // ある commit の、あるファイルの中身。無ければ（新しいファイルなど）空の文字。unwrap_or_default() は、Err なら空にする。
     fn show(&self, rev: &str, path: &str) -> String {
         self.run(&["show", &format!("{rev}:{path}")])
             .unwrap_or_default()
     }
 
+    // ある commit にあるファイルの一覧（ls-tree）。
     fn files(&self, rev: &str) -> io::Result<Vec<String>> {
         let listed = self.run(&["ls-tree", "-r", "--name-only", rev])?;
 
         Ok(listed.lines().map(str::to_string).collect())
     }
 
+    // base...HEAD の差分。option は --name-only（ファイル名だけ）か -U0（前後の行なしの差分）。base...HEAD は、2つの共通の祖先から HEAD までの変更だけを見る。
     fn diff(&self, option: &str) -> io::Result<String> {
         let range = format!("{}...HEAD", self.base);
 
@@ -58,10 +71,12 @@ impl Git<'_> {
 }
 
 #[derive(Default)]
+// #[test] の関数の数を数える。derive(Default) で、count は 0 から始まる。
 struct TestCounter {
     count: usize,
 }
 
+// 属性の並びに #[test] の仲間があれば、1つ数える。is_test_fn は names.rs と同じ判定（tokio::test なども含む）。
 impl TestCounter {
     fn add(&mut self, attrs: &[Attribute]) {
         if is_test_fn(attrs) {
@@ -70,6 +85,7 @@ impl TestCounter {
     }
 }
 
+// Visit と 'ast の説明は check.rs。fn・impl のメソッド・trait のメソッドを、中の fn も含めてたどる。
 impl<'ast> Visit<'ast> for TestCounter {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         self.add(&node.attrs);
@@ -87,9 +103,13 @@ impl<'ast> Visit<'ast> for TestCounter {
     }
 }
 
+// PR の差分を検査する。base は比べる元の ref（ブランチ名など）、labels は人が付けたラベル。
+// 4つの検査を順に流し、ラベルがあるものは labeled、無いものは failed に分ける。
 /// # Errors
 /// git を動かせなかったとき（base が無い、git が無いなど）に返す。
 pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrReport> {
+    // merge-base は、base と HEAD の共通の祖先。ここから HEAD までが、このPRの変更。
+    // Git { ... }.run(...) は、値を作ってすぐメソッドを呼ぶ書き方。
     let merge_base = Git {
         repo,
         base: String::new(),
@@ -111,6 +131,7 @@ pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrRepo
     findings.extend(test_count_finding(&git)?);
     findings.extend(dependency_finding(&git, &changed)?);
 
+    // partition は、条件に合うものと合わないものの2つの Vec に分ける。条件は「その検査のラベルを人が付けているか」。
     let (labeled, failed) = findings
         .into_iter()
         .partition(|finding| labels.iter().any(|label| label == finding.label));
@@ -118,12 +139,16 @@ pub fn check_pr(repo: &Path, base: &str, labels: &[String]) -> io::Result<PrRepo
     Ok(PrReport { failed, labeled })
 }
 
+// 検査の設定を触っていないか。設定ファイルの名前、ルート Cargo.toml の [workspace.lints]、acceptance.json の passes 以外。
+// then(|| ...) は、条件が true のときだけ Some(値) にする。|| は引数なしのクロージャ。
 fn config_finding(git: &Git, changed: &[String]) -> Option<Finding> {
     let mut hits: Vec<String> = changed
         .iter()
         .filter(|path| is_config_path(path))
         .cloned()
         .collect();
+    // touched は、そのファイルが変わっていて、かつ中身（lines で整えたあと）が base と HEAD で違うか。
+    // fn(&str) -> Vec<String> は「文字を受けて行の並びを返す関数」の型。
     let touched = |path: &str, lines: fn(&str) -> Vec<String>| {
         changed.iter().any(|name| name == path)
             && lines(&git.show(&git.base, path)) != lines(&git.show("HEAD", path))
@@ -142,6 +167,7 @@ fn config_finding(git: &Git, changed: &[String]) -> Option<Finding> {
     })
 }
 
+// PR が大きすぎないか。
 fn size_finding(git: &Git) -> io::Result<Option<Finding>> {
     let added = count_added(&git.diff("-U0")?);
 
@@ -153,6 +179,7 @@ fn size_finding(git: &Git) -> io::Result<Option<Finding>> {
     }))
 }
 
+// テストの数が減っていないか。
 fn test_count_finding(git: &Git) -> io::Result<Option<Finding>> {
     let before = count_tests(git, &git.base)?;
     let after = count_tests(git, "HEAD")?;
@@ -163,6 +190,8 @@ fn test_count_finding(git: &Git) -> io::Result<Option<Finding>> {
     }))
 }
 
+// 新しい依存を足していないか。Cargo.toml が変わっていなければ、調べずに None。
+// difference は、after にあって before に無い名前。
 fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> {
     if !changed.iter().any(|path| is_cargo_toml(path)) {
         return Ok(None);
@@ -177,6 +206,7 @@ fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Findin
     }))
 }
 
+// このパスが、検査の設定ファイルか。rsplit('/').next() は、最後の / の後ろ（ファイル名）。
 fn is_config_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
 
@@ -186,10 +216,12 @@ fn is_config_path(path: &str) -> bool {
         || path.contains("/tests/golden/")
 }
 
+// ファイル名が Cargo.toml か。
 fn is_cargo_toml(path: &str) -> bool {
     path.rsplit('/').next() == Some("Cargo.toml")
 }
 
+// Cargo.toml の [workspace.lints...] の中の行（コメントと空行を除く）。ほかの場所の変更では変わらない。
 fn lints_lines(text: &str) -> Vec<String> {
     let mut in_lints = false;
     let mut lines = Vec::new();
@@ -206,6 +238,7 @@ fn lints_lines(text: &str) -> Vec<String> {
     lines
 }
 
+// acceptance.json の行。"passes": true/false を同じ印に置き換えるので、passes だけの変更では base と HEAD が同じになる。
 fn criteria_lines(text: &str) -> Vec<String> {
     text.lines()
         .map(|line| {
@@ -217,6 +250,7 @@ fn criteria_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+// -U0 の差分から、数える対象の追加行を数える。+++ b/パス の行でファイル名を覚え、+ で始まる行を数える。
 fn count_added(diff: &str) -> usize {
     let mut path = "";
     let mut added = 0;
@@ -235,6 +269,8 @@ fn count_added(diff: &str) -> usize {
     added
 }
 
+// 数える行か。tests/ と docs/・Cargo.lock・.md・.json のファイルは数えない。空行と、コメントだけの行（.rs は //、ほかは #）も数えない。
+// #[cfg(test)] や #[test] の中の行は、見分けにくいので数えている。
 fn is_counted(path: &str, text: &str) -> bool {
     let trimmed = text.trim();
     let comment = if path.ends_with(".rs") { "//" } else { "#" };
@@ -248,6 +284,8 @@ fn is_counted(path: &str, text: &str) -> bool {
     !skipped_path && !trimmed.is_empty() && !trimmed.starts_with(comment)
 }
 
+// ある commit の #[test] の数。crates/ と tools/paint-check/ の .rs を、syn で木にして数える（文字列の中の #[test] は数えない）。
+// 読めないファイルは数えない。
 fn count_tests(git: &Git, rev: &str) -> io::Result<usize> {
     let mut counter = TestCounter::default();
 
@@ -264,6 +302,7 @@ fn count_tests(git: &Git, rev: &str) -> io::Result<usize> {
     Ok(counter.count)
 }
 
+// ある commit の、すべての Cargo.toml に出てくる依存の名前。
 fn dependency_names(git: &Git, rev: &str) -> io::Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
 
@@ -276,6 +315,8 @@ fn dependency_names(git: &Git, rev: &str) -> io::Result<BTreeSet<String>> {
     Ok(names)
 }
 
+// Cargo.toml の中身から、依存の名前を取り出す。[dependencies] [dev-dependencies] [build-dependencies] [workspace.dependencies] と、[dependencies.名前] の形を見る。
+// 名前は、行の最初の =・.・空白の手前（serde.workspace = true でも serde）。名前に使えない文字があれば、依存の行ではないとして飛ばす。
 fn names_in(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut in_deps = false;

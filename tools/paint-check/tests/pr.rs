@@ -1,15 +1,20 @@
+// PR の差分の検査のテスト。一時フォルダに本物の git リポジトリを作り、base（main）と HEAD（feature）を commit して検査する。
 use paint_check::pr::{PrReport, check_pr};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// ルートの Cargo.toml の見本。依存の表（serde）と [workspace.lints] を持つ。
 const ROOT_CARGO: &str = "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\nserde = \"1\"\n\n[workspace.lints.clippy]\ndbg_macro = \"deny\"\n";
+// acceptance.json の見本。1行に passes がある。
 const ACCEPTANCE: &str =
     "{\n  \"criteria\": [\n    {\"id\": \"A1\", \"text\": \"x\", \"passes\": false}\n  ]\n}\n";
 
+// 一時の git リポジトリ。new で、base を main に commit し、feature ブランチに head を commit する。Drop で、失敗しても消す。
 struct TempRepo(PathBuf);
 
 impl TempRepo {
+    // label は、テストごとに別のフォルダにするための名前。base と head は (ファイル名, 中身) の並び。
     fn new(label: &str, base: &[(&str, &str)], head: &[(&str, &str)]) -> Self {
         let root =
             std::env::temp_dir().join(format!("paint-check-pr-{label}-{}", std::process::id()));
@@ -31,6 +36,7 @@ impl TempRepo {
         &self.0
     }
 
+    // git を動かす。失敗したら、そのテストを失敗させる（テストの補助なので、unwrap_or_else で panic!）。
     fn git(&self, args: &[&str]) {
         let status = Command::new("git")
             .current_dir(&self.0)
@@ -59,21 +65,25 @@ impl Drop for TempRepo {
     }
 }
 
+// 検査を流して結果を返す。labels は、人が付けたことにするラベル。
 fn run(repo: &TempRepo, labels: &[&str]) -> PrReport {
     let labels: Vec<String> = labels.iter().map(ToString::to_string).collect();
 
     check_pr(repo.path(), "main", &labels).unwrap_or_else(|error| panic!("検査できません: {error}"))
 }
 
+// 赤になったものの、付けるべきラベルの並び。
 fn labels_of(report: &PrReport) -> Vec<&str> {
     report.failed.iter().map(|finding| finding.label).collect()
 }
 
+// text を count 行並べた文字。大きい差分を作るのに使う。
 fn lines(count: usize, text: &str) -> String {
     format!("{}\n", vec![text; count].join("\n"))
 }
 
 #[test]
+// 設定にも依存にも触れない、小さな変更。
 fn 何も触らなければ通る() {
     let repo = TempRepo::new(
         "clean",
@@ -88,6 +98,7 @@ fn 何も触らなければ通る() {
 }
 
 #[test]
+// 設定ファイルの名前ごとに、1つずつ別のリポジトリで試す。
 fn 検査の設定ファイルを触ると赤() {
     for name in [
         "clippy.toml",
@@ -109,6 +120,7 @@ fn 検査の設定ファイルを触ると赤() {
 }
 
 #[test]
+// ラベルがあれば failed は空で、labeled に入る（main が標準出力に出す）。
 fn 設定の変更はラベルで通り_通したことが分かる() {
     let repo = TempRepo::new(
         "config-label",
@@ -124,6 +136,7 @@ fn 設定の変更はラベルで通り_通したことが分かる() {
 }
 
 #[test]
+// ラベルは検査ごとに別。allow-large-pr では設定の変更は通らない。
 fn 別のラベルでは通らない() {
     let repo = TempRepo::new(
         "wrong-label",
@@ -137,6 +150,7 @@ fn 別のラベルでは通らない() {
 }
 
 #[test]
+// deny を allow に変える。
 fn ルートの_cargo_toml_の_workspace_lints_を変えると赤() {
     let changed = ROOT_CARGO.replace("deny", "allow");
     let repo = TempRepo::new(
@@ -151,6 +165,7 @@ fn ルートの_cargo_toml_の_workspace_lints_を変えると赤() {
 }
 
 #[test]
+// [workspace] の members とコメントだけの変更は、lints ではないので通る。
 fn ルートの_cargo_toml_の_lints_以外やコメントの変更は通る() {
     let changed = ROOT_CARGO.replace(
         "members = [\"crates/*\"]",
@@ -168,6 +183,7 @@ fn ルートの_cargo_toml_の_lints_以外やコメントの変更は通る() {
 }
 
 #[test]
+// passes を false から true にするだけなら通る。text を変えれば赤。
 fn acceptance_の_passes_だけの変更は通り_ほかの変更は赤() {
     let passed = ACCEPTANCE.replace("false", "true");
     let reworded = ACCEPTANCE.replace("\"text\": \"x\"", "\"text\": \"y\"");
@@ -187,6 +203,7 @@ fn acceptance_の_passes_だけの変更は通り_ほかの変更は赤() {
 }
 
 #[test]
+// 301行は赤、300行は通る。
 fn 追加が300行を超えると赤で_300行ちょうどは通る() {
     let over = TempRepo::new(
         "large",
@@ -207,6 +224,7 @@ fn 追加が300行を超えると赤で_300行ちょうどは通る() {
 }
 
 #[test]
+// コメント・空行・tests/・docs/・.md・.json・Cargo.lock は、400行ずつ足しても数えない。
 fn コメントと空行とテストとドキュメントは大きさに数えない() {
     let comments = lines(400, "// 説明");
     let blanks = "\n".repeat(400);
@@ -230,6 +248,7 @@ fn コメントと空行とテストとドキュメントは大きさに数え�
 }
 
 #[test]
+// allow-large-pr があれば通る。
 fn 大きい_pr_はラベルで通る() {
     let repo = TempRepo::new(
         "large-label",
@@ -244,6 +263,7 @@ fn 大きい_pr_はラベルで通る() {
 }
 
 #[test]
+// base に2件、HEAD に1件で赤。文字列の中の #[test] は数えない。
 fn テストの数が減ると赤で_増えたり同じなら通る() {
     let two = "#[test]\nfn a() {}\n#[test]\nfn b() {}\nconst S: &str = \"#[test]\";\n";
     let one = "#[test]\nfn a() {}\n";
@@ -274,6 +294,7 @@ fn テストの数が減ると赤で_増えたり同じなら通る() {
 }
 
 #[test]
+// [dependencies]・[dev-dependencies]・[build-dependencies]・[dependencies.名前] の4つの形。
 fn 新しい依存を足すと赤() {
     let base = "[package]\nname = \"a\"\n\n[dependencies]\nserde.workspace = true\n";
     for added in [
@@ -296,6 +317,7 @@ fn 新しい依存を足すと赤() {
 }
 
 #[test]
+// [workspace.dependencies] に rand を足す。
 fn ワークスペースの依存表に足しても赤で_ラベルなら通る() {
     let head = ROOT_CARGO.replace("serde = \"1\"\n", "serde = \"1\"\nrand = \"0.8\"\n");
     let repo = TempRepo::new(
@@ -312,6 +334,7 @@ fn ワークスペースの依存表に足しても赤で_ラベルなら通る(
 }
 
 #[test]
+// serde は base の時点でどこかにある名前なので、新しい依存ではない。
 fn すでにある依存を別のクレートが使うだけなら通る() {
     let a = "[package]\nname = \"a\"\n\n[dependencies]\nserde.workspace = true\n";
     let b = "[package]\nname = \"b\"\n\n[dependencies]\nserde.workspace = true\n";
@@ -327,6 +350,7 @@ fn すでにある依存を別のクレートが使うだけなら通る() {
 }
 
 #[test]
+// 設定とサイズの両方に当たり、allow-config だけ付けると、サイズだけが赤で残る。
 fn 複数の違反はラベルごとに分かれる() {
     let head = [
         ("clippy.toml", "a = 1\n"),
@@ -341,6 +365,7 @@ fn 複数の違反はラベルごとに分かれる() {
 }
 
 #[test]
+// 存在しない ref は Err（git の失敗）。
 fn 基準の_ref_が無ければ失敗する() {
     let repo = TempRepo::new("no-base", &[("a.txt", "1\n")], &[("b.txt", "1\n")]);
 
@@ -350,6 +375,7 @@ fn 基準の_ref_が無ければ失敗する() {
 }
 
 #[test]
+// CARGO_BIN_EXE_paint-check は、ビルドした paint-check の実行ファイルの場所。--base 無しは終了コード 1。
 fn base_の指定が無い呼び出しは使い方を出して失敗する() {
     let output = Command::new(env!("CARGO_BIN_EXE_paint-check"))
         .arg("pr")
