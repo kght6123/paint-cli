@@ -137,10 +137,26 @@ impl GuardChecker {
             _ => return,
         };
 
-        if body.delimiter() == Delimiter::Bracket
-            && let Ok(meta) = parse2::<Meta>(body.stream())
-        {
-            self.check_meta(line, &meta);
+        if body.delimiter() != Delimiter::Bracket {
+            return;
+        }
+        // 読めたときは、ふつうの属性と同じ check_meta。読めなかったとき（#[ignore = $r] の $r のように、マクロの変数が入って Meta にならない形）は、読めないことを理由に通さず、
+        // 最初の名前が allow・ignore・cfg_attr・expect なら違反にする（読めるようにする前と同じ見方）。
+        // into_iter().next() は先頭の字句だけ取る。any(|word| name == word) は、並びのどれかと名前が同じか。
+        match parse2::<Meta>(body.stream()) {
+            Ok(meta) => self.check_meta(line, &meta),
+            Err(_) => {
+                if let Some(TokenTree::Ident(name)) = body.stream().into_iter().next()
+                    && ["allow", "ignore", "cfg_attr", "expect"]
+                        .iter()
+                        .any(|word| name == word)
+                {
+                    self.report(
+                        line,
+                        format!("マクロの中の #[{name}] は使えません（コードを直してください）"),
+                    );
+                }
+            }
         }
     }
 }
