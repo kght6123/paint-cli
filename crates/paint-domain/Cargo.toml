@@ -1,0 +1,9 @@
+# 設定は paint-cli/Cargo.toml と同じ。[dependencies] が無い = 自作のほかのクレートには依存しない。
+[package]
+name = "paint-domain"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true

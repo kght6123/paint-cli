@@ -1,0 +1,23 @@
+# [package] は、このクレート1つ分の情報。name はクレートの名前。
+[package]
+name = "paint-cli"
+# x.workspace = true は、ルートの Cargo.toml の [workspace.package] の値を使う。
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+# [lints] の workspace = true は、ルートの [workspace.lints]（検査の設定）をそのまま使う。
+[lints]
+workspace = true
+
+# [[bin]] は実行ファイルの設定。name がコマンド名（paint）、path が入口のファイル。
+[[bin]]
+name = "paint"
+path = "src/main.rs"
+
+# [dependencies] は、このクレートが使ってよいクレート。ここに書いた向きだけ依存できる。
+# 全体を組み立てる場所なので web と infra を使う。clap は引数を読む。
+[dependencies]
+clap.workspace = true
+paint-infra.workspace = true
+paint-web.workspace = true
