@@ -22,9 +22,11 @@ crates/
   paint-cli       引数とJSON出力。全部を組み立てる場所
 
 paint-cli ──→ paint-web ──→ paint-usecase ──→ paint-domain
-    └───────→ paint-infra ─────┘
+    ├───────→ paint-infra ─────┤
+    └──────────────────────────┘
 ```
 
+- `paint-cli` は `paint-usecase` を直接使ってよい。コマンドの呼び出しと、エラーの種類を終了コードに変えるため
 - `Cargo.toml` に書いていないクレートは使えないので、逆向きの依存はコンパイルエラーになる
 - `paint-domain` が使ってよい外部のクレートは、`tiny-skia` や `libm` のような計算だけのもの。ファイルや通信に触れるものは入れない
 - `cargo metadata` で依存の一覧を許可表と比べるテストを置く。`paint-domain` の外部のクレートも、この表で見る
