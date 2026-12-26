@@ -100,12 +100,16 @@ pub fn run_export(out: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+/// --bbox の値 x,y,w,h（カンマで区切った 4 つの 0 以上の整数）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
 /// # Errors
+/// 4 つの整数でないとき。
 pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
+    // .split(',') は、カンマで区切る。map(parse) で 1 つずつ整数にし、collect で Result の Vec にまとめる（1 つでも失敗すれば全体が Err）。
     let parts: Result<Vec<u32>, _> = text
         .split(',')
         .map(|part| part.trim().parse::<u32>())
         .collect();
+    // [x, y, w, h] は、長さがちょうど 4 の並びだけに合う形（スライスのパターン）。
     match parts.as_deref() {
         Ok([x, y, w, h]) => Ok(Bbox {
             h: *h,
@@ -119,17 +123,24 @@ pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
     }
 }
 
+/// --sampling の値（lanczos か nearest）を読む。clap の value_parser として使う。
 /// # Errors
+/// 知らない名前のとき。
 pub fn parse_sampling(text: &str) -> Result<Sampling, String> {
     Sampling::from_name(text)
         .ok_or_else(|| format!("lanczos か nearest を指定してください（受け取った値: {text}）"))
 }
 
+/// paint view --bbox x,y,w,h --scale S: 画像の一部を切り出して拡大・縮小し、.paint/views/ に vp-XXXX.png と vp-XXXX.json を書く。
+/// プロジェクト（project.json・log.ndjson・blobs）は書き換えない（project_revision は上がらない）。
 /// # Errors
+/// .paint が無い・blob が無い（3）、bbox・倍率・上限の誤り（2）、blob の長さか中身が合わない（5）、ロックを取れない（4）、読めない・書けない（1）。
+// 読むだけなので、export と同じ読む側（FsReader）で開く。共有ロックを持ったまま、記録は views の中にだけ書く。同じ FsReader が、読む約束と記録の約束の両方を満たす。
 pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
     let store = FsReader::open(Path::new("."))?;
     let saved = view(&store, &PngCodec, &store, request)?;
 
+    // 標準出力の 1 行は、記録（vp-XXXX.json）と同じ内容。
     println!("{}", view_json(&saved.id, &saved.info));
     Ok(())
 }
