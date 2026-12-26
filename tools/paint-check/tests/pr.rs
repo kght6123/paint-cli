@@ -454,3 +454,88 @@ fn base_にハイフン始まりを渡した呼び出しは使い方を出して
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("使い方: paint-check pr --base"));
 }
+
+#[test]
+fn 日本語のファイル名の設定ファイルも見つかる() {
+    let repo = TempRepo::new(
+        "jp-config",
+        &[("a.txt", "1\n")],
+        &[
+            (".github/ワークフロー.yml", "a = 1\n"),
+            ("tests/golden/画像.png", "x\n"),
+        ],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-config"]);
+    assert!(
+        report.failed[0]
+            .message
+            .contains(".github/ワークフロー.yml")
+    );
+    assert!(report.failed[0].message.contains("tests/golden/画像.png"));
+}
+
+#[test]
+fn 日本語名のテストファイルは大きさに数えず_日本語名の本体は数える() {
+    let ok = TempRepo::new(
+        "jp-tests",
+        &[("a.txt", "1\n")],
+        &[("tests/日本語.rs", &lines(301, "let x = 1;"))],
+    );
+    let large = TempRepo::new(
+        "jp-large",
+        &[("a.txt", "1\n")],
+        &[("src/日本語.rs", &lines(301, "let x = 1;"))],
+    );
+
+    assert!(run(&ok, &[]).failed.is_empty());
+    assert_eq!(labels_of(&run(&large, &[])), ["allow-large-pr"]);
+}
+
+#[test]
+fn 日本語名のファイルのテストも数える() {
+    let two = "#[test]\nfn a() {}\n\n#[test]\nfn b() {}\n";
+    let repo = TempRepo::new(
+        "jp-count",
+        &[("crates/a/src/テスト.rs", two)],
+        &[("crates/a/src/テスト.rs", "")],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-test-decrease"]);
+}
+
+#[test]
+fn paint_check_の_tests_data_のテストは数えない() {
+    let two = "#[test]\nfn a() {}\n\n#[test]\nfn b() {}\n";
+    let repo = TempRepo::new(
+        "data-tests",
+        &[("tools/paint-check/tests/data/bad.rs", two)],
+        &[("tools/paint-check/tests/data/bad.rs", "")],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert!(
+        report
+            .failed
+            .iter()
+            .all(|finding| finding.label != "allow-test-decrease")
+    );
+}
+
+#[test]
+fn paint_check_のテストフォルダを触ると設定として赤() {
+    let repo = TempRepo::new(
+        "own-tests",
+        &[("a.txt", "1\n")],
+        &[("tools/paint-check/tests/names.rs", "fn a() {}\n")],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-config"]);
+}

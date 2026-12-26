@@ -40,6 +40,7 @@ impl Git<'_> {
     fn run(&self, args: &[&str]) -> io::Result<String> {
         let output = Command::new("git")
             .current_dir(self.repo)
+            .args(["-c", "core.quotepath=false"])
             .args(args)
             .output()?;
 
@@ -216,6 +217,7 @@ fn is_config_path(path: &str) -> bool {
         || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
         || path.contains("/tests/golden/")
+        || path.starts_with("tools/paint-check/tests/")
         || path.ends_with(".cargo/config.toml")
         || path.ends_with(".cargo/config")
 }
@@ -299,6 +301,7 @@ fn count_tests(git: &Git, rev: &str) -> io::Result<usize> {
         let in_scope = path.starts_with("crates/") || path.starts_with("tools/paint-check/");
         if in_scope
             && path.ends_with(".rs")
+            && !path.starts_with("tools/paint-check/tests/data/")
             && let Ok(syntax) = parse_file(&git.show(rev, &path)?)
         {
             counter.visit_file(&syntax);
