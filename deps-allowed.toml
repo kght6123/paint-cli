@@ -3,6 +3,8 @@
 # ここを変えるのは検査を緩める変更なので、PR に人が allow-config のラベルを付ける。
 # 向き: cli → web / infra / usecase、web → usecase、infra → usecase、usecase → domain。
 # cli → domain の直接の依存と、web ↔ infra は禁止。
+# 外部クレートを足すときは、そのクレートの推移的な依存（そのクレートが使うクレート）も、人が見てから足す。
+# dev-dependencies と build-dependencies も、通常の依存と区別せず、同じ表で数える。
 
 [paint-cli]
 internal = ["paint-infra", "paint-usecase", "paint-web"]

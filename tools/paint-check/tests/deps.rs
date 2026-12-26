@@ -16,6 +16,9 @@ struct Allowed {
 
 // 実際の1つのクレート。名前と、Cargo.toml に書いてある依存を、自作と外部に分けたもの。
 #[derive(Debug, PartialEq)]
+// 違反の種類。文字の説明ではなく enum（いくつかの形のどれか）で持つので、テストは形で数えられる。
+// derive(Debug, PartialEq) は、{:?} で出せる／== で比べられる、にする。
+// Unlisted は許可表に無いクレート、Direction は許されていない自作クレートへの依存（from → to）、External は表に無い外部クレート。
 enum Violation {
     Unlisted { member: String },
     Direction { from: String, to: String },
@@ -37,6 +40,7 @@ fn members() -> Vec<Member> {
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap_or_else(|error| panic!("cargo metadata を動かせません: {error}"));
+    // 終了コードが 0 でなければ、cargo の stderr を付けて止める（失敗を空の結果と取り違えない）。
     assert!(
         output.status.success(),
         "cargo metadata が失敗しました: {}",
@@ -95,6 +99,7 @@ fn table() -> BTreeMap<String, Allowed> {
                 internal: BTreeSet::new(),
                 external: BTreeSet::new(),
             };
+            // insert は、すでに同じ見出しがあれば古い値を返す。None でなければ見出しの重複。
             assert!(
                 table.insert(current.clone(), empty).is_none(),
                 "見出しが重複しています: {name}"
@@ -111,6 +116,8 @@ fn table() -> BTreeMap<String, Allowed> {
             let entry = table
                 .get_mut(&current)
                 .unwrap_or_else(|| panic!("見出しの前の行: {line}"));
+            // 見出しの中で、同じキー（internal / external）を2回書くのも、書き間違いとして止める。
+            // seen は、(見出し, キー) の組を覚えて、同じ組が2回出たら止める。
             assert!(
                 seen.insert((current.clone(), key.trim().to_string())),
                 "キーが重複しています: [{current}] {}",
@@ -158,6 +165,7 @@ fn violations(members: &[Member], table: &BTreeMap<String, Allowed>) -> Vec<Viol
     found
 }
 
+// 許可表の自作クレート間の辺を、(from, to) の組の集まりにする。flat_map は、各クレートの許可先を1つの並びにつなぐ。move は、from を closure の中へ持ち込む。
 fn edges(table: &BTreeMap<String, Allowed>) -> BTreeSet<(String, String)> {
     table
         .iter()
@@ -229,6 +237,8 @@ fn 許可表と実際のクレートの一覧が一致する() {
 }
 
 #[test]
+// 許可された辺は、この6つだけ。cli→{infra, usecase, web}、web→usecase、infra→usecase、usecase→domain。
+// domain は何にも依存しない（辺が無い）。表に辺を足しても消しても赤になる。外部クレートは別のテスト。
 fn 許可表の自作クレート間の辺は決めた全体と完全に一致する() {
     let expected: BTreeSet<(String, String)> = [
         ("paint-cli", "paint-infra"),
