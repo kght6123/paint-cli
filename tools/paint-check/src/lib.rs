@@ -6,6 +6,8 @@ pub mod check;
 // guards は、抜け道（allow・ignore・todo! など）の検査。
 pub mod guards;
 pub mod names;
+// pr は、PR の差分（git diff）を見る検査。
+pub mod pr;
 
 // { } で、同じ場所から2つの名前をまとめて読む。
 use check::{Violation, check_source};
