@@ -1,0 +1,383 @@
+use crate::fs_io::{io_error, sync_parent, write_atomic};
+use crate::project_json::{log_line_json, project_json};
+use paint_usecase::error::Error;
+use paint_usecase::store::{LogLine, Project, Store};
+// OpenOptions は、ファイルを開くときの細かい指定（追記・新規作成など）。TryLockError は、ロックを試して失敗したときの理由（std 1.89 から）。
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process;
+
+// .paint/ フォルダへの保存（Store の実装）。dir は .paint の場所。
+// _lock はロックをかけたファイル。使わないが、持っている間だけロックが続くので、FsStore と一緒に持ち回る（先頭の _ は「使わない」印）。
+// FsStore が無くなるとファイルも閉じ、ロックも外れる。
+pub struct FsStore {
+    dir: PathBuf,
+    // pending は、確定（commit）したあとの名前。Some の間は、まだ確定していない。None は、確定済み（または既存を開いた）。
+    pending: Option<PathBuf>,
+    _lock: File,
+}
+
+impl FsStore {
+    /// プロジェクトのフォルダに保存を組み立て始める。組み立ては .paint.tmp-<プロセス番号> で行い、commit で .paint にする。
+    /// 途中で止まっても、壊れた .paint は残らない（確定前に捨てれば一時フォルダも消す）。
+    /// # Errors
+    /// すでに .paint があるとき、またはロックを取れないとき（`Error::Conflict`）、作れないとき。
+    // join は、パスをつなぐ。
+    pub fn create(project_dir: &Path) -> Result<Self, Error> {
+        let final_dir = project_dir.join(".paint");
+        let temp_dir = project_dir.join(format!(".paint.tmp-{}", process::id()));
+        let lock = create_layout(&final_dir, &temp_dir)?;
+
+        // Self { 名前: 値, ... } で作る。dir は、いま書き込む場所（確定前は一時フォルダ）。pending は、確定したときの名前（Some なら、まだ確定していない）。
+        Ok(Self {
+            dir: temp_dir,
+            pending: Some(final_dir),
+            _lock: lock,
+        })
+    }
+}
+
+// 確定しないまま FsStore が無くなるとき（失敗で途中で抜けたときなど）、できかけの一時フォルダを消す。確定済みなら何もしない。
+impl Drop for FsStore {
+    fn drop(&mut self) {
+        if self.pending.is_some() {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+// Store の約束（usecase が決めた）を、ファイルで実装する。
+impl Store for FsStore {
+    // 組み立てた一時フォルダを .paint に rename して確定する。let ... else は、形が合わなければ else の中で抜ける（ここでは確定済みなら何もしない）。
+    // .paint がすでにあって空でなければ rename は失敗し、競合（終了コード4）にする。成功したら、親フォルダも同期して名前の付け替えを残す。
+    fn commit(&mut self) -> Result<(), Error> {
+        let Some(final_dir) = self.pending.clone() else {
+            return Ok(());
+        };
+
+        fs::rename(&self.dir, &final_dir).map_err(|error| create_error(&final_dir, &error))?;
+        self.dir = final_dir;
+        self.pending = None;
+        sync_parent(&self.dir).map_err(|error| io_error("保存先を同期できません", &error))
+    }
+
+    // ログ（log.ndjson）に1行足す。1行は JSON で、最後に改行を付ける（NDJSON は、1行に1つの JSON を並べた形式）。
+    fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
+        let path = self.dir.join("log.ndjson");
+        let text = format!("{}\n", log_line_json(line));
+        let context = format!("{} に追記できません", path.display());
+
+        // write_atomic と同じく、? をまとめて使うためのクロージャ。
+        let append = || -> io::Result<()> {
+            // append(true) は、いつも末尾に書く指定。create(true) は、無ければ作る。メソッドを . でつなげて指定を重ねる。
+            let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        };
+        append().map_err(|error| io_error(&context, &error))
+    }
+
+    // 画素を .paint/blobs/<ハッシュ> に置く。名前は blob_path で確かめてから使う。
+    fn put_blob(&mut self, hash: &str, pixels: &[u8]) -> Result<(), Error> {
+        let path = blob_path(&self.dir, hash)?;
+
+        // 戻り値の Result をそのまま返す（; なし）。
+        write_atomic(&path, pixels)
+    }
+
+    // project.json は、一時ファイル経由の rename で置き換える。保存の最後の段。
+    fn write_project(&mut self, project: &Project) -> Result<(), Error> {
+        let path = self.dir.join("project.json");
+        let text = project_json(project).to_string();
+
+        write_atomic(&path, text.as_bytes())
+    }
+}
+
+// blob の置き場所を作る。ハッシュは 16 進の64文字だけ許す。../ などを含む名前で、.paint の外に書かれないようにする。
+fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
+    // && は「かつ」。bytes() は文字をバイトにして並べ、all(条件) は全部が条件を満たすか。is_ascii_hexdigit は 0-9 a-f A-F か。
+    let is_hash = hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit());
+    // ! は「でない」。
+    if !is_hash {
+        return Err(Error::Internal(format!("blob の名前が不正です: {hash}")));
+    }
+    Ok(dir.join("blobs").join(hash))
+}
+
+// 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
+fn create_layout(final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
+    ensure_absent(final_dir)?;
+    remove_stale(temp_dir);
+    fs::create_dir(temp_dir).map_err(|error| create_error(temp_dir, &error))?;
+    fs::create_dir(temp_dir.join("blobs"))
+        .map_err(|error| io_error("blobs を作れません", &error))?;
+    lock_file(temp_dir)
+}
+
+// 前の実行が異常終了して残った一時フォルダを消す（無くても、消せなくても気にしない）。
+fn remove_stale(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+}
+
+// .paint がすでにあれば競合（終了コード4）。exists() は、あるかどうか。
+fn ensure_absent(dir: &Path) -> Result<(), Error> {
+    if dir.exists() {
+        return Err(Error::Conflict(format!("{} は作成済みです", dir.display())));
+    }
+    Ok(())
+}
+
+fn create_error(dir: &Path, error: &io::Error) -> Error {
+    if error.kind() == io::ErrorKind::AlreadyExists
+        || error.kind() == io::ErrorKind::DirectoryNotEmpty
+    {
+        return Error::Conflict(format!("{} は作成済みです", dir.display()));
+    }
+    io_error(&format!("{} を作れません", dir.display()), error)
+}
+
+// ロック用のファイル（.paint/lock）を開いて、try_lock で排他ロックを試す。
+// 排他ロックは、同時に1つの paint しか持てない。ファイルがあるかどうかではなく、OS のロックを見るので、paint が異常終了しても自動で外れる。
+fn lock_file(dir: &Path) -> Result<File, Error> {
+    let path = dir.join("lock");
+    let file = OpenOptions::new()
+        .create(true)
+        // truncate(false) は、すでにあっても中身を空にしない。write(true) は書き込みで開く（ロックに必要）。
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|error| io_error("lock を開けません", &error))?;
+
+    // try_lock は、待たずにロックを試す。取れたら Ok(())、他が持っていたら WouldBlock、それ以外の失敗は Error。
+    // TryLockError の形は2つとも書く（_ で残りを括らない）。
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::Conflict(
+            "別の paint が使用中です（lock を取れません）".to_string(),
+        )),
+        Err(TryLockError::Error(error)) => Err(io_error("lock を取れません", &error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // テストでは、本物の一時フォルダに作って確かめる。
+    use super::FsStore;
+    use crate::test_dir::TestDir;
+    use paint_usecase::Image;
+    use paint_usecase::error::Error;
+    use paint_usecase::init::init;
+    use paint_usecase::store::{ImageRef, LogLine, Project, Store};
+    use std::fs::{self, File};
+    use std::process;
+
+    // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
+    fn project() -> Project {
+        Project {
+            image: ImageRef {
+                blob: "a".repeat(64),
+                height: 1,
+                width: 1,
+            },
+            last_seq: 1,
+            project_revision: 1,
+        }
+    }
+
+    #[test]
+    fn 作ると_paint_の下に_blobs_と_lock_ができる() {
+        let dir = TestDir::new("fs_store_create");
+
+        // _store は使わないが、持っている間だけロックが続く。先頭の _ は「使わない」印。
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        store.commit().expect("確定できる");
+
+        assert!(dir.path().join(".paint/blobs").is_dir());
+        assert!(dir.path().join(".paint/lock").is_file());
+    }
+
+    #[test]
+    fn すでに_paint_があれば競合になり中身は変わらない() {
+        let dir = TestDir::new("fs_store_exists");
+        let mut first = FsStore::create(dir.path()).expect("作れる");
+        first.commit().expect("確定できる");
+        // drop は、値をここで捨てる（ファイルを閉じてロックを外す）。
+        drop(first);
+        fs::write(dir.path().join(".paint/keep"), b"x").expect("書ける");
+
+        let second = FsStore::create(dir.path());
+
+        // Err(Error::Conflict(_)) は、「失敗で、種類は Conflict」という形。
+        assert!(matches!(second, Err(Error::Conflict(_))));
+        assert!(dir.path().join(".paint/keep").is_file());
+    }
+
+    #[test]
+    fn 作っている間は他の手が_lock_を取れない() {
+        let dir = TestDir::new("fs_store_lock");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        store.commit().expect("確定できる");
+
+        // 別の手でも同じ lock ファイルを開き、try_lock が失敗する（ロックが効いている）ことを見る。
+        let other = File::options()
+            .write(true)
+            .open(dir.path().join(".paint/lock"))
+            .expect("開ける");
+
+        assert!(other.try_lock().is_err());
+    }
+
+    #[test]
+    fn blob_はハッシュの名前で画素そのものが入る() {
+        let dir = TestDir::new("fs_store_blob");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        let hash = "b".repeat(64);
+
+        store.put_blob(&hash, &[1, 2, 3, 4]).expect("書ける");
+        store.commit().expect("確定できる");
+
+        let bytes = fs::read(dir.path().join(".paint/blobs").join(&hash)).expect("読める");
+        assert_eq!(bytes, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn ハッシュでない名前の_blob_は書かない() {
+        let dir = TestDir::new("fs_store_bad_blob");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+
+        // ../ を含む名前は、.paint の外を指せてしまうので断る。
+        let result = store.put_blob("../escape", &[0]);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert!(!dir.path().join(".paint/escape").exists());
+    }
+
+    #[test]
+    fn ログは1行ずつ足されて改行で終わる() {
+        let dir = TestDir::new("fs_store_log");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        let header = LogLine::Header {
+            app_version: "0.1.0".to_string(),
+            format: 1,
+            input_blake3: "h".to_string(),
+        };
+        let init = LogLine::Init {
+            image: project().image,
+            seq: 1,
+        };
+
+        store.append_log(&header).expect("書ける");
+        store.append_log(&init).expect("書ける");
+        store.commit().expect("確定できる");
+
+        let text = fs::read_to_string(dir.path().join(".paint/log.ndjson")).expect("読める");
+        assert!(text.ends_with('\n'));
+        // lines() は行ごと、collect() は並べて Vec にする。
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("\"type\":\"header\""));
+        assert!(lines[1].contains("\"seq\":1"));
+    }
+
+    #[test]
+    fn プロジェクトは_json_で書かれ一時ファイルは残らない() {
+        let dir = TestDir::new("fs_store_project");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+
+        store.write_project(&project()).expect("書ける");
+        store.commit().expect("確定できる");
+
+        let text = fs::read_to_string(dir.path().join(".paint/project.json")).expect("読める");
+        assert!(text.contains("\"last_seq\":1"));
+        assert!(!dir.path().join(".paint/project.json.tmp").exists());
+    }
+
+    // このテストのプロセスで使う一時フォルダの場所（名前に、プロセス番号が入る）。
+    fn temp_dir_of(dir: &TestDir) -> std::path::PathBuf {
+        dir.path().join(format!(".paint.tmp-{}", process::id()))
+    }
+
+    // 1×1 画素の画像。init の入力に使う。
+    fn one_pixel() -> Image {
+        Image::new(1, 1, vec![1, 2, 3, 4]).expect("長さは合っている")
+    }
+
+    #[test]
+    // 確定の前は .paint が無く、一時フォルダにだけある。commit のあとは .paint になり、一時フォルダは無くなる。
+    fn 確定するまでは_paint_は無く一時フォルダにだけ書かれる() {
+        let dir = TestDir::new("fs_store_pending");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+
+        store.put_blob(&"e".repeat(64), &[0]).expect("書ける");
+
+        assert!(!dir.path().join(".paint").exists());
+        assert!(temp_dir_of(&dir).join("blobs").is_dir());
+        store.commit().expect("確定できる");
+        assert!(dir.path().join(".paint/blobs").is_dir());
+        assert!(!temp_dir_of(&dir).exists());
+    }
+
+    #[test]
+    fn 確定せずに捨てると_paint_も一時フォルダも残らない() {
+        let dir = TestDir::new("fs_store_discard");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        store.put_blob(&"e".repeat(64), &[0]).expect("書ける");
+
+        drop(store);
+
+        assert!(!dir.path().join(".paint").exists());
+        assert!(!temp_dir_of(&dir).exists());
+    }
+
+    #[test]
+    // log.ndjson の場所にフォルダを置いて、追記を失敗させる。失敗した init のあとに .paint が残らず、もう一度 init できることを見る。
+    fn ログの追記に失敗した_init_は_paint_を残さずやり直せる() {
+        let dir = TestDir::new("fs_store_log_fail");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        fs::create_dir(store.dir.join("log.ndjson")).expect("追記できないように置く");
+
+        let result = init(&mut store, "0.1.0", &one_pixel());
+        drop(store);
+
+        assert!(result.is_err());
+        assert!(!dir.path().join(".paint").exists());
+        let mut again = FsStore::create(dir.path()).expect("やり直せる");
+        init(&mut again, "0.1.0", &one_pixel()).expect("やり直しで作れる");
+        assert!(dir.path().join(".paint/project.json").is_file());
+    }
+
+    #[test]
+    // project.json の場所にフォルダを置くと、rename が失敗する（最後の書き込みでの失敗）。
+    fn プロジェクトの書き込みに失敗した_init_は_paint_を残さずやり直せる() {
+        let dir = TestDir::new("fs_store_project_fail");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        fs::create_dir(store.dir.join("project.json")).expect("書けないように置く");
+
+        let result = init(&mut store, "0.1.0", &one_pixel());
+        drop(store);
+
+        assert!(result.is_err());
+        assert!(!dir.path().join(".paint").exists());
+        assert!(!temp_dir_of(&dir).exists());
+        let mut again = FsStore::create(dir.path()).expect("やり直せる");
+        init(&mut again, "0.1.0", &one_pixel()).expect("やり直しで作れる");
+    }
+
+    #[test]
+    // 確定の前に、別の手が中身のある .paint を作った。rename は空でない相手には失敗するので、競合になる。
+    fn 確定の前に別の_paint_ができていたら競合になり一時フォルダも残らない() {
+        let dir = TestDir::new("fs_store_commit_conflict");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        fs::create_dir(dir.path().join(".paint")).expect("作れる");
+        fs::write(dir.path().join(".paint/other"), b"x").expect("書ける");
+
+        let result = store.commit();
+        drop(store);
+
+        assert!(matches!(result, Err(Error::Conflict(_))));
+        assert!(dir.path().join(".paint/other").is_file());
+        assert!(!temp_dir_of(&dir).exists());
+    }
+}

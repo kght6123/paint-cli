@@ -18,7 +18,8 @@ external = ["blake3"]
 
 [paint-infra]
 internal = ["paint-usecase"]
-external = []
+# png は PNG の読み書き、serde_json は project.json と log.ndjson の JSON のために入れた。
+external = ["png", "serde_json"]
 
 [paint-usecase]
 internal = ["paint-domain"]

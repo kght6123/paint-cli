@@ -9,3 +9,6 @@ workspace = true
 
 [dependencies]
 paint-usecase.workspace = true
+# png は PNG を読み書きする。serde_json は project.json と log.ndjson の JSON を組み立てる。どちらもファイルの入出力の側（paint-infra）だけが使う。
+png.workspace = true
+serde_json.workspace = true

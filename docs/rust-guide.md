@@ -24,6 +24,9 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 18. **tools/paint-check/tests/fixtures.rs、dirs.rs、real_crates.rs、names.rs、guards.rs、pr.rs、args.rs:** 検査自身のテスト。検査される側のコードを文字（fixture）で渡す。一時フォルダは `Drop` で片付ける。args.rs は、ビルドした実行ファイルを `Command` で動かして終了コードを確かめる。
 19. **crates/paint-domain/src/{image,hash}.rs:** 画像の型（幅・高さ・画素列）とハッシュ。`pub` と非公開のフィールド、`Vec<u8>` と `&[u8]`、`Result` を返す `new`、`checked_mul` と `and_then`、`ok_or`、外のクレートの呼び出し（`blake3::hash`）。
 20. **crates/paint-usecase/src/{codec,store,init}.rs:** 画像の読み込みと保存の約束（`trait`）と、init のユースケース。`trait` と `impl Trait`、`const`、名前つきの値を持つ `enum`、`pub use`（再公開）、`From`（`?` で型を変える）、テストの偽物（`Default`、`..` で残りを埋める）。保存の順番は blob → ログ → project.json。
+21. **crates/paint-infra/src/{lib,fs_io,test_dir}.rs:** ファイルの読み書きの補助。`std::fs` と `std::io`、`Path` と `PathBuf`、`map_err`、`?` をまとめて使うクロージャ、一時ファイル経由の rename（`write_atomic`）、テスト用の一時フォルダと `Drop`。
+22. **crates/paint-infra/src/{project_json,fs_store}.rs:** 保存する JSON の形と、`.paint/` への保存。`json!`、`impl Trait for 型`（`Store` の実装）、`File::try_lock` の排他（`TryLockError`）、`OpenOptions`、保存の順番を支える作り方。
+23. **crates/paint-infra/src/png_codec.rs:** PNG の読み込み。外のクレート `png`、`Cursor`、`Option` の `filter` と `ok_or_else`、`as_chunks` と `flat_map`、色の種類ごとの `match`、`let .. else`、テストで PNG を作る補助。
 
 ## よく出てくる記号
 

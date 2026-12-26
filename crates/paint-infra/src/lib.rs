@@ -1,1 +1,11 @@
 //! paint-infra（枠だけ。中身は後のブランチで足す）
+
+// fs_io はファイルの読み書きの補助、fs_store は .paint/ への保存（Store の実装）、png_codec は PNG の読み込み、project_json は保存する JSON の形。
+pub mod fs_io;
+pub mod fs_store;
+pub mod png_codec;
+pub mod project_json;
+
+// テストのときだけ読み込む。テスト用の一時フォルダ（Drop で片付ける）。
+#[cfg(test)]
+mod test_dir;
