@@ -140,6 +140,9 @@ impl GuardChecker {
         if body.delimiter() != Delimiter::Bracket {
             return;
         }
+        // 読めたときは、ふつうの属性と同じ check_meta。読めなかったとき（#[ignore = $r] の $r のように、マクロの変数が入って Meta にならない形）は、読めないことを理由に通さず、
+        // 最初の名前が allow・ignore・cfg_attr・expect なら違反にする（読めるようにする前と同じ見方）。
+        // into_iter().next() は先頭の字句だけ取る。any(|word| name == word) は、並びのどれかと名前が同じか。
         match parse2::<Meta>(body.stream()) {
             Ok(meta) => self.check_meta(line, &meta),
             Err(_) => {

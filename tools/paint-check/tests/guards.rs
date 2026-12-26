@@ -347,6 +347,7 @@ macro_rules! m {
 }
 
 #[test]
+// #[allow($l)] は Meta として読めるが、#[ignore = $r] などは読めない。読めなくても、最初の名前で赤にする。#[derive = $r] は対象の名前ではないので通す。
 fn マクロの中の読めない属性でも最初の名前が_allow_や_ignore_なら違反する() {
     let source = "
 macro_rules! m {
