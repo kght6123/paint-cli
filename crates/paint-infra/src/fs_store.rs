@@ -8,6 +8,9 @@ use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const STALE_AFTER: Duration = Duration::from_secs(60);
 
 // 読むだけで開いた .paint/。共有ロックを持つので、読む paint どうしは同時に開ける。書く paint（FsStore）とは同時に開けない。
 pub struct FsReader {
@@ -40,7 +43,7 @@ impl FsStore {
     pub fn create(project_dir: &Path) -> Result<Self, Error> {
         let final_dir = project_dir.join(".paint");
         let temp_dir = project_dir.join(format!(".paint.tmp-{}", unique_suffix()));
-        let lock = create_layout(&final_dir, &temp_dir)?;
+        let lock = create_layout(project_dir, &final_dir, &temp_dir)?;
 
         // Self { 名前: 値, ... } で作る。dir は、いま書き込む場所（確定前は一時フォルダ）。pending は、確定したときの名前（Some なら、まだ確定していない）。
         Ok(Self {
@@ -281,18 +284,45 @@ fn blob_error(error: Error) -> Error {
 }
 
 // 一時フォルダ（temp_dir）に blobs/ を作り、ロックを取る。.paint（final_dir）がすでにあれば、その前に競合で断る。
-fn create_layout(final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
+fn create_layout(project_dir: &Path, final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
     ensure_absent(final_dir)?;
-    remove_stale(temp_dir);
+    remove_orphans(project_dir);
     fs::create_dir(temp_dir).map_err(|error| create_error(temp_dir, &error))?;
     fs::create_dir(temp_dir.join("blobs"))
         .map_err(|error| io_error("blobs を作れません", &error))?;
     lock_file(temp_dir, Lock::Exclusive)
 }
 
-// 前の実行が異常終了して残った一時フォルダを消す（無くても、消せなくても気にしない）。
-fn remove_stale(dir: &Path) {
-    let _ = fs::remove_dir_all(dir);
+fn remove_orphans(project_dir: &Path) {
+    let Ok(entries) = fs::read_dir(project_dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let is_temp = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".paint.tmp-");
+        if is_temp && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_if_orphaned(&entry.path());
+        }
+    }
+}
+
+fn remove_if_orphaned(dir: &Path) {
+    let Ok(file) = File::open(dir.join("lock")) else {
+        return;
+    };
+    if is_old(&file) && file.try_lock().is_ok() {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+fn is_old(file: &File) -> bool {
+    file.metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age >= STALE_AFTER)
 }
 
 // .paint がすでにあれば競合（終了コード4）。exists() は、あるかどうか。
@@ -377,6 +407,7 @@ mod tests {
     use paint_usecase::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     use std::fs::{self, File, OpenOptions};
     use std::io::Write;
+    use std::time::{Duration, SystemTime};
 
     // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
     fn project() -> Project {
@@ -814,6 +845,88 @@ mod tests {
         committed(&dir);
 
         assert!(FsStore::open(dir.path()).is_ok());
+    }
+
+    fn place_temp(dir: &TestDir, name: &str, age_secs: u64) -> std::path::PathBuf {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.join("blobs"))
+            .unwrap_or_else(|error| panic!("作れません: {error}"));
+        let lock =
+            File::create(path.join("lock")).unwrap_or_else(|error| panic!("作れません: {error}"));
+        let past = SystemTime::now() - Duration::from_secs(age_secs);
+        lock.set_modified(past)
+            .unwrap_or_else(|error| panic!("時刻を変えられません: {error}"));
+        path
+    }
+
+    #[test]
+    fn 持ち主がいなくて古い一時フォルダは作るときに掃除される() {
+        let dir = TestDir::new("fs_stale_clean");
+        let orphan = place_temp(&dir, ".paint.tmp-99999-0", 3600);
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(!orphan.exists());
+    }
+
+    #[test]
+    fn 別の手がロックを持っている一時フォルダは古くても消さない() {
+        let dir = TestDir::new("fs_stale_alive");
+        let alive = place_temp(&dir, ".paint.tmp-99999-1", 3600);
+        let holder = File::open(alive.join("lock")).expect("開ける");
+        holder.try_lock().expect("ロックを取れる");
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(alive.join("blobs").is_dir());
+    }
+
+    #[test]
+    fn 同じプロセスで作業中の一時フォルダは古い印でも消さない() {
+        let dir = TestDir::new("fs_stale_working");
+        let first = FsStore::create(dir.path()).expect("作れる");
+        let lock = File::open(first.dir.join("lock")).expect("開ける");
+        lock.set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .expect("時刻を変えられる");
+
+        let _second = FsStore::create(dir.path()).expect("並べて作れる");
+
+        assert!(first.dir.join("blobs").is_dir());
+    }
+
+    #[test]
+    fn 作ったばかりの一時フォルダは持ち主がいなくても消さない() {
+        let dir = TestDir::new("fs_stale_fresh");
+        let fresh = place_temp(&dir, ".paint.tmp-99999-2", 0);
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(fresh.join("blobs").is_dir());
+    }
+
+    #[test]
+    fn ロックがまだ無い一時フォルダは触らない() {
+        let dir = TestDir::new("fs_stale_no_lock");
+        let path = dir.path().join(".paint.tmp-99999-3");
+        fs::create_dir_all(path.join("blobs")).expect("作れる");
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(path.join("blobs").is_dir());
+        assert!(!path.join("lock").exists());
+    }
+
+    #[test]
+    fn 一時フォルダに見えない名前とファイルは消さない() {
+        let dir = TestDir::new("fs_stale_other");
+        let similar = place_temp(&dir, ".paint.tmpx", 3600);
+        let plain = dir.path().join(".paint.tmp-file");
+        fs::write(&plain, b"x").expect("書ける");
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(similar.join("blobs").is_dir());
+        assert!(plain.is_file());
     }
 
     #[test]

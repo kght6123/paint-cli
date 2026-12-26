@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, SystemTime};
 
 // テストで使う画像の大きさ（4×3）。
 const WIDTH: u32 = 4;
@@ -776,4 +777,39 @@ fn 未確定のログ行があっても_export_はログを書き換えない() 
         fs::read(dir.file(".paint/log.ndjson")).expect("読める"),
         log
     );
+}
+
+fn place_orphan(dir: &Workdir, name: &str) -> PathBuf {
+    let path = dir.file(name);
+    fs::create_dir_all(path.join("blobs")).unwrap_or_else(|error| panic!("作れません: {error}"));
+    let lock =
+        fs::File::create(path.join("lock")).unwrap_or_else(|error| panic!("作れません: {error}"));
+    lock.set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap_or_else(|error| panic!("時刻を変えられません: {error}"));
+    path
+}
+
+#[test]
+fn 強制終了で残った古い一時フォルダは_init_が掃除する() {
+    let dir = Workdir::new("init_cleans_orphan");
+    let orphan = place_orphan(&dir, ".paint.tmp-99999-0");
+
+    let output = init_sample(&dir, &sample_pixels());
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!orphan.exists());
+    assert!(dir.file(".paint/project.json").is_file());
+}
+
+#[test]
+fn 別の手がロックを持つ一時フォルダは_init_が消さない() {
+    let dir = Workdir::new("init_keeps_alive_temp");
+    let alive = place_orphan(&dir, ".paint.tmp-99999-1");
+    let holder = fs::File::open(alive.join("lock")).expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+
+    let output = init_sample(&dir, &sample_pixels());
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(alive.join("blobs").is_dir());
 }
