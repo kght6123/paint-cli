@@ -83,12 +83,14 @@ impl<'ast> Visit<'ast> for Checker {
         let mut executed: Option<usize> = None;
 
         for (index, stmt) in node.stmts.iter().enumerate() {
+            // 最後の文が、; の無い式（返す部分）かを tail に入れる。matches! は、形が合えば true を返すマクロ。
             let tail = index == last && matches!(stmt, Stmt::Expr(_, None));
-            // 最後の文で、; が無い式なら「返す」部分。matches! は、形が合えば true を返すマクロ。
-            // 上の tail の行で調べた結果を使い、返す式は実行に数えない。
+            // let の文なら、実行のあとに置かれていないか検査する。
             if let Stmt::Local(local) = stmt {
                 self.check_local(local, executed);
             }
+            // `let _ = 呼び出し();` も stmt_writes が実行に数えるので、上の if let とは別の if にしている。
+            // 返す式（tail）は実行に数えない。まだ実行が無く、この文が外を変えるなら、ここが最初の実行。
             if !tail && executed.is_none() && stmt_writes(stmt, &self.locals) {
                 executed = Some(stmt.span().start().line);
             }
