@@ -137,10 +137,23 @@ impl GuardChecker {
             _ => return,
         };
 
-        if body.delimiter() == Delimiter::Bracket
-            && let Ok(meta) = parse2::<Meta>(body.stream())
-        {
-            self.check_meta(line, &meta);
+        if body.delimiter() != Delimiter::Bracket {
+            return;
+        }
+        match parse2::<Meta>(body.stream()) {
+            Ok(meta) => self.check_meta(line, &meta),
+            Err(_) => {
+                if let Some(TokenTree::Ident(name)) = body.stream().into_iter().next()
+                    && ["allow", "ignore", "cfg_attr", "expect"]
+                        .iter()
+                        .any(|word| name == word)
+                {
+                    self.report(
+                        line,
+                        format!("マクロの中の #[{name}] は使えません（コードを直してください）"),
+                    );
+                }
+            }
         }
     }
 }

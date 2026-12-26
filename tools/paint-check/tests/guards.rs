@@ -347,6 +347,31 @@ macro_rules! m {
 }
 
 #[test]
+fn マクロの中の読めない属性でも最初の名前が_allow_や_ignore_なら違反する() {
+    let source = "
+macro_rules! m {
+    ($l:ident, $r:expr) => {
+        #[allow($l)]
+        fn a() {}
+
+        #[ignore = $r]
+        fn b() {}
+
+        #[expect = $r]
+        fn c() {}
+
+        #[cfg_attr = $r]
+        fn d() {}
+
+        #[derive = $r]
+        fn e() {}
+    };
+}";
+
+    assert_eq!(lines(source), [4, 7, 10, 13]);
+}
+
+#[test]
 // 文字列の中と、todo という名前の変数（todo != 1）は、違反にしない。
 fn マクロの中の文字列と_todo_という名前の変数は違反しない() {
     let source = "
