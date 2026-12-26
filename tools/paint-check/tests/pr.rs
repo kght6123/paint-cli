@@ -456,6 +456,7 @@ fn base_にハイフン始まりを渡した呼び出しは使い方を出して
 }
 
 #[test]
+// git が日本語のファイル名を \343\203... のように引用符で包むと、.github/ や tests/golden/ で始まる判定が外れる。core.quotepath=false で、そのままの名前で比べる。
 fn 日本語のファイル名の設定ファイルも見つかる() {
     let repo = TempRepo::new(
         "jp-config",
@@ -478,6 +479,7 @@ fn 日本語のファイル名の設定ファイルも見つかる() {
 }
 
 #[test]
+// tests/日本語.rs は数えない（301行足しても通る）。src/日本語.rs は数える（赤）。
 fn 日本語名のテストファイルは大きさに数えず_日本語名の本体は数える() {
     let ok = TempRepo::new(
         "jp-tests",
@@ -495,6 +497,7 @@ fn 日本語名のテストファイルは大きさに数えず_日本語名の�
 }
 
 #[test]
+// 日本語の名前の .rs の #[test] も数える。数えそこなうと、テストを消しても減ったと分からない。
 fn 日本語名のファイルのテストも数える() {
     let two = "#[test]\nfn a() {}\n\n#[test]\nfn b() {}\n";
     let repo = TempRepo::new(
@@ -509,6 +512,7 @@ fn 日本語名のファイルのテストも数える() {
 }
 
 #[test]
+// tests/data は検査自身の見本。ここの #[test] が減っても、テストの数が減ったことにしない。
 fn paint_check_の_tests_data_のテストは数えない() {
     let two = "#[test]\nfn a() {}\n\n#[test]\nfn b() {}\n";
     let repo = TempRepo::new(
@@ -528,6 +532,7 @@ fn paint_check_の_tests_data_のテストは数えない() {
 }
 
 #[test]
+// tools/paint-check/tests/ の変更は、検査を弱められるので allow-config。
 fn paint_check_のテストフォルダを触ると設定として赤() {
     let repo = TempRepo::new(
         "own-tests",

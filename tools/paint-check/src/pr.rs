@@ -40,6 +40,7 @@ impl Git<'_> {
     fn run(&self, args: &[&str]) -> io::Result<String> {
         let output = Command::new("git")
             .current_dir(self.repo)
+            // -c は、この1回だけ git の設定を変える。core.quotepath=false は、日本語などのファイル名を \343\203... のような記号に直さず、そのまま出す設定（引用符で包まれると、パスの先頭や末尾の判定が合わなくなる）。
             .args(["-c", "core.quotepath=false"])
             .args(args)
             .output()?;
@@ -217,6 +218,7 @@ fn is_config_path(path: &str) -> bool {
         || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
         || path.contains("/tests/golden/")
+        // 自作の検査のテスト（tools/paint-check/tests/）も設定として扱う。テストを消す・弱めると、検査が緩むため。
         || path.starts_with("tools/paint-check/tests/")
         || path.ends_with(".cargo/config.toml")
         || path.ends_with(".cargo/config")
@@ -301,6 +303,7 @@ fn count_tests(git: &Git, rev: &str) -> io::Result<usize> {
         let in_scope = path.starts_with("crates/") || path.starts_with("tools/paint-check/");
         if in_scope
             && path.ends_with(".rs")
+            // tests/data は、検査自身の見本（わざと違反したコードや #[test] を含む）なので、テストの数には入れない。
             && !path.starts_with("tools/paint-check/tests/data/")
             && let Ok(syntax) = parse_file(&git.show(rev, &path)?)
         {
