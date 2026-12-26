@@ -1,7 +1,8 @@
-// 画像を作れなかった理由。LengthMismatch は画素の長さが 幅×高さ×4 と違う、TooLarge は大きすぎて数えられない。
+// 画像を作れなかった理由。Empty は幅か高さが0、LengthMismatch は画素の長さが 幅×高さ×4 と違う、TooLarge は大きすぎて数えられない。
 // derive の意味は error.rs で説明済み。
 #[derive(Debug, Eq, PartialEq)]
 pub enum ImageError {
+    Empty,
     LengthMismatch,
     TooLarge,
 }
@@ -20,7 +21,7 @@ pub struct Image {
 impl Image {
     /// 画像を作る。
     /// # Errors
-    /// 画素列の長さが 幅×高さ×4 と違うとき、または大きすぎて数えられないとき。
+    /// 幅か高さが0のとき、画素列の長さが 幅×高さ×4 と違うとき、または大きすぎて数えられないとき。
     // &self が無い関数は、Image::new(...) の形で呼ぶ（関連関数）。Self は Image のこと。
     // Result<Self, ImageError> は、成功なら Image、失敗なら ImageError。
     pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, ImageError> {
@@ -57,8 +58,12 @@ impl Image {
     }
 
     // usize は、配列の長さなどに使う整数（環境のポインタの幅と同じ）。
-    // 幅×高さ×4 を計算する。掛け算があふれたら、失敗にする。読み込む前に「この大きさの画素列は作ってよいか」を調べるのにも使うので pub にしている。
+    // 幅×高さ×4 を計算する。幅か高さが0なら Empty、掛け算があふれたら TooLarge にする。読み込む前に「この大きさの画素列は作ってよいか」を調べるのにも使うので pub にしている。
     pub fn byte_len(width: u32, height: u32) -> Result<usize, ImageError> {
+        // || は「または」。どちらかが 0 なら、画素が1つも無い画像になる。
+        if width == 0 || height == 0 {
+            return Err(ImageError::Empty);
+        }
         // u64::from は、小さい整数（u32）を大きい整数（u64）に広げる。広げてから掛けるので、途中ではあふれない。
         // checked_mul は、掛け算があふれたら None、あふれなければ Some(結果) を返す。
         // and_then(|x| ...) は、Some のときだけ次の計算を続ける。|x| 式 はクロージャ（その場で書く無名関数）。
@@ -108,6 +113,20 @@ mod tests {
             Image::byte_len(u32::MAX, u32::MAX),
             Err(ImageError::TooLarge)
         );
+    }
+
+    #[test]
+    fn 幅か高さが0の画像は作れない() {
+        // 幅だけ 0、高さだけ 0、両方 0 のどれも断る。画素が無いので、画素列は空（長さ 0）でも作れない。
+        assert_eq!(Image::new(0, 3, Vec::new()), Err(ImageError::Empty));
+        assert_eq!(Image::new(3, 0, Vec::new()), Err(ImageError::Empty));
+        assert_eq!(Image::new(0, 0, Vec::new()), Err(ImageError::Empty));
+    }
+
+    #[test]
+    fn 画素列の長さを数えるときも0は通さない() {
+        assert_eq!(Image::byte_len(0, 5), Err(ImageError::Empty));
+        assert_eq!(Image::byte_len(5, 0), Err(ImageError::Empty));
     }
 
     #[test]
