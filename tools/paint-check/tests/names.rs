@@ -238,6 +238,52 @@ fn ゞ() {}";
     assert!(check(source).is_empty());
 }
 
+// 条件つきで付くテスト属性（cfg_attr）の中も見る。条件（最初の引数）は見ない。
+#[test]
+fn cfg_attrの中のtestも見る() {
+    let source = "
+#[cfg_attr(feature = \"x\", test)]
+fn english() {}
+
+#[cfg_attr(feature = \"x\", tokio::test)]
+async fn english_async() {}
+
+#[cfg_attr(all(), rstest)]
+fn english_rstest() {}";
+
+    assert_eq!(lines(source), [3, 6, 9]);
+}
+
+#[test]
+fn 入れ子のcfg_attrの中のtestも見る() {
+    let source = "
+#[cfg_attr(a, cfg_attr(b, test))]
+fn english() {}";
+
+    assert_eq!(lines(source), [3]);
+}
+
+#[test]
+fn cfg_attrの条件の名前がtestでもテストとは見ない() {
+    let source = "
+#[cfg_attr(test, derive(Debug))]
+fn helper() {}
+
+#[cfg_attr(not(test), inline)]
+fn other() {}";
+
+    assert!(check(source).is_empty());
+}
+
+#[test]
+fn cfg_attrの中のtestでも日本語の名前なら通る() {
+    let source = "
+#[cfg_attr(feature = \"x\", test)]
+fn 範囲の外の画素は変わらない() {}";
+
+    assert!(check(source).is_empty());
+}
+
 #[test]
 fn 本物のcratesとtoolsは今は違反が0件() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

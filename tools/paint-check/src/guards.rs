@@ -9,7 +9,7 @@ use syn::visit::{self, Visit};
 use syn::punctuated::Punctuated;
 use syn::{
     Attribute, Block, ExprUnsafe, Ident, ImplItemFn, ItemFn, ItemImpl, ItemTrait, LitStr, Macro,
-    Meta, Signature, Token, TraitItemFn, UseName, UseRename, parse_file,
+    Meta, Signature, Token, TraitItemFn, UseName, UseRename, parse_file, parse2,
 };
 
 // 抜け道の検査の途中の状態。check.rs の Checker と同じ作り。
@@ -126,24 +126,21 @@ impl GuardChecker {
         }
     }
 
-    // # の次が [ ] か、! と [ ]（#![...]）のとき、中の最初の名前が allow か ignore なら違反。
+    // # の次が [ ] か、! と [ ]（#![...]）のとき、中を Meta として読み、check_meta に渡す。
+    // ふつうの属性と同じ検査なので、allow・ignore・理由の無い expect と、cfg_attr の中のそれらも見つかる。
     // [A, ..] は並びの先頭の形を取り出すパターン。.. は残り全部。_ は、それ以外。
+    // parse2 は、字句の並び（TokenStream）を指定した型（ここは Meta）として読む。読めなければ（$x などを含むとき）判断できないので何も言わない。
     fn scan_attribute(&mut self, rest: &[TokenTree], line: usize) {
         let body = match rest {
             [TokenTree::Punct(bang), TokenTree::Group(group), ..] if bang.as_char() == '!' => group,
             [TokenTree::Group(group), ..] => group,
             _ => return,
         };
-        let first = body.stream().into_iter().next();
 
         if body.delimiter() == Delimiter::Bracket
-            && let Some(TokenTree::Ident(name)) = first
-            && (name == "allow" || name == "ignore")
+            && let Ok(meta) = parse2::<Meta>(body.stream())
         {
-            self.report(
-                line,
-                format!("マクロの中の #[{name}] は使えません（コードを直してください）"),
-            );
+            self.check_meta(line, &meta);
         }
     }
 }
