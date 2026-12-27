@@ -23,11 +23,12 @@ pub fn record(
 ) -> Result<Project, Error> {
     // 通し番号を先に決める。あふれるなら、ここで抜けて、何も書かない。
     let seq = next_seq(project)?;
+    let revision = next_revision(project)?;
     // project.json の新しい中身。last_seq は、これから書くログの行の通し番号と同じ。saturating_add は、あふれたら最大値で止まる足し算（revision は実際にはあふれない）。
     let next = Project {
         image,
         last_seq: seq,
-        project_revision: project.project_revision.saturating_add(1),
+        project_revision: revision,
     };
 
     // 書く前に確かめる。違えば Conflict（終了コード4）で、何も書かずに抜ける。
@@ -60,6 +61,13 @@ fn next_seq(project: &Project) -> Result<u64, Error> {
         .last_seq
         .checked_add(1)
         .ok_or_else(|| Error::Internal("通し番号があふれました".to_string()))
+}
+
+fn next_revision(project: &Project) -> Result<u64, Error> {
+    project
+        .project_revision
+        .checked_add(1)
+        .ok_or_else(|| Error::Internal("project_revision があふれました".to_string()))
 }
 
 #[cfg(test)]
@@ -264,6 +272,29 @@ mod tests {
     fn 通し番号があふれるときは何も書かず内部エラーになる() {
         let full = Project {
             last_seq: u64::MAX,
+            ..current()
+        };
+        let mut store = FakeStore {
+            project: Some(full.clone()),
+            ..FakeStore::default()
+        };
+
+        let result = record(
+            &mut store,
+            &full,
+            &blobs(),
+            image("new"),
+            line(image("new")),
+        );
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    fn project_revision_があふれるときは何も書かず内部エラーになる() {
+        let full = Project {
+            project_revision: u64::MAX,
             ..current()
         };
         let mut store = FakeStore {
