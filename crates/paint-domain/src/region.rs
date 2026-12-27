@@ -205,9 +205,15 @@ pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask,
 pub fn tile_count(bounds: Bounds) -> u64 {
     // 1 つの軸で、start から len 画素の範囲が触れるタイルの数。最初のタイルの番号は start / TILE_SIZE、最後は (start + len - 1) / TILE_SIZE。
     // |start, len| ... は、名前のない小さな関数（クロージャ）。変数 across に入れて、横と縦で同じ計算を使い回す。
-    let across =
-        // u64::from(u32 の値) は、桁の広い整数に、失敗なしで直す。整数の割り算は、小数点以下を切り捨てる。
-        |start: u32, len: u32| u64::from((start + len - 1) / TILE_SIZE - start / TILE_SIZE + 1);
+    let across = |start: u32, len: u32| {
+        if len == 0 {
+            return 0;
+        }
+        let tile = u64::from(TILE_SIZE);
+        let first = u64::from(start) / tile;
+        let last = (u64::from(start) + u64::from(len) - 1) / tile;
+        last - first + 1
+    };
 
     // 横のタイルの数 × 縦のタイルの数。
     across(bounds.x, bounds.width) * across(bounds.y, bounds.height)
@@ -1281,6 +1287,51 @@ mod tests {
             // 最後の引数は、失敗したときに出す文。{bounds:?} は、値をデバッグ用の形で入れる。
             assert_eq!(tile_count(bounds), expected, "{bounds:?}");
         }
+    }
+
+    #[test]
+    fn 幅か高さが_0_の範囲でも落ちずタイルは_0_個になる() {
+        let zero_width = Bounds {
+            height: 5,
+            width: 0,
+            x: 10,
+            y: 10,
+        };
+        let zero_height = Bounds {
+            height: 0,
+            width: 5,
+            x: 10,
+            y: 10,
+        };
+        let empty = Bounds {
+            height: 0,
+            width: 0,
+            x: 0,
+            y: 0,
+        };
+
+        assert_eq!(tile_count(zero_width), 0);
+        assert_eq!(tile_count(zero_height), 0);
+        assert_eq!(tile_count(empty), 0);
+    }
+
+    #[test]
+    fn u32_の端までの範囲でもあふれず正しい数になる() {
+        let edge = Bounds {
+            height: 1,
+            width: 100,
+            x: u32::MAX - 99,
+            y: 0,
+        };
+        let wide = Bounds {
+            height: 1,
+            width: u32::MAX,
+            x: 0,
+            y: 0,
+        };
+
+        assert_eq!(tile_count(edge), 1);
+        assert_eq!(tile_count(wide), 1 << 24);
     }
 
     #[test]

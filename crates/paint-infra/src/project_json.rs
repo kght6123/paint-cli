@@ -1,9 +1,10 @@
 // 保存する JSON の形を決める。ここだけが、ファイルの中の名前（"seq" など）を知っている。
 // project.json を読むとき、壊れていれば paint の Error にして返す。
 // Point は (f64, f64) の別名（座標の組）。paint-usecase が paint-domain から再公開したものを使う。
-use paint_usecase::Point;
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
+use paint_usecase::{MAX_FEATHER, Point};
+use std::collections::BTreeSet;
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
 use serde_json::{Value, json};
 
@@ -192,7 +193,22 @@ fn parse_regions(value: &Value) -> Result<Vec<Region>, Error> {
     // as_array は、配列なら Some、そうでなければ None。ok_or_else は、None を、関数が作る Err に変える。|| は、引数の無いクロージャ。
     let items = list.as_array().ok_or_else(|| missing("regions"))?;
     // collect は、Result の並びを、Result<Vec<_>, _> にまとめる（途中で Err があれば、最初の Err を返す）。
-    items.iter().map(parse_region).collect()
+    let regions = items
+        .iter()
+        .map(parse_region)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if has_duplicate_id(&regions) {
+        return Err(missing("regions[].id（重ならない名前）"));
+    }
+
+    Ok(regions)
+}
+
+fn has_duplicate_id(regions: &[Region]) -> bool {
+    let mut seen = BTreeSet::new();
+
+    !regions.iter().all(|region| seen.insert(&region.id))
 }
 
 // 範囲 1 つ分（id・feather・polygon）。
@@ -216,10 +232,14 @@ fn parse_region(region: &Value) -> Result<Region, Error> {
         // ::<Result<Vec<Point>, Error>> は、集める先の型の指定。点が 1 つでも壊れていれば、Err。
         .collect::<Result<Vec<Point>, Error>>()?;
 
-    // region add が確かめて書いた範囲は、feather が 0 以上の有限の数で、点が 3 つ以上。これを外れた project.json は、壊れているので読み込みの段階で断る（内部エラー、終了コード1）。
-    // 0.0..=f64::MAX は、0 から最大の有限の数まで（含む）の範囲。contains は、範囲の中か。NaN・負の数・無限大は、範囲の外になる。
-    if !(0.0..=f64::MAX).contains(&feather) {
-        return Err(missing("regions[].feather（0 以上の数）"));
+    // region add が確かめて書いた範囲は、id が空でなく、feather が 0 以上 MAX_FEATHER 以下の数で、点が 3 つ以上。これを外れた project.json は、壊れているので読み込みの段階で断る（内部エラー、終了コード1）。
+    if id.is_empty() {
+        return Err(missing("regions[].id（空でない文字）"));
+    }
+    if !(0.0..=MAX_FEATHER).contains(&feather) {
+        return Err(missing(&format!(
+            "regions[].feather（0 以上 {MAX_FEATHER} 以下の数）"
+        )));
     }
     // len() は、並びの要素の数。
     if polygon.len() < 3 {
@@ -672,6 +692,13 @@ mod tests {
             json!([{"id": "r1", "feather": f64::NAN, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
             json!([{"id": "r1", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0]]}]),
             json!([{"id": "r1", "feather": 1.0, "polygon": []}]),
+            json!([{"id": "", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([{"id": "r1", "feather": 1000.5, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([{"id": "r1", "feather": 1e300, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([
+                {"id": "r1", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
+                {"id": "r1", "feather": 2.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}
+            ]),
         ];
 
         for regions in broken {
@@ -682,5 +709,21 @@ mod tests {
 
             assert!(matches!(result, Err(Error::Internal(_))), "{regions}");
         }
+    }
+
+    #[test]
+    fn 範囲の_feather_は_0_と上限ちょうどと違う_id_の並びなら読める() {
+        let regions = json!([
+            {"id": "r1", "feather": 0.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
+            {"id": "r2", "feather": 1000.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
+            {"id": "r3", "feather": 1000.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}
+        ]);
+        let mut value = project_json(&sample_project());
+        value["regions"] = regions;
+
+        let project = parse_project(value.to_string().as_bytes()).expect("読める");
+
+        let ids: Vec<&str> = project.regions.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["r1", "r2", "r3"]);
     }
 }
