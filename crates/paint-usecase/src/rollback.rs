@@ -74,16 +74,19 @@ pub fn rollback(
     })
 }
 
-/// 戻したときの新しい id と、影響する範囲（画像の全体）だけを返す。blob は読まず、何も書かない。版とチェックポイントの確かめは、本番と同じ。
+/// 戻したときの新しい id と、影響する範囲（画像の全体）だけを返す。何も書かない。版・チェックポイント・戻し先の blob の確かめ（読んでハッシュまで見る）は、本番と同じ（本番が 5 や 3 で断るものを、dry-run が通さないため）。
 /// # Errors
-/// `rollback` と同じ（blob と書き込みの失敗を除く）。
+/// `rollback` と同じ（書き込みの失敗を除く）。
 pub fn rollback_preview(
     source: &impl ProjectReader,
     request: &RollbackRequest,
 ) -> Result<Planned, Error> {
     let project = source.read_project()?;
+    let planned = plan(&project, request)?;
+    // 戻し先の blob も、本番と同じに読んで確かめる（無ければ 3、ハッシュ違いは 5）。読むだけで、何も書かない。
+    restorable(source, &project, &request.checkpoint)?;
 
-    plan(&project, request)
+    Ok(planned)
 }
 
 // 戻し先を探して、その画像の blob を読み、ハッシュを確かめてから返す。
@@ -379,10 +382,8 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_は何も書かず_blob_も読まず_新しい_id_と画像全体の範囲を返す() {
-        let mut store = stored();
-        // blob が無くても、dry-run は読まないので成功する。
-        store.blobs.clear();
+    fn dry_run_は何も書かず_新しい_id_と画像全体の範囲を返す() {
+        let store = stored();
 
         let planned = rollback_preview(&store, &request("cp-0001")).expect("決められる");
 
@@ -391,6 +392,23 @@ mod tests {
         assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 1, 1));
         assert_eq!(planned.preview.tiles, 1);
         assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    fn dry_run_でも戻し先の_blob_が無ければ対象なし_壊れていればハッシュ不一致で断る() {
+        let mut missing = stored();
+        missing.blobs.remove(&image(10).blob);
+        let mut broken = stored();
+        broken.blobs.insert(image(10).blob, pixels(11));
+
+        let missing_result = rollback_preview(&missing, &request("cp-0001"));
+        let broken_result = rollback_preview(&broken, &request("cp-0001"));
+
+        assert!(matches!(missing_result, Err(Error::NotFound(_))));
+        assert!(matches!(broken_result, Err(Error::HashMismatch(_))));
+        assert!(broken.calls.is_empty() && broken.lines.is_empty());
+        // 戻し先でない cp-0002 の blob は見ない（壊れていても、cp-0002 への dry-run には関係しない）。
+        assert!(rollback_preview(&broken, &request("cp-0002")).is_ok());
     }
 
     #[test]
