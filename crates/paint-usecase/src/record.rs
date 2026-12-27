@@ -21,6 +21,7 @@ pub fn record(
     image: ImageRef,
     make_line: impl FnOnce(u64) -> LogLine,
 ) -> Result<Project, Error> {
+    // record は、画像だけを差し替える編集（|next| next.image = image）で、record_with に任せる。ほかの項目は、いまのまま引き継ぐ。
     record_with(store, project, blobs, |next| next.image = image, make_line)
 }
 
@@ -32,6 +33,7 @@ pub fn record_with(
     store: &mut (impl Store + ProjectReader),
     project: &Project,
     blobs: &[NewBlob<'_>],
+    // impl FnOnce(&mut Project) は、「project を書き換える借り方で受け取って、1 回だけ呼べる関数」。
     edit: impl FnOnce(&mut Project),
     make_line: impl FnOnce(u64) -> LogLine,
 ) -> Result<Project, Error> {
@@ -39,11 +41,13 @@ pub fn record_with(
     let seq = next_seq(project)?;
     // project_revision も同じ。止まるまで上げ続けると、同じ番号が 2 回出て、読み込み直しの確かめが効かなくなるので、最大値で止めずにエラーにする。
     let revision = next_revision(project)?;
+    // 通し番号と版を進めた project。..project.clone() は、残りの項目を複製して引き継ぐ書き方。
     let advanced = Project {
         last_seq: seq,
         project_revision: revision,
         ..project.clone()
     };
+    // 編集のあとの project。ブロック { } の最後の式が、その値になる。mut は、edit が書き換える印。
     let next = {
         let mut next = advanced;
         edit(&mut next);
@@ -453,6 +457,7 @@ mod tests {
     }
 
     #[test]
+    // edit は、通し番号と版を進めたあとの project を受け取って書き換える。新しい project は、その結果。
     fn record_with_は編集した範囲の一覧とチェックポイントを新しい_project_にする() {
         let mut store = stored();
 
@@ -476,6 +481,7 @@ mod tests {
     }
 
     #[test]
+    // edit が見る project は、操作のあとの通し番号と版を持つ（チェックポイントが、自分の seq と版を書けるように）。
     fn record_with_の編集は操作のあとの通し番号と版を受け取る() {
         let mut store = stored();
 

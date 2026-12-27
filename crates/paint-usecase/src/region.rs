@@ -42,23 +42,29 @@ pub fn region_add(
     let project = store.read_project()?;
     // 書く前に、版・多角形・ぼかし・範囲を全部確かめる。ここで失敗すれば、何も書かない。
     let preview = plan(&project, request)?;
+    // 次に振る番号。増える一方の数を project.json が持っているので、rollback で範囲の一覧が戻っても、消えた範囲の id は二度と使わない。足すとあふれるなら、内部エラー（終了コード1）。
+    // checked_add は、あふれたら None を返す足し算。ok_or_else は、None のときだけ Err を作る。
     let following = project
         .next_region
         .checked_add(1)
         .ok_or_else(|| Error::Internal("範囲の番号があふれました".to_string()))?;
+    // 新しい範囲。id は r の後ろに、いまの番号を付ける。
     let region = Region {
         feather: request.feather,
         id: format!("r{}", project.next_region),
         polygon: request.polygon.clone(),
     };
+    // 結果に入れる id と、ログの行に渡す複製。クロージャが、それぞれ持ち去って使う。
     let id = region.id.clone();
     let line = region.clone();
 
+    // blob → ログ → project.json の順で書く。画像は変わらないので、blob は空（&[]）。範囲を末尾に足し、次の番号を進める編集を渡す。
     let next = record_with(
         store,
         &project,
         // &[] は、空のスライス（書く blob は無い）。
         &[],
+        // |next| ... は、操作のあとの project を受け取って書き換えるクロージャ。push は、並びの末尾に足す。
         |next| {
             next.regions.push(region);
             next.next_region = following;
@@ -276,7 +282,9 @@ mod tests {
     }
 
     #[test]
+    // 番号は、project.json が持つ「次の番号」から振る。いまある範囲の最大に 1 を足すのではない（戻して範囲が減っても、使った番号を使い回さないため）。
     fn id_は_project_の次の番号を使い_使うと1進む() {
+        // r1 だけが残っているが、次の番号は 9（r2〜r8 は、戻して消えた範囲が使った番号）。
         let mut store = stored(vec![region("r1")]);
         store.project.as_mut().expect("ある").next_region = 9;
 

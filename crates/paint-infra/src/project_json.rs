@@ -92,6 +92,7 @@ pub fn project_json(project: &Project) -> Value {
         "project_revision": project.project_revision,
         "last_seq": project.last_seq,
         "image": image_json(&project.image),
+        // チェックポイントの一覧と、次の範囲の番号。
         "checkpoints": project.checkpoints.iter().map(checkpoint_json).collect::<Vec<_>>(),
         "next_region": project.next_region,
         // iter().map(関数).collect() は、1 つずつ関数で変えて、新しい Vec に集める。::<Vec<_>> は、集める先の型の指定（_ は中身の型を推論に任せる）。
@@ -114,12 +115,14 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project, Error> {
 
 // 形式が合っているとわかったあとで、項目を Project にする。
 fn project_fields(value: &Value) -> Result<Project, Error> {
+    // 範囲とチェックポイントを先に読む（次の範囲の番号の確かめに、両方の範囲の一覧を使う）。
     let regions = parse_regions(&value["regions"])?;
     let checkpoints = parse_checkpoints(value)?;
     let next_region = parse_next_region(value, &regions, &checkpoints)?;
 
     Ok(Project {
         checkpoints,
+        // value["名前"] は、JSON の項目を取り出す。無ければ null になる（エラーにはならない）ので、読む関数が確かめる。
         image: parse_image(&value["image"])?,
         last_seq: field_u64(value, "last_seq")?,
         next_region,
@@ -128,6 +131,7 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
     })
 }
 
+// 画像の参照 { blob, width, height }。project.json の image と、チェックポイントの image で同じ読み方をする。
 fn parse_image(image: &Value) -> Result<ImageRef, Error> {
     let blob = image["blob"]
         .as_str()
@@ -233,6 +237,8 @@ fn field_u64(value: &Value, name: &str) -> Result<u64, Error> {
     value[name].as_u64().ok_or_else(|| missing(name))
 }
 
+// 範囲の一覧（regions の項目）。無ければ空（範囲を持たない project.json）。あるのに配列でなければ壊れている。
+// 古い project.json（regions が無い）も読めるように、無いときは空にする。project.json の regions と、チェックポイントの regions で、同じ読み方をする。
 fn parse_regions(list: &Value) -> Result<Vec<Region>, Error> {
     // null は、JSON の「値が無い」。
     if list.is_null() {
@@ -258,17 +264,25 @@ fn parse_regions(list: &Value) -> Result<Vec<Region>, Error> {
     Ok(regions)
 }
 
+// チェックポイントの一覧。無ければ空（チェックポイントを持たない古い project.json も読める）。あるのに配列でなければ壊れている。
+// id は cp-数字の形で、重ならない。重なる・形が違う project.json は壊れているので断る（id は .paint/diffs/ の名前にも使う）。
 fn parse_checkpoints(value: &Value) -> Result<Vec<Checkpoint>, Error> {
+    // 項目を取り出す。無ければ null（落ちない）。
     let list = &value["checkpoints"];
+    // 項目が無い古い project.json は、チェックポイントなし（空の Vec）として読む。
     if list.is_null() {
         return Ok(Vec::new());
     }
+    // 配列でなければ壊れている。as_array と ok_or_else は parse_regions で説明済み。
     let items = list.as_array().ok_or_else(|| missing("checkpoints"))?;
+    // 1 つずつ Checkpoint にして集める（1 つでも壊れていれば、その Err）。parse_regions と同じ形。
     let checkpoints = items
         .iter()
         .map(parse_checkpoint)
         .collect::<Result<Vec<_>, _>>()?;
+    // 同じ id が 2 つあれば、どちらを戻すか決められない。BTreeSet は、重ならない値の集まりで、insert は新しい値のときだけ true。
     let mut seen = BTreeSet::new();
+    // all は、全部が新しい id のときだけ true。! で反転して、重なりがあれば断る（has_duplicate_id と同じ考え方）。
     if !checkpoints
         .iter()
         .all(|checkpoint| seen.insert(&checkpoint.id))
@@ -276,19 +290,25 @@ fn parse_checkpoints(value: &Value) -> Result<Vec<Checkpoint>, Error> {
         return Err(missing("checkpoints[].id（重ならない名前）"));
     }
 
+    // 読めたチェックポイントを、成功として返す。
     Ok(checkpoints)
 }
 
+// チェックポイント 1 つ分。regions は、必ず配列で持つ（無いと、戻したときに範囲が消えてしまう）。
 fn parse_checkpoint(item: &Value) -> Result<Checkpoint, Error> {
+    // filter は、条件に合わない値を None にする。id は cp-数字の形だけ。
+    // as_str は、文字なら Some（parse_image で説明済み）。filter の中の is_some は、番号を取り出せたか（cp- と数字だけか）。
     let id = item["id"]
         .as_str()
         .filter(|id| checkpoint_number(id).is_some())
         .ok_or_else(|| missing("checkpoints[].id（cp-数字）"))?
         .to_string();
+    // is_array は、配列か。範囲の一覧が無いチェックポイントは、戻したときに範囲が消えるので断る。
     if !item["regions"].is_array() {
         return Err(missing("checkpoints[].regions"));
     }
 
+    // 項目を 1 つずつ読む。name と restored_from は、付けていなければ None（optional_string）。
     Ok(Checkpoint {
         id,
         image: parse_image(&item["image"])?,
@@ -300,23 +320,30 @@ fn parse_checkpoint(item: &Value) -> Result<Checkpoint, Error> {
     })
 }
 
+// 文字の項目。null か無ければ None（付けていない）。文字以外なら壊れている。
 fn optional_string(value: &Value, name: &str) -> Result<Option<String>, Error> {
     let field = &value[name];
+    // null か無ければ、付けていない（None）。
     if field.is_null() {
         return Ok(None);
     }
 
+    // 文字なら Some(String)。map は Some のときだけ中身を変える。文字以外（数など）なら ok_or_else の Err で、壊れている。
     field
         .as_str()
         .map(|text| Some(text.to_string()))
         .ok_or_else(|| missing(name))
 }
 
+// 次の範囲の番号。使われた番号（project.json とチェックポイントの範囲の、いちばん大きい番号）より大きくなければならない（小さいと、戻した範囲と新しい範囲の id が重なる）。
+// 項目が無い古い project.json は、使われた番号の最大に 1 を足した値にする。
 fn parse_next_region(
     value: &Value,
     regions: &[Region],
     checkpoints: &[Checkpoint],
 ) -> Result<u64, Error> {
+    // chain は、並びのうしろに別の並びをつなぐ。flat_map は、各チェックポイントの範囲の並びを、ひと続きにする。
+    // 範囲の番号（r の後ろ）の最大。filter_map は、番号を取り出せた（Some）ものだけ残す。max は最大（空なら None）で、unwrap_or(0) は、1 つも無ければ 0。
     let largest = regions
         .iter()
         .chain(
@@ -327,9 +354,11 @@ fn parse_next_region(
         .filter_map(|region| region_number(&region.id))
         .max()
         .unwrap_or(0);
+    // 項目が無い古い project.json は、最大に 1 を足す（checked_add は、あふれたら None）。
     if value["next_region"].is_null() {
         return largest.checked_add(1).ok_or_else(|| missing("next_region"));
     }
+    // あるなら、整数でなければならない（field_u64）。使われた番号以下なら、戻した範囲と新しい範囲の id が重なりうるので、壊れた project.json として断る。
     let next = field_u64(value, "next_region")?;
     if next <= largest {
         return Err(missing("next_region（使われた範囲の番号より大きい数）"));
@@ -414,6 +443,7 @@ fn parse_point(point: &Value) -> Result<Point, Error> {
     Err(missing("regions[].polygon の点"))
 }
 
+// チェックポイント 1 つ分の JSON。名前と戻し元は、無ければ null。画像と範囲は、残した時点のもの。
 fn checkpoint_json(checkpoint: &Checkpoint) -> Value {
     json!({
         "id": checkpoint.id,
@@ -991,6 +1021,7 @@ mod tests {
         ]);
         // 正しい project.json の JSON を作り、regions だけ差し替える。
         let mut value = project_json(&sample_project());
+        // regions を書き換える。次の範囲の番号は、使われた番号（r3）より大きくしておく。
         value["regions"] = regions;
         value["next_region"] = json!(4);
 
@@ -1003,6 +1034,7 @@ mod tests {
         assert_eq!(ids, ["r1", "r2", "r3"]);
     }
 
+    // 名前と戻し元を持つチェックポイントの見本（範囲 r1 を残している）。
     fn checkpoint() -> Checkpoint {
         Checkpoint {
             id: "cp-0001".to_string(),
@@ -1015,6 +1047,7 @@ mod tests {
         }
     }
 
+    // チェックポイントを 1 つ持つ project の JSON（次の範囲の番号は 2）。壊れた形を作るもとにする。
     fn checkpointed_json() -> serde_json::Value {
         let project = Project {
             checkpoints: vec![checkpoint()],
@@ -1055,6 +1088,7 @@ mod tests {
         };
         let project = Project {
             checkpoints: vec![checkpoint(), unnamed],
+            // r1 が使われているので、次の番号は 2 以上。戻して消えた範囲があるつもりで 7 にする。
             next_region: 7,
             regions: vec![region()],
             ..sample_project()
@@ -1106,6 +1140,7 @@ mod tests {
 
     #[test]
     fn 次の範囲の番号が使われた番号以下なら内部エラーになる() {
+        // project.json の範囲（r1）と、チェックポイントの範囲（r1）のどちらが使った番号でも、同じ。r1 を使っているので、1 以下は断る。
         for next in [json!(0), json!(1), json!("2"), json!(-1)] {
             let mut value = checkpointed_json();
             value["next_region"] = next.clone();
@@ -1114,6 +1149,7 @@ mod tests {
 
             assert!(matches!(result, Err(Error::Internal(_))), "{next}");
         }
+        // 戻して project.json の範囲が空になっても、チェックポイントが持つ範囲（r1）の番号は、使われたものとして数える。
         let mut value = checkpointed_json();
         value["regions"] = json!([]);
         value["next_region"] = json!(1);
@@ -1154,6 +1190,7 @@ mod tests {
         let broken = [
             json!("x"),
             json!({}),
+            // id の形が違う（cp- と数字だけ）。
             with("id", json!("")),
             with("id", json!("cp-")),
             with("id", json!("cp-x")),
@@ -1162,6 +1199,7 @@ mod tests {
             with("id", json!("r1")),
             with("id", json!(1)),
             without("id"),
+            // 型が違う、または無い。
             with("name", json!(5)),
             with("restored_from", json!(5)),
             with("seq", json!("4")),
@@ -1169,9 +1207,11 @@ mod tests {
             without("project_revision"),
             without("image"),
             with("image", json!({"blob": "abc"})),
+            // 範囲は必ず配列で持つ。中身が壊れている場合も断る。
             without("regions"),
             with("regions", json!("x")),
             with("regions", json!([{"id": "r1"}])),
+            // 同じ id が 2 つ。
             json!([good.clone(), good.clone()]),
         ];
 

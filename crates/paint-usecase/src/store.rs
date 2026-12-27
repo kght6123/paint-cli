@@ -19,6 +19,8 @@ pub struct ImageRef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogLine {
     // ログの1行。形ごとに持つ値が違う。名前つきの { } で持つ形も作れる。形は名前順に並べる（clippy の決まり）。
+    // Fill は fill の操作。どの範囲（id）に、どの色を塗って、できた画像（blob）は何か。あとで apply がリプレイできる形。
+    // color の Rgba は、赤・緑・青・透明度の 4 バイト。ログに書くときは #rrggbbaa の文字にする。
     Fill {
         color: Rgba,
         image: ImageRef,
@@ -71,6 +73,9 @@ pub struct Region {
     pub polygon: Vec<Point>,
 }
 
+// チェックポイント。ある時点の状態（画像と範囲の一覧）を残したもの。消さない。id は cp-0001 の形で、増える一方。
+// seq は、これを作った操作のログの通し番号、project_revision は、その操作のあとの版。
+// restored_from は、rollback が作ったときの、戻し元の id（checkpoint が作ったものは None）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checkpoint {
     pub id: String,
@@ -86,9 +91,11 @@ pub struct Checkpoint {
 // project.json の中身。これが「いまの状態」の正本。last_seq は、反映済みのログの最後の通し番号。
 // project_revision は、状態が変わるたびに上がる番号。
 pub struct Project {
+    // チェックポイントの一覧（古い順。追記だけで、消さない）。
     pub checkpoints: Vec<Checkpoint>,
     pub image: ImageRef,
     pub last_seq: u64,
+    // 次の範囲に振る番号（r の後ろ）。増える一方で、rollback で範囲の一覧が戻っても戻さない（消えた範囲の id を、別の範囲が名乗らないため）。
     pub next_region: u64,
     pub project_revision: u64,
     // 範囲の一覧（正本は project.json のここだけ）。
@@ -142,15 +149,21 @@ pub trait Store {
     fn write_project(&mut self, project: &Project) -> Result<(), Error>;
 }
 
+// 範囲の id（r1 など）から、番号（1）を取り出す。r と 10 進の数字だけの名前でなければ None。
 #[must_use]
 pub fn region_number(id: &str) -> Option<u64> {
+    // strip_prefix は、先頭を外した残りを Some で返す（合わなければ None）。
     id.strip_prefix('r')
+        // filter は、条件に合わない値を None にする。bytes().all(...) は、全部のバイトが 10 進の数字か。+ や - が付いた書き方（parse は受け付ける）は、数字だけではないので、ここで外す。
         .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+        // and_then は、Some のときだけ次の計算を続ける。parse は文字を数にし、ok() は失敗を None にする（数が大きすぎる場合も None）。
         .and_then(|digits| digits.parse().ok())
 }
 
+// チェックポイントの id（cp-0001 など）から、番号（1）を取り出す。cp- と 10 進の数字だけの名前でなければ None。
 #[must_use]
 pub fn checkpoint_number(id: &str) -> Option<u64> {
+    // region_number と同じ形。先頭が cp- で、残りが数字だけなら、その数。
     id.strip_prefix("cp-")
         .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
