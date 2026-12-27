@@ -13,12 +13,16 @@ use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::init::init;
 use paint_usecase::pick::{PickResult, pick};
+use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
 use paint_usecase::store::Project;
 use paint_usecase::view::{ViewRequest, view};
-use paint_usecase::{Bbox, Sampling};
+use paint_usecase::{Bbox, Bounds, Point, Sampling};
 // json! で標準出力に出す1行を作る。
 use serde_json::{Value, json};
 use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polygon(pub Vec<Point>);
 
 // --from に渡せる PNG ファイルの大きさの上限。
 // --from に渡せる PNG ファイルの大きさの上限。意味は MAX_BYTES（画素列＝幅×高さ×4 の上限）とは違うが、同じ 512 MiB にそろえる。値は MAX_BYTES から作り、2か所に同じ数を書かない。u64::try_from は、usize を u64 に直す（入らなければ最大値）。const では try_from を使えないので、関数にしている。
@@ -142,6 +146,26 @@ pub fn parse_point(text: &str) -> Result<(u32, u32), String> {
     }
 }
 
+/// --polygon の値 "x,y x,y x,y ..."（空白で区切った点。各点は、カンマで区切った 2 つの数）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。点の数や面積などの確かめは、範囲を作るときに paint-domain がする。
+/// # Errors
+/// 点が「数,数」の形でないとき。
+pub fn parse_polygon(text: &str) -> Result<Polygon, String> {
+    text.split_whitespace()
+        .map(parse_pair)
+        .collect::<Result<Vec<Point>, String>>()
+        .map(Polygon)
+}
+
+fn parse_pair(text: &str) -> Result<Point, String> {
+    let numbers: Option<Vec<f64>> = text.split(',').map(|part| part.parse().ok()).collect();
+    match numbers.as_deref() {
+        Some([x, y]) => Ok((*x, *y)),
+        Some(_) | None => Err(format!(
+            "点は x,y の形（2 つの数をカンマで区切る）で、空白で区切って指定してください（受け取った値: {text}）"
+        )),
+    }
+}
+
 /// --sampling の値（lanczos か nearest）を読む。clap の value_parser として使う。
 /// # Errors
 /// 知らない名前のとき。
@@ -200,16 +224,69 @@ pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
     Ok(())
 }
 
+/// paint region add --polygon "x,y x,y x,y" --feather S [--dry-run] [--expected-revision N]: 範囲を作って project.json に足す。画像は変わらない（blob は書かない）。
+/// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
+/// # Errors
+/// .paint が無い（3）、--expected-revision が違う・ロックを取れない（4）、多角形か feather が不正・範囲が画像の外・大きすぎる（2）、読めない・書けない（1）。
+pub fn run_region_add(request: &RegionAdd, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_region_preview(request)
+    } else {
+        run_region_write(request)
+    }
+}
+
+fn run_region_preview(request: &RegionAdd) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let preview = region_preview(&store, request)?;
+    println!("{}", region_preview_line(&preview));
+    Ok(())
+}
+
+fn run_region_write(request: &RegionAdd) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let added = region_add(&mut store, request)?;
+    println!("{}", region_added_line(&added, request.feather));
+    Ok(())
+}
+
+fn bbox_json(bbox: &Bounds) -> Value {
+    json!({ "x": bbox.x, "y": bbox.y, "w": bbox.width, "h": bbox.height })
+}
+
+fn region_preview_line(preview: &RegionPreview) -> Value {
+    json!({
+        "command": "region_add",
+        "dry_run": true,
+        "bbox": bbox_json(&preview.bbox),
+        "tiles": preview.tiles,
+    })
+}
+
+fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
+    json!({
+        "command": "region_add",
+        "dry_run": false,
+        "region_id": added.region_id,
+        "feather": feather,
+        "bbox": bbox_json(&added.preview.bbox),
+        "tiles": added.preview.tiles,
+        "project_revision": added.project_revision,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::{
-        init_line, max_input_bytes, parse_bbox, parse_point, parse_sampling, pick_line, round6,
+        Polygon, init_line, max_input_bytes, parse_bbox, parse_point, parse_polygon,
+        parse_sampling, pick_line, region_added_line, region_preview_line, round6,
     };
     use paint_usecase::Picked;
     use paint_usecase::pick::PickResult;
+    use paint_usecase::region::{RegionAdded, RegionPreview};
     use paint_usecase::store::{ImageRef, Project};
-    use paint_usecase::{Bbox, Sampling};
+    use paint_usecase::{Bbox, Bounds, Sampling};
     use serde_json::json;
 
     #[test]
@@ -361,6 +438,99 @@ mod tests {
                 "linear": { "r": 1.0, "g": 0.0, "b": 0.5 },
                 "oklab": { "l": 0.627_955, "a": 0.0, "b": 0.125_847 },
                 "project_revision": 3
+            })
+        );
+    }
+
+    #[test]
+    fn 多角形は空白で区切った_x_y_の並びで読む() {
+        assert_eq!(
+            parse_polygon("1,2 3.5,-4 5e1,6"),
+            Ok(Polygon(vec![(1.0, 2.0), (3.5, -4.0), (50.0, 6.0)]))
+        );
+    }
+
+    #[test]
+    fn 点の区切りの空白は何個でも前後にあってもよい() {
+        assert_eq!(
+            parse_polygon("  1,2   3,4\t5,6 "),
+            Ok(Polygon(vec![(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)]))
+        );
+    }
+
+    #[test]
+    fn 点が_x_y_の形でない多角形は読めない() {
+        for text in [
+            "1,2 3",
+            "1,2 3,4,5",
+            "a,b 1,2",
+            "1,2 3,",
+            ",1 2,3",
+            "1;2 3;4",
+            "1, 2",
+        ] {
+            assert!(parse_polygon(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    // 点の数や面積は、ここでは確かめない（範囲を作るときに paint-domain が確かめる）。
+    fn 空の多角形や2点の多角形も読むだけならできる() {
+        assert_eq!(parse_polygon(""), Ok(Polygon(Vec::new())));
+        assert_eq!(
+            parse_polygon("1,2 3,4"),
+            Ok(Polygon(vec![(1.0, 2.0), (3.0, 4.0)]))
+        );
+    }
+
+    fn bounds() -> Bounds {
+        Bounds {
+            height: 5,
+            width: 7,
+            x: 1,
+            y: 2,
+        }
+    }
+
+    #[test]
+    fn dry_run_の結果の行は_bbox_とタイルの数だけを持つ() {
+        let preview = RegionPreview {
+            bbox: bounds(),
+            tiles: 3,
+        };
+
+        let line = region_preview_line(&preview);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "region_add", "dry_run": true,
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3
+            })
+        );
+    }
+
+    #[test]
+    fn 範囲を足した結果の行は_id_と_bbox_とタイルの数と版を持つ() {
+        let added = RegionAdded {
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 8,
+            region_id: "r4".to_string(),
+        };
+
+        let line = region_added_line(&added, 1.5);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "region_add", "dry_run": false,
+                "region_id": "r4", "feather": 1.5,
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 8
             })
         );
     }

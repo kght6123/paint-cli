@@ -10,6 +10,7 @@ pub mod init;
 pub mod pick;
 // record は、操作を1つ記録する部品（blob → ログ → project.json の順）。
 pub mod record;
+pub mod region;
 pub mod store;
 // view は view コマンドのユースケース（読むだけで、切り出して拡大・縮小した画像を記録する）。
 pub mod view;

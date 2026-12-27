@@ -9,6 +9,107 @@ use std::time::{Duration, SystemTime};
 const WIDTH: u32 = 4;
 const HEIGHT: u32 = 3;
 
+const SQUARE: &str = "0.5,0.5 3.5,0.5 3.5,2.5 0.5,2.5";
+
+const BAD_REGION_ARGS: [(&[&str], &str); 15] = [
+    (
+        &["region", "add", "--polygon", "0,0 1,1", "--feather", "0"],
+        "invalid_input",
+    ),
+    (
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "0,0 1,1 2,2",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &["region", "add", "--polygon", SQUARE, "--feather", "-1"],
+        "invalid_input",
+    ),
+    (
+        &["region", "add", "--polygon", SQUARE, "--feather", "1001"],
+        "invalid_input",
+    ),
+    (
+        &["region", "add", "--polygon", SQUARE, "--feather", "NaN"],
+        "invalid_input",
+    ),
+    (
+        &["region", "add", "--polygon", SQUARE, "--feather", "inf"],
+        "invalid_input",
+    ),
+    (
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "10,10 12,10 12,12",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "0,0 NaN,1 2,2",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "0,0 1e10,1 2,2",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (&["region", "add", "--feather", "0"], "usage"),
+    (&["region", "add", "--polygon", SQUARE], "usage"),
+    (
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "0,0 1,1 x,y",
+            "--feather",
+            "0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "0,0,1 1,1 2,2",
+            "--feather",
+            "0",
+        ],
+        "usage",
+    ),
+    (
+        &["region", "add", "--polygon", SQUARE, "--feather", "abc"],
+        "usage",
+    ),
+    (
+        &["region", "add", "--polygon", "", "--feather", "0"],
+        "invalid_input",
+    ),
+];
+
 // テスト用の空の一時フォルダ。paint はこのフォルダを「いまのフォルダ」として動かす。Drop で片付ける（paint-infra の test_dir.rs と同じ形）。
 struct Workdir {
     path: PathBuf,
@@ -1355,5 +1456,290 @@ fn pick_の座標の誤りは終了コード2で何も出さない() {
         // 書き方の誤りは usage、画像の外は invalid_input（どちらも終了コード 2）。
         assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
     }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+fn log_lines(dir: &Workdir) -> Vec<Value> {
+    let text = fs::read_to_string(dir.file(".paint/log.ndjson"))
+        .unwrap_or_else(|error| panic!("ログを読めません: {error}"));
+    text.lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("JSON ではありません: {error}"))
+        })
+        .collect()
+}
+
+fn blob_names(dir: &Workdir) -> Vec<String> {
+    let entries = fs::read_dir(dir.file(".paint/blobs"))
+        .unwrap_or_else(|error| panic!("blobs を読めません: {error}"));
+    let mut names: Vec<String> = entries
+        .map(|entry| {
+            let entry = entry.unwrap_or_else(|error| panic!("読めません: {error}"));
+            entry.file_name().to_string_lossy().to_string()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn region_add_は範囲を足して_json_を1行だけ出す() {
+    let dir = Workdir::new("region_add_ok");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "1"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.lines().count(), 1);
+    let line: Value = serde_json::from_str(stdout.trim_end()).expect("JSON");
+    assert_eq!(line["command"], "region_add");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["region_id"], "r1");
+    assert_eq!(line["feather"], 1.0);
+    assert_eq!(line["project_revision"], 2);
+    assert_eq!(line["bbox"]["x"], 0);
+    assert_eq!(line["bbox"]["y"], 0);
+    assert_eq!(line["bbox"]["w"], 4);
+    assert_eq!(line["bbox"]["h"], 3);
+    assert_eq!(line["tiles"], 1);
+}
+
+#[test]
+fn region_add_は_project_json_とログに書き_blob_は増やさない() {
+    let dir = Workdir::new("region_add_files");
+    let init = init_sample(&dir, &sample_pixels());
+    let blobs_before = blob_names(&dir);
+    let image_before = dir.read_json(".paint/project.json")["image"].clone();
+
+    let output = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "1.5"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 2);
+    assert_eq!(project["last_seq"], 2);
+    assert_eq!(project["image"], image_before);
+    assert_eq!(project["image"]["blob"], blob_name(&init));
+    assert_eq!(project["regions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(project["regions"][0]["id"], "r1");
+    assert_eq!(project["regions"][0]["feather"], 1.5);
+    assert_eq!(project["regions"][0]["polygon"][0][0], 0.5);
+    assert_eq!(project["regions"][0]["polygon"][2][1], 2.5);
+    assert_eq!(blob_names(&dir), blobs_before);
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2]["seq"], 2);
+    assert_eq!(lines[2]["op"], "region_add");
+    assert_eq!(lines[2]["region"], project["regions"][0]);
+}
+
+#[test]
+fn region_add_を重ねると_id_は_r1_r2_と増える() {
+    let dir = Workdir::new("region_add_twice");
+    init_sample(&dir, &sample_pixels());
+    dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+
+    let output = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "0,0 2,0 2,2",
+        "--feather",
+        "0",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 3);
+    assert_eq!(project["last_seq"], 3);
+    assert_eq!(project["regions"][0]["id"], "r1");
+    assert_eq!(project["regions"][1]["id"], "r2");
+    assert_eq!(project["regions"][1]["polygon"][1][0], 2.0);
+}
+
+#[test]
+fn region_add_の小数は保存しても値が変わらない() {
+    let dir = Workdir::new("region_add_float");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "0.1,0.30000000000000004 3.7,0.1 2.2999999999999998,2.9",
+        "--feather",
+        "0.1",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["regions"][0]["polygon"][0][0].as_f64(), Some(0.1));
+    assert_eq!(
+        project["regions"][0]["polygon"][0][1].as_f64(),
+        Some(0.300_000_000_000_000_04)
+    );
+    assert_eq!(project["regions"][0]["polygon"][2][0].as_f64(), Some(2.3));
+    assert_eq!(project["regions"][0]["feather"].as_f64(), Some(0.1));
+}
+
+#[test]
+fn region_add_のあとも画像は変わらない() {
+    let dir = Workdir::new("region_add_image");
+    let pixels = sample_pixels();
+    init_sample(&dir, &pixels);
+
+    dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "1"]);
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let (width, height, exported) = read_png(&dir.file("out.png"));
+    assert_eq!((width, height), (WIDTH, HEIGHT));
+    for (before, after) in pixels.chunks(4).zip(exported.chunks(4)) {
+        if before[3] != 0 {
+            assert_eq!(before, after);
+        }
+    }
+}
+
+#[test]
+fn region_add_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("region_add_dry");
+    init_sample(&dir, &sample_pixels());
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        SQUARE,
+        "--feather",
+        "0",
+        "--dry-run",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line: Value =
+        serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim_end()).expect("JSON");
+    assert_eq!(line["command"], "region_add");
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(line["bbox"]["x"], 0);
+    assert_eq!(line["bbox"]["w"], 4);
+    assert_eq!(line["bbox"]["h"], 3);
+    assert_eq!(line["tiles"], 1);
+    assert!(line.get("region_id").is_none());
+    assert!(line.get("project_revision").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn region_add_の_dry_run_のぼかしなしの_bbox_は触れる画素だけ() {
+    let dir = Workdir::new("region_add_dry_bbox");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "1,1 3,1 3,2 1,2",
+        "--feather",
+        "0",
+        "--dry-run",
+    ]);
+
+    let line: Value =
+        serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim_end()).expect("JSON");
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 1, "y": 1, "w": 2, "h": 1})
+    );
+}
+
+#[test]
+fn region_add_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("region_add_revision");
+    init_sample(&dir, &sample_pixels());
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec![
+            "region",
+            "add",
+            "--polygon",
+            SQUARE,
+            "--feather",
+            "0",
+            "--expected-revision",
+            "5",
+        ];
+        args.extend_from_slice(extra);
+
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(4), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let ok = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        SQUARE,
+        "--feather",
+        "0",
+        "--expected-revision",
+        "1",
+    ]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert_eq!(dir.read_json(".paint/project.json")["project_revision"], 2);
+}
+
+#[test]
+fn region_add_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("region_add_bad_args");
+    init_sample(&dir, &sample_pixels());
+    let before = snapshot(&dir.file(".paint"));
+
+    for (args, kind) in BAD_REGION_ARGS {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn プロジェクトが無ければ_region_add_は終了コード3() {
+    let dir = Workdir::new("region_add_no_project");
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec!["region", "add", "--polygon", SQUARE, "--feather", "0"];
+        args.extend_from_slice(extra);
+
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(3), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+        assert!(!dir.file(".paint").exists());
+    }
+}
+
+#[test]
+fn 書く側が排他ロックを持っていれば_region_add_は終了コード4() {
+    let dir = Workdir::new("region_add_locked");
+    init_sample(&dir, &sample_pixels());
+    let before = snapshot(&dir.file(".paint"));
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+
+    let output = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(error_json(&output)["error"]["kind"], "conflict");
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
