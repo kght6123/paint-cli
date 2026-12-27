@@ -334,6 +334,8 @@ const BAD_PATCH_EXTERNAL_ARGS: [(&[&str], &str); 17] = [
     ),
 ];
 
+// apply のテストで使う操作。すべての op を 1 回以上使う。SOURCE は、貼る外部の画像の blob の名前に置きかえる。
+// r##"..."## は、中の " や # をそのまま書ける文字列。
 const APPLY_OPS: &str = r##"{"op":"region_add","region":{"id":"r1","polygon":[[0.5,0.5],[3.5,0.5],[3.5,2.5],[0.5,2.5]],"feather":0.5}}
 {"op":"checkpoint","name":"前"}
 {"op":"fill","region":"r1","color":"#ff000080"}
@@ -4216,6 +4218,7 @@ fn diff_の引数の誤りは終了コード2で何も書かない() {
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
 
+// 成功するはずのコマンドを動かして、出力の JSON を返す。
 fn ran(dir: &Workdir, args: &[&str]) -> Value {
     let output = dir.paint(args);
     assert!(
@@ -4226,6 +4229,7 @@ fn ran(dir: &Workdir, args: &[&str]) -> Value {
     stdout_json(&output)
 }
 
+// init して、外部の画像の blob を .paint/blobs に置く。別のフォルダで init して作った blob を複製する。
 fn init_with_source(dir: &Workdir) -> String {
     let pixels = [0, 200, 40, 255].repeat(12);
     write_png(&dir.file("src.png"), &pixels);
@@ -4245,6 +4249,7 @@ fn write_ops(dir: &Workdir, text: &str) {
     fs::write(dir.file("ops.ndjson"), text).unwrap_or_else(|error| panic!("書けません: {error}"));
 }
 
+// APPLY_OPS と同じことを、コマンドを 1 つずつ動かして行う。
 fn run_apply_ops_as_commands(dir: &Workdir) {
     let square = "0.5,0.5 3.5,0.5 3.5,2.5 0.5,2.5";
     let corner = "0,0 2,0 2,2";
@@ -4372,6 +4377,7 @@ fn apply_がログを足して_project_json_を書く前に止まっても次の
     }
     let old_project = fs::read(dir.file(".paint/project.json")).expect("読める");
 
+    // ログは足し終わり、project.json だけが前のまま、という状態を作る。最後の行は書きかけにする。
     ran(&dir, &["apply", "ops.ndjson"]);
     fs::write(dir.file(".paint/project.json"), old_project).expect("書ける");
     let mut log = fs::read(dir.file(".paint/log.ndjson")).expect("読める");

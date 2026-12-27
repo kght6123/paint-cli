@@ -1,28 +1,40 @@
+// apply が受け取る NDJSON（1 行が 1 つの JSON）を読んで、usecase の Op にする。JSON を読むのは infra の役目。
 use paint_usecase::apply::{ApplyError, NumberedOp};
 use paint_usecase::error::Error;
 use paint_usecase::op::Op;
 use paint_usecase::store::ImageRef;
 use paint_usecase::{Place, Point, parse_color};
+// Map は JSON のオブジェクト（名前 → 値）。Value は何でも入る JSON の値。
 use serde_json::{Map, Value};
 
+// type は型の別名。長い型の名前を短く呼ぶ。
 type Fields = Map<String, Value>;
 
+/// ops.ndjson を読む。1 行が 1 つの操作で、空白だけの行は飛ばす。行番号は 1 から数える。
+/// # Errors
+/// どれかの行が読めない、知らない op や項目がある、値の形が違うとき（2。`line` はその行）。
 pub fn parse_ops(bytes: &[u8]) -> Result<Vec<NumberedOp>, ApplyError> {
     bytes
+        // b'\n' は改行の 1 バイト。split は、区切りに合うところで分ける。enumerate は 0 からの番号を付ける。
         .split(|byte| *byte == b'\n')
         .enumerate()
+        // filter は条件が true のものだけ残す。trim_ascii は前後の空白（CR も）を取る。
         .filter(|(_, line)| !line.trim_ascii().is_empty())
         .map(|(index, line)| numbered(index + 1, line))
+        // Result の並びを collect すると、最初の Err があれば全体が Err、全部 Ok なら Ok(Vec) になる。
         .collect()
 }
 
+// 1 行を読んで、行番号を付ける。失敗の理由（文字）には、行番号つきのエラーを作る。
 fn numbered(number: usize, line: &[u8]) -> Result<NumberedOp, ApplyError> {
     object_line(line)
+        // and_then は、Ok のときだけ次の失敗しうる処理を続ける。
         .and_then(|fields| parse_op(&fields))
         .map(|op| NumberedOp { line: number, op })
         .map_err(|reason| line_error(number, reason))
 }
 
+// どれも引数エラー（終了コード 2）。
 pub(crate) fn line_error(number: usize, reason: String) -> ApplyError {
     ApplyError {
         error: Error::InvalidInput(reason),
@@ -30,16 +42,20 @@ pub(crate) fn line_error(number: usize, reason: String) -> ApplyError {
     }
 }
 
+// 戻り値の型（Fields）に合わせて読むので、オブジェクトでない JSON（配列など）はここで失敗する。
 pub(crate) fn object_line(line: &[u8]) -> Result<Fields, String> {
     serde_json::from_slice(line)
         .map_err(|error| format!("JSON のオブジェクトではありません: {error}"))
 }
 
+// op の名前で、読み方を選ぶ。
 pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
+    // is_some_and は「あって、条件も満たす」。type は省いてもよい。
     if fields.get("type").is_some_and(|kind| kind != "op") {
         return Err("type は \"op\" だけです".to_string());
     }
     let name = text(fields, "op")?;
+    // as_str は String を &str にする。文字の match は、最後に残りを受ける名前（other）が要る。
     match name.as_str() {
         "checkpoint" => checkpoint_op(fields),
         "fill" => fill_op(fields),
@@ -51,6 +67,7 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
     }
 }
 
+// 読む前に、知らない項目が無いかを known で確かめ、確かめた同じオブジェクトを受け取る。
 fn checkpoint_op(fields: &Fields) -> Result<Op, String> {
     let fields = known(fields, &["type", "op", "id", "name"])?;
     Ok(Op::Checkpoint {
@@ -64,6 +81,7 @@ fn fill_op(fields: &Fields) -> Result<Op, String> {
     let color = text(fields, "color")?;
 
     Ok(Op::Fill {
+        // 色の読み方は、fill の --color と同じ関数。map_err の |_| は、元のエラーを使わない。
         color: parse_color(&color)
             .map_err(|_| format!("color は #rrggbb か #rrggbbaa の形にしてください: {color}"))?,
         region: text(fields, "region")?,
@@ -73,6 +91,7 @@ fn fill_op(fields: &Fields) -> Result<Op, String> {
 fn patch_external_op(fields: &Fields) -> Result<Op, String> {
     let fields = known(fields, &["type", "op", "region", "source", "place"])?;
     let source = known(object(fields, "source")?, &["blob", "width", "height"])?;
+    // [x, y, w, h] は、配列を 4 つの名前に分けて受け取る書き方。個数は型で決まる。
     let [x, y, w, h] = array(fields, "place")?;
 
     Ok(Op::PatchExternal {
@@ -127,7 +146,9 @@ fn rollback_op(fields: &Fields) -> Result<Op, String> {
     })
 }
 
+// <'a> は借りる長さの名前。返す借用は、受け取った fields と同じ長さだけ有効。
 pub(crate) fn known<'a>(fields: &'a Fields, names: &[&str]) -> Result<&'a Fields, String> {
+    // keys は名前の一覧、find は条件に合う最初の 1 つ、contains は含むか。
     match fields.keys().find(|key| !names.contains(&key.as_str())) {
         Some(key) => Err(format!("知らない項目です: {key}")),
         None => Ok(fields),
@@ -138,6 +159,7 @@ pub(crate) fn text(fields: &Fields, name: &str) -> Result<String, String> {
     optional_text(fields, name)?.ok_or_else(|| format!("{name} がありません"))
 }
 
+// 無いか null は None。文字でない値は断る。
 fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, String> {
     match fields.get(name) {
         None | Some(Value::Null) => Ok(None),
@@ -153,14 +175,17 @@ pub(crate) fn object<'a>(fields: &'a Fields, name: &str) -> Result<&'a Fields, S
         .ok_or_else(|| format!("{name} はオブジェクトにしてください"))
 }
 
+// const N: usize は、長さを型の引数にする書き方。&[Value; N] は、ちょうど N 個の配列の借用。
 fn array<'a, const N: usize>(fields: &'a Fields, name: &str) -> Result<&'a [Value; N], String> {
     fields
         .get(name)
         .and_then(Value::as_array)
+        // try_into は、長さが N のときだけ配列に変える。ok() は Result を Option にする。
         .and_then(|items| items.as_slice().try_into().ok())
         .ok_or_else(|| format!("{name} は {N} 個の数の配列にしてください"))
 }
 
+// <T: TryFrom<i64>> は、i64 から変えられる型 T なら何でもよい関数（i32 や u32）。
 pub(crate) fn integer<T: TryFrom<i64>>(value: &Value, name: &str) -> Result<T, String> {
     value
         .as_i64()
@@ -168,10 +193,12 @@ pub(crate) fn integer<T: TryFrom<i64>>(value: &Value, name: &str) -> Result<T, S
         .ok_or_else(|| format!("{name} は範囲内の整数にしてください"))
 }
 
+// オブジェクトの項目を整数で読む。無ければ null として扱い、失敗にする。
 pub(crate) fn member<T: TryFrom<i64>>(fields: &Fields, name: &str) -> Result<T, String> {
     integer(fields.get(name).unwrap_or(&Value::Null), name)
 }
 
+// 点は [x, y] の 2 つの数。
 fn point(value: &Value) -> Result<Point, String> {
     let coords = value.as_array().map(Vec::as_slice);
     if let Some([x, y]) = coords
@@ -203,6 +230,7 @@ mod tests {
         }
     }
 
+    // ログの行と、それと同じ意味の操作の組。まず、画像を書き換えないもの。
     fn state_pairs() -> Vec<(LogLine, Op)> {
         let region = Region {
             feather: 0.1,
@@ -248,6 +276,7 @@ mod tests {
         ]
     }
 
+    // 画像を書き換える操作の組。
     fn paint_pairs() -> Vec<(LogLine, Op)> {
         let place = Place {
             h: 2,
@@ -299,6 +328,7 @@ mod tests {
 
     #[test]
     fn ログの_op_の行から_seq_と_image_を除いた形を読める() {
+        // into_iter は中身を順に取り出し、chain は 2 つの並びをつなぐ。
         for (line, op) in state_pairs().into_iter().chain(paint_pairs()) {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");

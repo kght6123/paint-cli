@@ -1,5 +1,6 @@
 // mod 名前; は、同じフォルダの 名前.rs を、この下のモジュールとして読み込む。
 // commands は、コマンドごとの組み立て（本物のファイルや PNG の部品を usecase に渡す）。
+// apply_command は、apply の組み立て（commands.rs が大きいので別にした）。
 mod apply_command;
 mod commands;
 mod failure;
@@ -44,8 +45,9 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch・checkpoint・rollback がある。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch・checkpoint・rollback・apply がある。
 enum Command {
+    // Apply は、NDJSON に書いた操作をまとめて実行する。
     Apply(ApplyArgs),
     // Checkpoint は、いまの状態を新しい id（cp-0001 の形）で残す。引数は CheckpointArgs にまとめる。
     Checkpoint(CheckpointArgs),
@@ -111,6 +113,7 @@ enum Command {
 }
 
 #[derive(Args)]
+// file は名前なしの位置で受け取る（paint apply ops.ndjson）。
 struct ApplyArgs {
     #[arg(long)]
     dry_run: bool,
@@ -342,6 +345,7 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
     }
 }
 
+// 引数を組み立ての型に移して呼ぶ。
 fn run_apply(args: ApplyArgs) -> Result<(), Failure> {
     let command = ApplyCommand {
         dry_run: args.dry_run,

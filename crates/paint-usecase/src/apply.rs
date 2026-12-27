@@ -48,12 +48,15 @@ struct Planned {
     changes: Changes,
 }
 
+// --dry-run の見積もり。
 impl Applied {
     #[must_use]
+    /// 全部の操作が影響する範囲を含む 1 つの長方形と、そのタイルの数。操作が無ければ None。
     pub fn preview(&self) -> Option<RegionPreview> {
         self.steps
             .iter()
             .map(|step| step.bbox)
+            // reduce は、2 つずつ union でまとめて 1 つにする。並びが空なら None。
             .reduce(union)
             .map(|bbox| RegionPreview {
                 bbox,
@@ -139,6 +142,7 @@ fn run_step(
     })
 }
 
+// 2 つの長方形を両方含む、いちばん小さい長方形。min は小さい方、max は大きい方。
 fn union(a: Bounds, b: Bounds) -> Bounds {
     let x = a.x.min(b.x);
     let y = a.y.min(b.y);

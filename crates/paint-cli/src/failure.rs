@@ -7,6 +7,7 @@ use serde_json::json;
 // 失敗を2つに分ける。Usage は引数のまちがい（clap が見つける）、Usecase は paint-usecase のエラー。
 // 終了コードへの対応は、ここ（paint-cli）にだけ置く。
 pub enum Failure {
+    // AtLine は、ファイルの何行目かが分かるエラー（apply）。(usize, Error) は、名前なしの 2 つの値。
     AtLine(usize, Error),
     Usage(String),
     // cfg_attr(条件, 属性) は、条件が合うときだけ属性を付ける。ここは「テストでないときだけ」。
@@ -55,6 +56,7 @@ impl Failure {
             "kind": self.kind(),
             "message": self.message(),
         });
+        // 行があるときだけ、項目 line を足して、メッセージの先頭にも行番号を付ける。
         if let Self::AtLine(line, _) = self {
             error["line"] = json!(line);
             error["message"] = json!(format!("{line} 行目: {}", self.message()));
@@ -71,6 +73,7 @@ impl From<Error> for Failure {
     }
 }
 
+// usecase の apply のエラーは、行の有無で形を選ぶ。
 impl From<ApplyError> for Failure {
     fn from(failed: ApplyError) -> Self {
         match failed.line {
