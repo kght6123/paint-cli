@@ -551,6 +551,7 @@ pub fn run_checkpoint(request: &CheckpointRequest, dry_run: bool) -> Result<(), 
     }
 }
 
+// --dry-run。読む側（FsReader、共有ロック）で開く。
 fn run_checkpoint_preview(request: &CheckpointRequest) -> Result<(), Failure> {
     let store = FsReader::open(Path::new("."))?;
     let planned = checkpoint_preview(&store, request)?;
@@ -558,6 +559,7 @@ fn run_checkpoint_preview(request: &CheckpointRequest) -> Result<(), Failure> {
     Ok(())
 }
 
+// 残す。書くので、排他ロックを取る書く側（FsStore）で開く。
 fn run_checkpoint_write(request: &CheckpointRequest) -> Result<(), Failure> {
     let mut store = FsStore::open(Path::new("."))?;
     let saved = checkpoint(&mut store, request)?;
@@ -568,12 +570,15 @@ fn run_checkpoint_write(request: &CheckpointRequest) -> Result<(), Failure> {
     Ok(())
 }
 
+// dry-run の結果の 1 行（checkpoint と rollback で共通）。region add の dry-run と同じ形に、新しい id（checkpoint_id）を足す。
 fn planned_line(planned: &Planned, command: &str) -> Value {
     let mut line = region_preview_line(&planned.preview, command);
+    // Value は、キーで項目を足せる（line["名前"] = 値）。json! は、値を JSON にする。
     line["checkpoint_id"] = json!(planned.id);
     line
 }
 
+// 残した（戻した）結果の 1 行。name は、checkpoint のときだけ（rollback は、名前を付けない）。
 fn saved_line(saved: &Saved, command: &str, name: Option<&str>) -> Value {
     json!({
         "command": command,

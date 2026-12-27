@@ -19,6 +19,9 @@ pub struct ImageRef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogLine {
     // ログの1行。形ごとに持つ値が違う。名前つきの { } で持つ形も作れる。形は名前順に並べる（clippy の決まり）。
+    // Checkpoint は checkpoint の操作。いまの状態に付けた id（cp-0001 の形）と名前、そのとき残した画像。あとで apply がリプレイできる形（画像は、リプレイで同じ画像になったかの確かめに使う）。
+    // 形は名前順（Checkpoint, Fill, Header, Init, PatchExternal, PatchSelf, RegionAdd）。
+    // name は Option<String>。付けなければ None。
     Checkpoint {
         id: String,
         image: ImageRef,

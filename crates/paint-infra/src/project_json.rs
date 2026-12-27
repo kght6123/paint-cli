@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 /// ログの1行を JSON にする。先頭の "type" は、ヘッダ（header）か操作（op）かの印。
 pub fn log_line_json(line: &LogLine) -> Value {
     match line {
+        // Checkpoint の行は、長いので別の関数（checkpoint_log_json）に分ける。
         LogLine::Checkpoint {
             id,
             image,
@@ -25,6 +26,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
             seq,
         } => checkpoint_log_json(id, image, name.as_deref(), *seq),
         // Fill { 名前, ... } のように、名前つきの値を取り出す。名前は、そのまま変数になる（Header も同じ）。
+        // fill の行も別の関数（fill_log_json）に分ける。color は借りた値（&[u8; 4]）なので、* で値を取り出して渡す。
         LogLine::Fill {
             color,
             image,
@@ -56,6 +58,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
             seq,
             source,
         } => patch_external_json(image, *place, region, *seq, source),
+        // patch_self の行も別の関数（patch_self_log_json）に分ける。offset は Copy の組なので、* で値を取り出す。
         LogLine::PatchSelf {
             image,
             offset,
@@ -432,6 +435,7 @@ fn parse_point(point: &Value) -> Result<Point, Error> {
     Err(missing("regions[].polygon の点"))
 }
 
+// fill の行。format_color は、小文字の #rrggbbaa の文字にする。
 fn fill_log_json(color: Rgba, image: &ImageRef, region: &str, seq: u64) -> Value {
     json!({
         "type": "op",
@@ -443,6 +447,7 @@ fn fill_log_json(color: Rgba, image: &ImageRef, region: &str, seq: u64) -> Value
     })
 }
 
+// patch_self の行。offset は組なので、JSON の配列 [dx, dy] にする。
 fn patch_self_log_json(image: &ImageRef, offset: (i32, i32), region: &str, seq: u64) -> Value {
     json!({
         "type": "op",
@@ -455,6 +460,7 @@ fn patch_self_log_json(image: &ImageRef, offset: (i32, i32), region: &str, seq: 
     })
 }
 
+// checkpoint の行。名前は付けなければ null。画像は、そのとき残した画像（リプレイで同じ画像になったかを確かめる）。
 // match の中に json! を書くと log_line_json が長くなりすぎる（clippy の too_many_lines）ので、別の関数にした。
 fn checkpoint_log_json(id: &str, image: &ImageRef, name: Option<&str>, seq: u64) -> Value {
     json!({

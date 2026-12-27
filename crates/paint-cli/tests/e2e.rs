@@ -3411,7 +3411,10 @@ fn 次の範囲の番号が使われた番号以下の_project_json_は終了コ
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
 
+// ここから checkpoint の E2E。見本の画像（4×3）に、範囲 r1 を足した状態から始める。
+
 #[test]
+// 名前つきで残すと、標準出力に JSON を 1 行だけ出す。画像は変わらないので、blob は増えない。project_revision は init の 1、region add の 2 から 3 に上がる。
 fn checkpoint_は名前つきで残して_json_を1行だけ出す() {
     let dir = Workdir::new("cp_ok");
     init_with_region(&dir);
@@ -3433,6 +3436,7 @@ fn checkpoint_は名前つきで残して_json_を1行だけ出す() {
 }
 
 #[test]
+// project.json には、残した時点の画像・範囲・版・通し番号が入る。画像と範囲と次の範囲の番号は、そのまま。ログには checkpoint の行（id・名前・画像・通し番号）が増える。
 fn checkpoint_は_project_json_とログに残した状態を書く() {
     let dir = Workdir::new("cp_files");
     init_with_region(&dir);
@@ -3464,6 +3468,7 @@ fn checkpoint_は_project_json_とログに残した状態を書く() {
 }
 
 #[test]
+// 名前なしでも残せる（name は null）。続けて残すと id が増え、前のチェックポイントも残る。画素は 1 つも変わらない。
 fn checkpoint_を重ねると_id_が増えて前のも残り画素は変わらない() {
     let dir = Workdir::new("cp_twice");
     init_with_region(&dir);
@@ -3488,6 +3493,7 @@ fn checkpoint_を重ねると_id_が増えて前のも残り画素は変わら�
 }
 
 #[test]
+// --dry-run は、実ファイルを 1 バイトも変えない。出すのは、次の id と、画像全体の bbox とタイルの数だけ。
 fn checkpoint_の_dry_run_は何も書かず次の_id_と画像全体の範囲だけ出す() {
     let dir = Workdir::new("cp_dry");
     init_with_region(&dir);
@@ -3512,6 +3518,7 @@ fn checkpoint_の_dry_run_は何も書かず次の_id_と画像全体の範囲�
 }
 
 #[test]
+// checkpoints も next_region も無い古い project.json でも、読めて checkpoint できる。次の範囲の番号は、使われた番号の最大（r1）の次になる。
 fn 古い_project_json_でも_checkpoint_と次の範囲の_id_が決まる() {
     let dir = Workdir::new("cp_old_format");
     init_with_region(&dir);
@@ -3531,6 +3538,7 @@ fn 古い_project_json_でも_checkpoint_と次の範囲の_id_が決まる() {
 }
 
 #[test]
+// 期待する版が違えば終了コード 4 で何も書かない（dry-run も同じ）。合えば残せる。
 fn checkpoint_は期待する版が違えば終了コード4で何も書かない() {
     let dir = Workdir::new("cp_revision");
     init_with_region(&dir);
@@ -3553,6 +3561,7 @@ fn checkpoint_は期待する版が違えば終了コード4で何も書かな�
 }
 
 #[test]
+// プロジェクトが無ければ 3（.paint は作らない）、書く側がロックを持っていれば 4、名前が不正なら 2。どれも何も書かない。
 fn checkpoint_は_paint_が無い_ロック中_名前の誤りを断る() {
     let empty = Workdir::new("cp_no_project");
     assert_eq!(empty.paint(&["checkpoint"]).status.code(), Some(3));
@@ -3579,6 +3588,7 @@ fn checkpoint_は_paint_が無い_ロック中_名前の誤りを断る() {
 }
 
 #[test]
+// 余計な位置の引数と、知らない引数は、終了コード 2（usage）。
 fn checkpoint_の引数の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("cp_bad_args");
     init_with_region(&dir);
