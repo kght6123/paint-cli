@@ -22,7 +22,7 @@ pub struct Diff {
 }
 // 上の Diff は、derive の Eq・PartialEq で == を使える。Option<Bounds> は、範囲があるか（Some）無いか（None）。
 
-// 見比べる 4 枚の画像。どれも台紙と同じ大きさ。absdiff は赤・緑・青が差の絶対値で、透明度は 255 に固定（透明度の差は max_channel_diff の a で見る）。bbox は after に、変わった範囲の赤い枠（1 画素の太さ）を描いたもの。
+// 見比べる 4 枚の画像。どれも台紙と同じ大きさ。absdiff は赤・緑・青が差の絶対値で、透明度は 255 に固定（透明度の差は max_channel_diff の a で見る）。透明度だけが変わった画素は、absdiff では黒のままで見えない（changed_pixels・bbox・max_channel_diff.a には出る）。bbox は after に、変わった範囲の赤い枠（1 画素の太さ）を描いたもの。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiffImages {
     pub absdiff: Image,
@@ -39,6 +39,7 @@ struct Scan {
 }
 
 /// 2 枚の画像を比べる。
+/// 注意: absdiff の画像は、赤・緑・青の差だけを描き、透明度は 255 に固定する。そのため、透明度だけが変わった画素は absdiff.png では黒のままで、見えない（`max_channel_diff` の 4 つ目、`changed_pixels`、`bbox` では分かる。bbox の画像の赤枠にも入る）。
 /// # Errors
 /// 台紙の大きさが、画像として作れない（数えられないほど大きい、または上限 `MAX_BYTES` を超える）とき。
 pub fn compare(before: &Image, after: &Image) -> Result<Diff, ImageError> {

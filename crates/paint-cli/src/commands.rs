@@ -589,7 +589,7 @@ fn run_checkpoint_write(request: &CheckpointRequest) -> Result<(), Failure> {
 /// --dry-run は、何も書かずに、新しい id と、影響する範囲（画像の全体の bbox と触れるタイルの数）だけを返す。
 /// # Errors
 /// .paint かチェックポイントか、その blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の中身がハッシュと合わない（5）、読めない・書けない（1）。
-// run_checkpoint と同じ作り。dry-run は読む側（blob は読まない）、本番は書く側で開く。
+// run_checkpoint と同じ作り。dry-run は読む側（戻し先の blob は読んで確かめるが、何も書かない）、本番は書く側で開く。
 pub fn run_rollback(request: &RollbackRequest, dry_run: bool) -> Result<(), Failure> {
     if dry_run {
         run_rollback_preview(request)
