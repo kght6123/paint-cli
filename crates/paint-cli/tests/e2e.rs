@@ -4070,6 +4070,7 @@ fn 無いチェックポイントの_diff_は終了コード3で何も書かな�
 }
 
 #[test]
+// プロジェクトが無ければ 3（.paint は作らない）、書く側がロックを持っていれば 4。
 fn diff_は_paint_が無ければ3_ロック中なら4で何も書かない() {
     let bare = Workdir::new("diff_bare");
     let none = bare.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
@@ -4090,6 +4091,7 @@ fn diff_は_paint_が無ければ3_ロック中なら4で何も書かない() {
 }
 
 #[test]
+// 別の手が読み取りのロック（共有）を持っていても、diff はできる（読む側どうしは並べる）。
 fn 別の手が読み取りのロックを持っていても_diff_はできる() {
     let dir = Workdir::new("diff_shared");
     init_with_two_checkpoints(&dir);
@@ -4102,6 +4104,7 @@ fn 別の手が読み取りのロックを持っていても_diff_はできる()
 }
 
 #[test]
+// blob が無ければ 3、中身が壊れていれば 5。何も書かない（diffs も作らない）。
 fn diff_は_blob_の欠けと破損を断る() {
     let dir = Workdir::new("diff_blob");
     init_with_two_checkpoints(&dir);
