@@ -252,6 +252,7 @@ fn コメントと空行とテストとドキュメントは大きさに数え�
     assert!(report.failed.is_empty());
 }
 
+// 追加の .rs の中身 head を、a.txt だけの base に足した PR を検査して、赤の印（ラベル）の並びを返す。
 fn size_labels(label: &str, head: &str) -> Vec<&'static str> {
     let repo = TempRepo::new(label, &[("a.txt", "1\n")], &[("src/a.rs", head)]);
 
@@ -263,6 +264,7 @@ fn size_labels(label: &str, head: &str) -> Vec<&'static str> {
 }
 
 #[test]
+// #[cfg(test)] の mod tests { ... } の中の追加行は、400行あっても数えない。
 fn インラインの_cfg_test_の追加行は大きさに数えない() {
     let head = format!(
         "fn a() {{}}\n\n#[cfg(test)]\nmod tests {{\n{}}}\n",
@@ -273,6 +275,7 @@ fn インラインの_cfg_test_の追加行は大きさに数えない() {
 }
 
 #[test]
+// cfg(not(test)) は本番のコード、cfg(any(test, x)) は test でなくても入るので、どちらも数える（301行で赤）。
 fn cfg_not_test_と_cfg_any_test_は大きさに数える() {
     for attribute in [
         "#[cfg(not(test))]",
@@ -294,6 +297,7 @@ fn cfg_not_test_と_cfg_any_test_は大きさに数える() {
 }
 
 #[test]
+// 本体の301行は、同じファイルに cfg(test) のテストが何行あっても、赤になる。
 fn 本体の行は_インラインのテストと一緒でも数える() {
     let head = format!(
         "{}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
@@ -305,6 +309,7 @@ fn 本体の行は_インラインのテストと一緒でも数える() {
 }
 
 #[test]
+// 本体の300行と、テストの400行を一緒に足しても、数えるのは本体の分だけ（300行ちょうど）なので通る。
 fn 本体が300行ちょうどなら_インラインのテストを足しても通る() {
     let head = format!(
         "{}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
@@ -316,6 +321,7 @@ fn 本体が300行ちょうどなら_インラインのテストを足しても�
 }
 
 #[test]
+// 入れ子（本体の mod の中の cfg(test) の関数、cfg(test) の mod の中の mod）、属性が複数、all(test, ...)、impl の中、ファイル全体の #![cfg(test)] は、どれも数えない。
 fn 入れ子や複数の属性でも_cfg_test_の追加行は数えない() {
     let nested_fn = format!(
         "mod body {{\n    #[cfg(test)]\n    fn helper() {{\n{}    }}\n}}\n",
@@ -352,6 +358,7 @@ fn 入れ子や複数の属性でも_cfg_test_の追加行は数えない() {
 }
 
 #[test]
+// 元からあるファイルへの足し方。mod tests の中に足した400行は通り、mod tests より前（本体）に足した301行は赤。行番号が合っているか（差分の @@ の読み）も確かめる。
 fn 既存のファイルの途中に足しても_本体とインラインのテストを分ける() {
     let base = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
     let in_tests = format!(
@@ -378,6 +385,7 @@ fn 既存のファイルの途中に足しても_本体とインラインのテ�
 }
 
 #[test]
+// 構文として読めない .rs は、どこがテストか分からないので、全部数える（301行で赤）。
 fn 構文として読めない_rs_は全部数える() {
     let head = format!(
         "#[cfg(test)]\nmod tests {{\n{}",

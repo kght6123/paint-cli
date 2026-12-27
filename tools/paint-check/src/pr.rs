@@ -120,12 +120,14 @@ impl<'ast> Visit<'ast> for TestCounter {
     }
 }
 
+// #[cfg(test)] が付いた項目の行の範囲を集める。テストの時だけ組み込まれるので、本体の行には数えない。
 #[derive(Default)]
 struct TestRanges {
     ranges: Vec<(usize, usize)>,
 }
 
 impl TestRanges {
+    // 属性が cfg(test) なら、項目の最初の行から最後の行までを足す。
     fn add(&mut self, attrs: &[Attribute], span: proc_macro2::Span) {
         if is_cfg_test(attrs) {
             self.ranges.push((span.start().line, span.end().line));
@@ -134,6 +136,7 @@ impl TestRanges {
 }
 
 impl<'ast> Visit<'ast> for TestRanges {
+    // ファイルの先頭の #![cfg(test)] は、ファイル全体がテスト。
     fn visit_file(&mut self, node: &'ast File) {
         if is_cfg_test(&node.attrs) {
             self.ranges.push((1, usize::MAX));
@@ -141,22 +144,26 @@ impl<'ast> Visit<'ast> for TestRanges {
         visit::visit_file(self, node);
     }
 
+    // mod・fn・use・impl など、項目すべて。関数の中の項目も、たどって来る。
     fn visit_item(&mut self, node: &'ast Item) {
         self.add(item_attrs(node), node.span());
         visit::visit_item(self, node);
     }
 
+    // impl の中のメソッド。
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
         self.add(&node.attrs, node.span());
         visit::visit_impl_item_fn(self, node);
     }
 
+    // トレイトの中のメソッド。
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
         self.add(&node.attrs, node.span());
         visit::visit_trait_item_fn(self, node);
     }
 }
 
+// 項目の属性。Item は種類ごとに属性の置き場所が違うので、種類ごとに取り出す。読めない種類（Verbatim など）は空。
 fn item_attrs(item: &Item) -> &[Attribute] {
     match item {
         Item::Const(node) => &node.attrs,
@@ -178,6 +185,7 @@ fn item_attrs(item: &Item) -> &[Attribute] {
     }
 }
 
+// 属性の中に、test のときだけ真になる #[cfg(...)] があるか。
 fn is_cfg_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("cfg")
@@ -187,6 +195,8 @@ fn is_cfg_test(attrs: &[Attribute]) -> bool {
     })
 }
 
+// cfg の条件が、test のときだけ真か。test そのものと、all(...) の中に test があるもの（all(test, feature = "x") など）が当てはまる。
+// not(test) と any(test, ...) は、test でなくても真になるので、当てはまらない。
 fn is_test_cond(cond: &Meta) -> bool {
     match cond {
         Meta::Path(path) => path.is_ident("test"),
@@ -392,7 +402,7 @@ fn criteria_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-// -U0 の差分から、数える対象の追加行を数える。+++ b/パス の行でファイル名を覚え、+ で始まる行を数える。
+// -U0 の差分から、数える対象の追加行を数える。+++ b/パス の行でファイル名を覚え、@@ の行で行番号を覚え、+ で始まる行を数える。
 fn count_added(git: &Git, diff: &str) -> io::Result<usize> {
     let mut path = "";
     let mut inline_tests = Vec::new();
@@ -424,6 +434,7 @@ fn count_added(git: &Git, diff: &str) -> io::Result<usize> {
     Ok(added)
 }
 
+// @@ -古い,行数 +新しい,行数 @@ の、新しい側の最初の行番号。読めなければ 0。
 fn hunk_start(header: &str) -> usize {
     header
         .split(' ')
@@ -434,6 +445,7 @@ fn hunk_start(header: &str) -> usize {
         .unwrap_or(0)
 }
 
+// HEAD の .rs の中で、#[cfg(test)] が付いた項目の行の範囲（最初の行, 最後の行）。.rs でなければ、構文として読めなければ、空（すべて数える側に倒す）。
 fn inline_test_ranges(git: &Git, path: &str) -> io::Result<Vec<(usize, usize)>> {
     if !path.ends_with(".rs") {
         return Ok(Vec::new());
@@ -448,7 +460,7 @@ fn inline_test_ranges(git: &Git, path: &str) -> io::Result<Vec<(usize, usize)>> 
 }
 
 // 数える行か。tests/ と docs/・Cargo.lock・.md・.json のファイルは数えない。空行と、コメントだけの行（.rs は //、ほかは #）も数えない。
-// #[cfg(test)] や #[test] の中の行は、見分けにくいので数えている。
+// #[cfg(test)] が付いた項目の中の行は、count_added が先に外す（ここでは見ない）。#[test] だけが付いた関数は、本体と見分けられないので数える。
 fn is_counted(path: &str, text: &str) -> bool {
     let trimmed = text.trim();
     let comment = if path.ends_with(".rs") { "//" } else { "#" };
