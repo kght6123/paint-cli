@@ -3354,3 +3354,59 @@ fn patch_external_は_paint_が無い_blob_が壊れた_ロック中を断る() 
     assert_eq!(error_json(&locked)["error"]["kind"], "conflict");
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
+
+// ここから、チェックポイントの保存の形（next_region・checkpoints）の E2E。
+
+#[test]
+// init した直後は next_region が 1、範囲を足すたびに 1 ずつ進む。チェックポイントはまだ無いので、checkpoints は空の配列。
+fn project_json_は次の範囲の番号とチェックポイントの空の一覧を持つ() {
+    let dir = Workdir::new("next_region_basic");
+    init_sample(&dir, &sample_pixels());
+    let first = dir.read_json(".paint/project.json");
+
+    dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+    dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+
+    assert_eq!(first["next_region"], 1);
+    assert_eq!(first["checkpoints"], serde_json::json!([]));
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["next_region"], 3);
+    assert_eq!(project["regions"][1]["id"], "r2");
+}
+
+#[test]
+// next_region も checkpoints も無い古い project.json でも読める。次の範囲の番号は、使われた番号の最大（r1）の次（r2）になり、書き直した project.json には next_region が入る。
+fn 古い_project_json_でも_region_add_は読めて次の番号を書き足す() {
+    let dir = Workdir::new("next_region_old");
+    init_with_region(&dir);
+    let mut project = dir.read_json(".paint/project.json");
+    let object = project.as_object_mut().expect("オブジェクト");
+    object.remove("checkpoints");
+    object.remove("next_region");
+    fs::write(dir.file(".paint/project.json"), project.to_string()).expect("書ける");
+
+    let added = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+
+    assert_eq!(added.status.code(), Some(0));
+    assert_eq!(stdout_json(&added)["region_id"], "r2");
+    let after = dir.read_json(".paint/project.json");
+    assert_eq!(after["next_region"], 3);
+    assert_eq!(after["checkpoints"], serde_json::json!([]));
+}
+
+#[test]
+// next_region が、使われた番号（r1）以下の project.json は壊れているので、終了コード 1 で断り、何も書かない（戻した範囲と新しい範囲の id が重なるのを防ぐ）。
+fn 次の範囲の番号が使われた番号以下の_project_json_は終了コード1で何も書かない() {
+    let dir = Workdir::new("next_region_broken");
+    init_with_region(&dir);
+    let mut project = dir.read_json(".paint/project.json");
+    project["next_region"] = serde_json::json!(1);
+    fs::write(dir.file(".paint/project.json"), project.to_string()).expect("書ける");
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error_json(&output)["error"]["kind"], "internal");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}

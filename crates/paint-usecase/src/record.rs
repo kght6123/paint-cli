@@ -1,6 +1,5 @@
 use crate::error::Error;
-// Region は、範囲 1 つ分の型。
-use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
+use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
 
 // 新しく書く blob。名前（ハッシュ）と画素。
 // 'a は、借りた値が生きている長さの名前（ライフタイム）。hash と pixels は、呼ぶ側の持ち物を借りるだけで、コピーしない。
@@ -22,41 +21,37 @@ pub fn record(
     image: ImageRef,
     make_line: impl FnOnce(u64) -> LogLine,
 ) -> Result<Project, Error> {
-    // record は、いまの範囲の一覧をそのまま引き継いで、record_with_regions に任せる。
-    record_with_regions(
-        store,
-        project,
-        blobs,
-        image,
-        // clone() は、一覧の複製。借りている project の持ち物は、そのままでは渡せない。
-        project.regions.clone(),
-        make_line,
-    )
+    // record は、画像だけを差し替える編集（|next| next.image = image）で、record_with に任せる。ほかの項目は、いまのまま引き継ぐ。
+    record_with(store, project, blobs, |next| next.image = image, make_line)
 }
 
-/// `record` と同じ順番で書くが、操作のあとの範囲の一覧（regions）も渡す。region add のように、画像は変えずに範囲だけ変える操作のため。渡す regions は、操作のあとの一覧の全部（`record` は、いまの一覧をそのまま引き継ぐ）。
+/// `record` と同じ順番で書くが、操作のあとの project を、`edit` で好きに書き換えて作る。region add（範囲の一覧）や checkpoint・rollback（チェックポイントの一覧と範囲と画像）のように、画像のほかも変える操作のため。
+/// `edit` が受け取る project は、通し番号（last_seq）と project_revision を、操作のあとの値にしてある。`edit` は、この 2 つを書き換えてはいけない。
 /// # Errors
 /// `record` と同じ。
-pub fn record_with_regions(
+pub fn record_with(
     store: &mut (impl Store + ProjectReader),
     project: &Project,
     blobs: &[NewBlob<'_>],
-    image: ImageRef,
-    // 操作のあとの範囲の一覧（持ち主ごと渡す）。
-    regions: Vec<Region>,
+    // impl FnOnce(&mut Project) は、「project を書き換える借り方で受け取って、1 回だけ呼べる関数」。
+    edit: impl FnOnce(&mut Project),
     make_line: impl FnOnce(u64) -> LogLine,
 ) -> Result<Project, Error> {
     // 通し番号を先に決める。あふれるなら、ここで抜けて、何も書かない。
     let seq = next_seq(project)?;
     // project_revision も同じ。止まるまで上げ続けると、同じ番号が 2 回出て、読み込み直しの確かめが効かなくなるので、最大値で止めずにエラーにする。
     let revision = next_revision(project)?;
-    // project.json の新しい中身。last_seq は、これから書くログの行の通し番号と同じ。project_revision も、あふれるなら上で抜けている。
-    let next = Project {
-        image,
+    // 通し番号と版を進めた project。..project.clone() は、残りの項目を複製して引き継ぐ書き方。
+    let advanced = Project {
         last_seq: seq,
         project_revision: revision,
-        // フィールドと同じ名前の変数は、名前だけで書ける。
-        regions,
+        ..project.clone()
+    };
+    // 編集のあとの project。ブロック { } の最後の式が、その値になる。mut は、edit が書き換える印。
+    let next = {
+        let mut next = advanced;
+        edit(&mut next);
+        next
     };
 
     // 書く前に確かめる。違えば Conflict（終了コード4）で、何も書かずに抜ける。
@@ -122,9 +117,9 @@ fn next_revision(project: &Project) -> Result<u64, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NewBlob, ensure_expected_revision, record, record_with_regions};
+    use super::{NewBlob, ensure_expected_revision, record, record_with};
     use crate::error::Error;
-    use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
+    use crate::store::{Checkpoint, ImageRef, LogLine, Project, ProjectReader, Region, Store};
 
     #[derive(Default)]
     struct FakeStore {
@@ -193,8 +188,10 @@ mod tests {
 
     fn current() -> Project {
         Project {
+            checkpoints: Vec::new(),
             image: image("old"),
             last_seq: 4,
+            next_region: 1,
             project_revision: 7,
             regions: Vec::new(),
         }
@@ -460,22 +457,58 @@ mod tests {
     }
 
     #[test]
-    fn record_with_regions_は渡した範囲の一覧を新しい_project_にする() {
+    // edit は、通し番号と版を進めたあとの project を受け取って書き換える。新しい project は、その結果。
+    fn record_with_は編集した範囲の一覧とチェックポイントを新しい_project_にする() {
         let mut store = stored();
 
-        let project = record_with_regions(
+        let project = record_with(
             &mut store,
             &current(),
             &[],
-            image("old"),
-            vec![region("r1"), region("r2")],
+            |next| {
+                next.regions = vec![region("r1"), region("r2")];
+                next.next_region = 3;
+                next.checkpoints.push(checkpoint(next));
+            },
             line(image("old")),
         )
         .expect("記録できる");
 
         assert_eq!(project.regions, [region("r1"), region("r2")]);
+        assert_eq!(project.next_region, 3);
         assert_eq!(store.project, Some(project));
         assert_eq!(store.calls, ["truncate", "log", "project"]);
+    }
+
+    #[test]
+    // edit が見る project は、操作のあとの通し番号と版を持つ（チェックポイントが、自分の seq と版を書けるように）。
+    fn record_with_の編集は操作のあとの通し番号と版を受け取る() {
+        let mut store = stored();
+
+        let project = record_with(
+            &mut store,
+            &current(),
+            &[],
+            |next| next.checkpoints.push(checkpoint(next)),
+            line(image("old")),
+        )
+        .expect("記録できる");
+
+        assert_eq!(project.checkpoints[0].seq, 5);
+        assert_eq!(project.checkpoints[0].project_revision, 8);
+        assert_eq!((project.last_seq, project.project_revision), (5, 8));
+    }
+
+    fn checkpoint(next: &Project) -> Checkpoint {
+        Checkpoint {
+            id: "cp-0001".to_string(),
+            image: next.image.clone(),
+            name: None,
+            project_revision: next.project_revision,
+            regions: next.regions.clone(),
+            restored_from: None,
+            seq: next.last_seq,
+        }
     }
 
     #[test]

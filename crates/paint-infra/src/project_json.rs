@@ -2,7 +2,10 @@
 // project.json を読むとき、壊れていれば paint の Error にして返す。
 // Point は (f64, f64) の別名（座標の組）。paint-usecase が paint-domain から再公開したものを使う。
 use paint_usecase::error::Error;
-use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
+use paint_usecase::store::{
+    Checkpoint, FORMAT_VERSION, ImageRef, LogLine, Project, Region, checkpoint_number,
+    region_number,
+};
 // format_color は、色を小文字の #rrggbbaa にする（paint-usecase が paint-domain から再公開したもの）。
 // Place は、paint-usecase が paint-domain から再公開したもの（infra は domain に直接つながらない）。MAX_FEATHER は、feather の上限（project.json を読むときの確かめに使う）。
 use paint_usecase::{MAX_FEATHER, Place, Point, format_color};
@@ -89,6 +92,9 @@ pub fn project_json(project: &Project) -> Value {
         "project_revision": project.project_revision,
         "last_seq": project.last_seq,
         "image": image_json(&project.image),
+        // チェックポイントの一覧と、次の範囲の番号。
+        "checkpoints": project.checkpoints.iter().map(checkpoint_json).collect::<Vec<_>>(),
+        "next_region": project.next_region,
         // iter().map(関数).collect() は、1 つずつ関数で変えて、新しい Vec に集める。::<Vec<_>> は、集める先の型の指定（_ は中身の型を推論に任せる）。
         "regions": project.regions.iter().map(region_json).collect::<Vec<_>>(),
     })
@@ -109,24 +115,34 @@ pub fn parse_project(bytes: &[u8]) -> Result<Project, Error> {
 
 // 形式が合っているとわかったあとで、項目を Project にする。
 fn project_fields(value: &Value) -> Result<Project, Error> {
-    // value["名前"] は、JSON の項目を取り出す。無ければ null になる（エラーにはならない）ので、後で as_str などで確かめる。
-    let image = &value["image"];
+    // 範囲とチェックポイントを先に読む（次の範囲の番号の確かめに、両方の範囲の一覧を使う）。
+    let regions = parse_regions(&value["regions"])?;
+    let checkpoints = parse_checkpoints(value)?;
+    let next_region = parse_next_region(value, &regions, &checkpoints)?;
+
+    Ok(Project {
+        checkpoints,
+        // value["名前"] は、JSON の項目を取り出す。無ければ null になる（エラーにはならない）ので、読む関数が確かめる。
+        image: parse_image(&value["image"])?,
+        last_seq: field_u64(value, "last_seq")?,
+        next_region,
+        project_revision: field_u64(value, "project_revision")?,
+        regions,
+    })
+}
+
+// 画像の参照 { blob, width, height }。project.json の image と、チェックポイントの image で同じ読み方をする。
+fn parse_image(image: &Value) -> Result<ImageRef, Error> {
     let blob = image["blob"]
         .as_str()
         // as_str() は、文字の値なら Some(&str)、そうでなければ None。None を、項目が無いエラーに変える。
         .ok_or_else(|| missing("image.blob"))?
         .to_string();
 
-    Ok(Project {
-        image: ImageRef {
-            blob,
-            height: field_u32(image, "height")?,
-            width: field_u32(image, "width")?,
-        },
-        last_seq: field_u64(value, "last_seq")?,
-        project_revision: field_u64(value, "project_revision")?,
-        // ? は、失敗なら、その場で呼び出し元へ Err を返す。
-        regions: parse_regions(value)?,
+    Ok(ImageRef {
+        blob,
+        height: field_u32(image, "height")?,
+        width: field_u32(image, "width")?,
     })
 }
 
@@ -221,11 +237,9 @@ fn field_u64(value: &Value, name: &str) -> Result<u64, Error> {
     value[name].as_u64().ok_or_else(|| missing(name))
 }
 
-// regions の項目。無ければ空（範囲を持たない project.json）。あるのに配列でなければ壊れている。
-// 古い project.json（regions が無い）も読めるように、無いときは空にする。
-fn parse_regions(value: &Value) -> Result<Vec<Region>, Error> {
-    // value["名前"] は、無ければ null の値になる（落ちない）。& で借りる。
-    let list = &value["regions"];
+// 範囲の一覧（regions の項目）。無ければ空（範囲を持たない project.json）。あるのに配列でなければ壊れている。
+// 古い project.json（regions が無い）も読めるように、無いときは空にする。project.json の regions と、チェックポイントの regions で、同じ読み方をする。
+fn parse_regions(list: &Value) -> Result<Vec<Region>, Error> {
     // null は、JSON の「値が無い」。
     if list.is_null() {
         return Ok(Vec::new());
@@ -248,6 +262,110 @@ fn parse_regions(value: &Value) -> Result<Vec<Region>, Error> {
 
     // 読めた範囲を、成功として返す。
     Ok(regions)
+}
+
+// チェックポイントの一覧。無ければ空（チェックポイントを持たない古い project.json も読める）。あるのに配列でなければ壊れている。
+// id は cp-数字の形で、重ならない。重なる・形が違う project.json は壊れているので断る（id は .paint/diffs/ の名前にも使う）。
+fn parse_checkpoints(value: &Value) -> Result<Vec<Checkpoint>, Error> {
+    // 項目を取り出す。無ければ null（落ちない）。
+    let list = &value["checkpoints"];
+    // 項目が無い古い project.json は、チェックポイントなし（空の Vec）として読む。
+    if list.is_null() {
+        return Ok(Vec::new());
+    }
+    // 配列でなければ壊れている。as_array と ok_or_else は parse_regions で説明済み。
+    let items = list.as_array().ok_or_else(|| missing("checkpoints"))?;
+    // 1 つずつ Checkpoint にして集める（1 つでも壊れていれば、その Err）。parse_regions と同じ形。
+    let checkpoints = items
+        .iter()
+        .map(parse_checkpoint)
+        .collect::<Result<Vec<_>, _>>()?;
+    // 同じ番号が 2 つあれば、どちらを戻すか決められない。BTreeSet は、重ならない値の集まりで、insert は新しい値のときだけ true。
+    // 文字ではなく番号（checkpoint_number）で見る。cp-1 と cp-0001 は、書き方が違っても同じ番号なので重なり。
+    let mut seen = BTreeSet::new();
+    // all は、全部が新しい番号のときだけ true。! で反転して、重なりがあれば断る（has_duplicate_id と同じ考え方）。
+    if !checkpoints
+        .iter()
+        .all(|checkpoint| seen.insert(checkpoint_number(&checkpoint.id)))
+    {
+        return Err(missing("checkpoints[].id（重ならない番号）"));
+    }
+
+    // 読めたチェックポイントを、成功として返す。
+    Ok(checkpoints)
+}
+
+// チェックポイント 1 つ分。regions は、必ず配列で持つ（無いと、戻したときに範囲が消えてしまう）。
+fn parse_checkpoint(item: &Value) -> Result<Checkpoint, Error> {
+    // filter は、条件に合わない値を None にする。id は cp-数字の形だけ。
+    // as_str は、文字なら Some（parse_image で説明済み）。filter の中の is_some は、番号を取り出せたか（cp- と数字だけか）。
+    let id = item["id"]
+        .as_str()
+        .filter(|id| checkpoint_number(id).is_some())
+        .ok_or_else(|| missing("checkpoints[].id（cp-数字）"))?
+        .to_string();
+    // is_array は、配列か。範囲の一覧が無いチェックポイントは、戻したときに範囲が消えるので断る。
+    if !item["regions"].is_array() {
+        return Err(missing("checkpoints[].regions"));
+    }
+
+    // 項目を 1 つずつ読む。name と restored_from は、付けていなければ None（optional_string）。
+    Ok(Checkpoint {
+        id,
+        image: parse_image(&item["image"])?,
+        name: optional_string(item, "name")?,
+        project_revision: field_u64(item, "project_revision")?,
+        regions: parse_regions(&item["regions"])?,
+        restored_from: optional_string(item, "restored_from")?,
+        seq: field_u64(item, "seq")?,
+    })
+}
+
+// 文字の項目。null か無ければ None（付けていない）。文字以外なら壊れている。
+fn optional_string(value: &Value, name: &str) -> Result<Option<String>, Error> {
+    let field = &value[name];
+    // null か無ければ、付けていない（None）。
+    if field.is_null() {
+        return Ok(None);
+    }
+
+    // 文字なら Some(String)。map は Some のときだけ中身を変える。文字以外（数など）なら ok_or_else の Err で、壊れている。
+    field
+        .as_str()
+        .map(|text| Some(text.to_string()))
+        .ok_or_else(|| missing(name))
+}
+
+// 次の範囲の番号。使われた番号（project.json とチェックポイントの範囲の、いちばん大きい番号）より大きくなければならない（小さいと、戻した範囲と新しい範囲の id が重なる）。
+// 項目が無い古い project.json は、使われた番号の最大に 1 を足した値にする。
+fn parse_next_region(
+    value: &Value,
+    regions: &[Region],
+    checkpoints: &[Checkpoint],
+) -> Result<u64, Error> {
+    // chain は、並びのうしろに別の並びをつなぐ。flat_map は、各チェックポイントの範囲の並びを、ひと続きにする。
+    // 範囲の番号（r の後ろ）の最大。filter_map は、番号を取り出せた（Some）ものだけ残す。max は最大（空なら None）で、unwrap_or(0) は、1 つも無ければ 0。
+    let largest = regions
+        .iter()
+        .chain(
+            checkpoints
+                .iter()
+                .flat_map(|checkpoint| &checkpoint.regions),
+        )
+        .filter_map(|region| region_number(&region.id))
+        .max()
+        .unwrap_or(0);
+    // 項目が無い古い project.json は、最大に 1 を足す（checked_add は、あふれたら None）。
+    if value["next_region"].is_null() {
+        return largest.checked_add(1).ok_or_else(|| missing("next_region"));
+    }
+    // あるなら、整数でなければならない（field_u64）。使われた番号以下なら、戻した範囲と新しい範囲の id が重なりうるので、壊れた project.json として断る。
+    let next = field_u64(value, "next_region")?;
+    if next <= largest {
+        return Err(missing("next_region（使われた範囲の番号より大きい数）"));
+    }
+
+    Ok(next)
 }
 
 // 同じ id の範囲が 2 つ以上あるか。
@@ -326,6 +444,19 @@ fn parse_point(point: &Value) -> Result<Point, Error> {
     Err(missing("regions[].polygon の点"))
 }
 
+// チェックポイント 1 つ分の JSON。名前と戻し元は、無ければ null。画像と範囲は、残した時点のもの。
+fn checkpoint_json(checkpoint: &Checkpoint) -> Value {
+    json!({
+        "id": checkpoint.id,
+        "name": checkpoint.name,
+        "image": image_json(&checkpoint.image),
+        "project_revision": checkpoint.project_revision,
+        "regions": checkpoint.regions.iter().map(region_json).collect::<Vec<_>>(),
+        "restored_from": checkpoint.restored_from,
+        "seq": checkpoint.seq,
+    })
+}
+
 // 範囲 1 つ分の JSON。多角形は [x, y] の並び。ログと project.json の両方で同じ形にする。
 // ログ（region_add の行）と project.json の両方で、同じ関数を使う。
 fn region_json(region: &Region) -> Value {
@@ -382,7 +513,7 @@ mod tests {
     use paint_usecase::error::Error;
     // テストでも Region を使う。
     use paint_usecase::Place;
-    use paint_usecase::store::{ImageRef, LogLine, Project, Region};
+    use paint_usecase::store::{Checkpoint, ImageRef, LogLine, Project, Region};
     use serde_json::json;
 
     fn image() -> ImageRef {
@@ -431,8 +562,10 @@ mod tests {
     #[test]
     fn プロジェクトは版と通し番号と画像の参照と範囲の一覧を持つ() {
         let project = Project {
+            checkpoints: Vec::new(),
             image: image(),
             last_seq: 1,
+            next_region: 1,
             project_revision: 1,
             regions: Vec::new(),
         };
@@ -444,7 +577,7 @@ mod tests {
             json!({
                 "format": 1, "project_revision": 1, "last_seq": 1,
                 "image": {"blob": "abc", "width": 2, "height": 3},
-                "regions": []
+                "regions": [], "checkpoints": [], "next_region": 1
             })
         );
     }
@@ -452,8 +585,10 @@ mod tests {
     // テストで使う Project の見本。
     fn sample_project() -> Project {
         Project {
+            checkpoints: Vec::new(),
             image: image(),
             last_seq: 7,
+            next_region: 1,
             project_revision: 3,
             regions: Vec::new(),
         }
@@ -782,6 +917,7 @@ mod tests {
     #[test]
     fn 範囲を持つプロジェクトは書いて読むと元に戻る() {
         let project = Project {
+            next_region: 3,
             regions: vec![
                 region(),
                 Region {
@@ -806,6 +942,7 @@ mod tests {
             (3_903.724_718_837_718_8, 1e-7),
         ];
         let project = Project {
+            next_region: 2,
             regions: vec![Region {
                 feather: 0.1 + 0.2,
                 id: "r1".to_string(),
@@ -885,8 +1022,9 @@ mod tests {
         ]);
         // 正しい project.json の JSON を作り、regions だけ差し替える。
         let mut value = project_json(&sample_project());
-        // regions を書き換える。
+        // regions を書き換える。次の範囲の番号は、使われた番号（r3）より大きくしておく。
         value["regions"] = regions;
+        value["next_region"] = json!(4);
 
         // 読める。
         let project = parse_project(value.to_string().as_bytes()).expect("読める");
@@ -895,5 +1033,236 @@ mod tests {
         let ids: Vec<&str> = project.regions.iter().map(|r| r.id.as_str()).collect();
         // 3 つとも、順番どおり。
         assert_eq!(ids, ["r1", "r2", "r3"]);
+    }
+
+    // 名前と戻し元を持つチェックポイントの見本（範囲 r1 を残している）。
+    fn checkpoint() -> Checkpoint {
+        Checkpoint {
+            id: "cp-0001".to_string(),
+            image: image(),
+            name: Some("下書き".to_string()),
+            project_revision: 5,
+            regions: vec![region()],
+            restored_from: Some("cp-0000".to_string()),
+            seq: 4,
+        }
+    }
+
+    // チェックポイントを 1 つ持つ project の JSON（次の範囲の番号は 2）。壊れた形を作るもとにする。
+    fn checkpointed_json() -> serde_json::Value {
+        let project = Project {
+            checkpoints: vec![checkpoint()],
+            next_region: 2,
+            regions: vec![region()],
+            ..sample_project()
+        };
+        project_json(&project)
+    }
+
+    #[test]
+    fn プロジェクトはチェックポイントの一覧と次の範囲の番号を持つ() {
+        let value = checkpointed_json();
+
+        assert_eq!(value["next_region"], 2);
+        assert_eq!(
+            value["checkpoints"],
+            json!([{
+                "id": "cp-0001", "name": "下書き", "project_revision": 5, "seq": 4,
+                "restored_from": "cp-0000",
+                "image": {"blob": "abc", "width": 2, "height": 3},
+                "regions": [{
+                    "id": "r1", "feather": 1.5,
+                    "polygon": [[1.0, 2.0], [30.5, 2.0], [30.5, 9.25]]
+                }]
+            }])
+        );
+    }
+
+    #[test]
+    fn チェックポイントを持つプロジェクトは書いて読むと元に戻る() {
+        let unnamed = Checkpoint {
+            id: "cp-0002".to_string(),
+            name: None,
+            regions: Vec::new(),
+            restored_from: None,
+            ..checkpoint()
+        };
+        let project = Project {
+            checkpoints: vec![checkpoint(), unnamed],
+            // r1 が使われているので、次の番号は 2 以上。戻して消えた範囲があるつもりで 7 にする。
+            next_region: 7,
+            regions: vec![region()],
+            ..sample_project()
+        };
+
+        let bytes = project_json(&project).to_string().into_bytes();
+
+        assert_eq!(parse_project(&bytes).expect("読める"), project);
+    }
+
+    #[test]
+    fn チェックポイントも次の範囲の番号も無い古い_project_json_は読めて番号は最大に1を足した値になる()
+     {
+        let old = Project {
+            next_region: 5,
+            regions: vec![
+                Region {
+                    id: "r4".to_string(),
+                    ..region()
+                },
+                region(),
+            ],
+            ..sample_project()
+        };
+        let mut value = project_json(&old);
+        let object = value.as_object_mut().expect("オブジェクト");
+        object.remove("checkpoints");
+        object.remove("next_region");
+
+        let project = parse_project(value.to_string().as_bytes()).expect("読める");
+
+        assert!(project.checkpoints.is_empty());
+        assert_eq!(project.next_region, 5);
+        assert_eq!(project.regions, old.regions);
+    }
+
+    #[test]
+    fn 範囲も無い古い_project_json_の次の範囲の番号は1() {
+        let mut value = project_json(&sample_project());
+        let object = value.as_object_mut().expect("オブジェクト");
+        object.remove("checkpoints");
+        object.remove("next_region");
+        object.remove("regions");
+
+        let project = parse_project(value.to_string().as_bytes()).expect("読める");
+
+        assert_eq!(project.next_region, 1);
+    }
+
+    #[test]
+    fn 次の範囲の番号が使われた番号以下なら内部エラーになる() {
+        // project.json の範囲（r1）と、チェックポイントの範囲（r1）のどちらが使った番号でも、同じ。r1 を使っているので、1 以下は断る。
+        for next in [json!(0), json!(1), json!("2"), json!(-1)] {
+            let mut value = checkpointed_json();
+            value["next_region"] = next.clone();
+
+            let result = parse_project(value.to_string().as_bytes());
+
+            assert!(matches!(result, Err(Error::Internal(_))), "{next}");
+        }
+        // 戻して project.json の範囲が空になっても、チェックポイントが持つ範囲（r1）の番号は、使われたものとして数える。
+        let mut value = checkpointed_json();
+        value["regions"] = json!([]);
+        value["next_region"] = json!(1);
+
+        let result = parse_project(value.to_string().as_bytes());
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 次の範囲の番号の項目が無ければチェックポイントの範囲も数えて決める() {
+        let mut value = checkpointed_json();
+        value["regions"] = json!([]);
+        value["checkpoints"][0]["regions"][0]["id"] = json!("r6");
+        value
+            .as_object_mut()
+            .expect("オブジェクト")
+            .remove("next_region");
+
+        let project = parse_project(value.to_string().as_bytes()).expect("読める");
+
+        assert_eq!(project.next_region, 7);
+    }
+
+    #[test]
+    fn checkpoints_の形が壊れていれば内部エラーになる() {
+        let good = checkpointed_json()["checkpoints"][0].clone();
+        let with = |key: &str, value: serde_json::Value| {
+            let mut item = good.clone();
+            item[key] = value;
+            json!([item])
+        };
+        let without = |key: &str| {
+            let mut item = good.clone();
+            item.as_object_mut().expect("オブジェクト").remove(key);
+            json!([item])
+        };
+        let broken = [
+            json!("x"),
+            json!({}),
+            // id の形が違う（cp- と数字だけ）。
+            with("id", json!("")),
+            with("id", json!("cp-")),
+            with("id", json!("cp-x")),
+            with("id", json!("cp-+1")),
+            with("id", json!("cp-1/../..")),
+            with("id", json!("r1")),
+            with("id", json!(1)),
+            without("id"),
+            // 型が違う、または無い。
+            with("name", json!(5)),
+            with("restored_from", json!(5)),
+            with("seq", json!("4")),
+            without("seq"),
+            without("project_revision"),
+            without("image"),
+            with("image", json!({"blob": "abc"})),
+            // 範囲は必ず配列で持つ。中身が壊れている場合も断る。
+            without("regions"),
+            with("regions", json!("x")),
+            with("regions", json!([{"id": "r1"}])),
+            // 同じ id が 2 つ。
+            json!([good.clone(), good.clone()]),
+        ];
+
+        for checkpoints in broken {
+            let mut value = checkpointed_json();
+            value["checkpoints"] = checkpoints.clone();
+
+            let result = parse_project(value.to_string().as_bytes());
+
+            assert!(matches!(result, Err(Error::Internal(_))), "{checkpoints}");
+        }
+    }
+
+    #[test]
+    fn 番号が同じなら_id_の書き方が違っても重なりとして内部エラーになる() {
+        let good = checkpointed_json()["checkpoints"][0].clone();
+        let renamed = |id: &str| {
+            let mut item = good.clone();
+            item["id"] = json!(id);
+            item
+        };
+        let overlapping = [
+            // cp-0001 と cp-1 は、同じ番号 1。
+            json!([renamed("cp-0001"), renamed("cp-1")]),
+            json!([renamed("cp-1"), renamed("cp-00001")]),
+        ];
+
+        for checkpoints in overlapping {
+            let mut value = checkpointed_json();
+            value["checkpoints"] = checkpoints.clone();
+
+            let result = parse_project(value.to_string().as_bytes());
+
+            assert!(matches!(result, Err(Error::Internal(_))), "{checkpoints}");
+        }
+    }
+
+    #[test]
+    fn 番号が違えば_id_の桁数が違っても読める() {
+        let good = checkpointed_json()["checkpoints"][0].clone();
+        let renamed = |id: &str| {
+            let mut item = good.clone();
+            item["id"] = json!(id);
+            item
+        };
+        let mut value = checkpointed_json();
+        value["checkpoints"] = json!([renamed("cp-1"), renamed("cp-0002"), renamed("cp-10")]);
+
+        let project = parse_project(value.to_string().as_bytes()).expect("読める");
+
+        assert_eq!(project.checkpoints.len(), 3);
     }
 }

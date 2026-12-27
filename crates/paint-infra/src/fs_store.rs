@@ -480,12 +480,14 @@ mod tests {
     // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
     fn project() -> Project {
         Project {
+            checkpoints: Vec::new(),
             image: ImageRef {
                 blob: "a".repeat(64),
                 height: 1,
                 width: 1,
             },
             last_seq: 1,
+            next_region: 1,
             project_revision: 1,
             regions: Vec::new(),
         }

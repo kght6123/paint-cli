@@ -318,12 +318,14 @@ mod tests {
         let blob = original();
         FakeStore {
             project: Some(Project {
+                checkpoints: Vec::new(),
                 image: ImageRef {
                     blob: blake3_hex(&blob),
                     height: HEIGHT,
                     width: WIDTH,
                 },
                 last_seq: 2,
+                next_region: 1,
                 project_revision: 3,
                 regions: vec![Region {
                     feather: 0.0,
