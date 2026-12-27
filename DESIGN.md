@@ -47,7 +47,7 @@
 - CLI と serve の疎結合: `paint serve` は `project.json` の変更のみを監視して SSE を送る。監視の trait は `paint-usecase` に、実装は `paint-infra` に置き、`paint-cli` が `paint-web` へ渡す。`view` は読むだけとし、`project_revision` は上げない。
 
 ## 3. ワークスペース構成
-- `crates/paint-domain`: f64 座標、被覆率マスク生成（tiny-skia）、f32 リニア合成、OKLab、タイル（256×256）＆ BLAKE3、操作（Op）とチェックポイント／Diff の計算。ファイル・時刻・環境に触れない。自作のほかのクレートには依存せず、外部のクレートは計算だけのものに限る。
+- `crates/paint-domain`: f64 座標、被覆率マスク生成（f64 の面積計算の自作）、f32 リニア合成、OKLab、タイル（256×256）＆ BLAKE3、操作（Op）とチェックポイント／Diff の計算。ファイル・時刻・環境に触れない。自作のほかのクレートには依存せず、外部のクレートは計算だけのものに限る。
 - `crates/paint-usecase`: 1 コマンド 1 ファイル。`apply` とリプレイもここ。保存・時計・変更の監視は trait で宣言する。
 - `crates/paint-infra`: `project.json` / `log.ndjson` / `blobs` の読み書き、`File::try_lock` 排他、`project.json` の変更の監視、PNG/JPG の入出力、時計。
 - `crates/paint-web`: ビルド済みの画面をバイナリ埋め込みし、閲覧専用・SSE 配信・Host 許可リスト検証を行う。
@@ -59,13 +59,13 @@
 
 | 領域 | 仕様 | 備考 |
 |---|---|---|
-| 座標・幾何 | f64（kurbo 互換の閉曲線・BBox） | Canvas ⇄ Viewport 往復誤差 1e-9 以下。tiny-skia 渡し直前のみ f32 |
+| 座標・幾何 | f64（kurbo 互換の閉曲線・BBox） | Canvas ⇄ Viewport 往復誤差 1e-9 以下。マスクは f64 で持ち、合成の直前に f32 にする |
 | 画素の中心 | `(x + 0.5, y + 0.5)` | 全操作で統一 |
 | offset の符号 | コピー元 = コピー先 + offset | Phase 1 は整数のみ |
 | viewport_to_canvas | 原点は `padded_bbox` の左上 | `canvas_x = origin_x + viewport_x / scale_x`, `canvas_y = origin_y + viewport_y / scale_y` |
 | feather の単位 | ガウスの σ（px） | ぼかしは半径 `ceil(3σ)` で打ち切り、その外のマスク値は厳密に 0 とする |
 | 拡大縮小の計算 | リニア・premultiplied（`--place` / `view` 共通） | 結果を [0.0, 1.0] に収めて（clamp）から straight に戻す |
-| 描画マスク生成 | tiny-skia（被覆率アルファのみ） | 8bit RGBA Pixmap を直接の最終色バッファにしない |
+| 描画マスク生成 | f64 の面積計算の自作（被覆率のみ） | 8bit の被覆率では 50% の境目が決められないため。8bit RGBA Pixmap を直接の最終色バッファにしない |
 | 演算と確定の丸め | 合成は f32 リニア、結果確定は sRGB 8bit | 各操作の結果は straight alpha の sRGB 8bit RGBA に丸めて確定する。`apply` の中でも 1 操作ごとに丸める。次の操作は確定した 8bit のみを入力にする |
 | 色調整・スポイト | OKLab（`pick` で取得） | 非 sRGB（Display P3 等）の入力は警告を出す |
 | 数学・乱数 | libm 固定、乱数は ChaCha8 | 入力画像・外部PNGは `.paint/blobs/` へ複製し、再生はパスではなく BLAKE3 ハッシュで参照（空のディレクトリでは `--blobs` の場所から取り込む） |
