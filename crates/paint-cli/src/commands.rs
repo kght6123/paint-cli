@@ -436,9 +436,13 @@ fn run_patch_self_write(request: &PatchSelf) -> Result<(), Failure> {
     Ok(())
 }
 
+// 外部の PNG ファイルの大きさの上限。復号後の画素列の上限（MAX_EXTERNAL_BYTES、64MiB）の 2 倍。圧縮しにくい画像でも、PNG のファイルは画素列よりわずかに大きいだけなので、2 倍あれば足りる。本当の上限は、復号のとき（decode_within）と、patch の確かめ（倍率）で守る。
 fn external_input_bytes() -> u64 {
+    // usize を u64 に直す（入らなければ Err）。
     u64::try_from(MAX_EXTERNAL_BYTES)
+        // Err のときは u64 の最大値にする。
         .unwrap_or(u64::MAX)
+        // saturating_mul は、あふれるときは最大値で止まる掛け算。2 倍にする。
         .saturating_mul(2)
 }
 
@@ -458,7 +462,10 @@ pub fn run_patch_external(
     expected_revision: Option<u64>,
     dry_run: bool,
 ) -> Result<(), Failure> {
+    // 外部用の上限（external_input_bytes）で読む。無ければ「対象なし」（3）。
     let bytes = read_file_limited(path, external_input_bytes())?;
+    // PNG として読めなければ、入力の誤り（2）。復号した画素が 64MiB（MAX_EXTERNAL_BYTES）を超える画像も、確保の前に入力の誤り（2）にする。
+    // decode_within は、復号後の上限を引数で決める PngCodec のメソッド。
     let external = PngCodec.decode_within(&bytes, MAX_EXTERNAL_BYTES)?;
     // 借りた画像（&external）と、place・範囲・期待する版をまとめた頼み方。external は、この関数が持ち主で、request が借りている間は消えない。
     let request = PatchExternal {
@@ -591,6 +598,7 @@ mod tests {
 
     #[test]
     fn 外部の_png_ファイルの上限は復号後の上限の_2_倍() {
+        // 64MiB × 2 = 134_217_728。
         assert_eq!(external_input_bytes(), 134_217_728);
     }
 

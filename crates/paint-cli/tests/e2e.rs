@@ -3084,31 +3084,46 @@ fn patch_external_は_png_の誤りと_place_の誤りを断り何も書かな�
 }
 
 #[test]
+// 外部の画像の幅（高さ）が place の 64 倍までなら通り、65 倍なら終了コード 2（dry-run でも同じ）。断るときは何も書かず、何も出さない。
 fn patch_external_は縮小の倍率が上限を超えると断り何も書かない() {
+    // テスト用の作業フォルダ。
     let dir = Workdir::new("patch_external_shrink");
     init_opaque_with_region(&dir, "0");
+    // 幅 64・高さ 1 の外部の PNG（place の幅 1 の 64 倍）。
     write_external(&dir, "wide64.png", 64, 1);
+    // 幅 65（65 倍）。
     write_external(&dir, "wide65.png", 65, 1);
+    // 高さ 65（65 倍）。
     write_external(&dir, "tall65.png", 1, 65);
+    // .paint の中身を丸ごと控える（書いていないことを比べる）。
     let before = snapshot(&dir.file(".paint"));
 
     for extra in [&[][..], &["--dry-run"][..]] {
+        // (パス, 終了コード) の組。place はどれも 1×1（x 10・y 8、範囲の窓の中）。
+        // (パス, 終了コード) の組を 1 つずつ。
         for (path, code) in [("wide65.png", 2), ("tall65.png", 2)] {
             let mut args = vec![
                 "patch", "--region", "r1", "--from", "external", "--path", path, "--place",
                 "10,8,1,1",
             ];
+            // extend_from_slice は、スライスの要素を Vec の後ろに足す（--dry-run の有無）。
             args.extend_from_slice(extra);
 
+            // paint を動かす。
             let output = dir.paint(&args);
 
+            // 終了コードは 2。
             assert_eq!(output.status.code(), Some(code), "{args:?}");
+            // 標準出力には何も出さない。
             assert!(output.stdout.is_empty(), "{args:?}");
+            // 標準エラーの JSON の種類は入力の誤り。
             assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+            // .paint は変わっていない。
             assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
         }
     }
 
+    // ちょうど 64 倍は通る。
     let output = dir.paint(&[
         "patch",
         "--region",
@@ -3120,19 +3135,25 @@ fn patch_external_は縮小の倍率が上限を超えると断り何も書か�
         "--place",
         "10,8,1,1",
     ]);
+    // ちょうど 64 倍は成功する。
     assert_eq!(output.status.code(), Some(0));
 }
 
 #[test]
+// 復号した画素列が 64MiB を超える外部の PNG（4097×4096）は、place が大きくても、終了コード 2。ファイルは小さい（同じ色が続くので圧縮される）。何も書かない。
 fn patch_external_は復号後の大きさが上限を超えると断り何も書かない() {
+    // テスト用の作業フォルダ。
     let dir = Workdir::new("patch_external_huge");
     init_opaque_with_region(&dir, "0");
     write_png_sized(
+        // 4097×4096 の PNG を書く（画素列は 4097×4096×4 バイトで、64MiB を超える）。
         &dir.file("huge.png"),
         4_097,
         4_096,
+        // vec![0; n] は、0 を n 個並べた Vec（全部同じ色なので、ファイルは小さい）。
         &vec![0; 4_097 * 4_096 * 4],
     );
+    // .paint の中身を丸ごと控える。
     let before = snapshot(&dir.file(".paint"));
 
     for extra in [&[][..], &["--dry-run"][..]] {
@@ -3149,20 +3170,30 @@ fn patch_external_は復号後の大きさが上限を超えると断り何も�
         ];
         args.extend_from_slice(extra);
 
+        // paint を動かす（本番と dry-run）。
         let output = dir.paint(&args);
 
+        // 終了コードは 2。
         assert_eq!(output.status.code(), Some(2), "{args:?}");
+        // 標準出力には何も出さない。
         assert!(output.stdout.is_empty(), "{args:?}");
+        // 種類は入力の誤り。
         assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+        // .paint は変わっていない。
         assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
     }
 }
 
 #[test]
+// 外部の画像が、いまの画像と同じ画素のとき、外部の blob と結果の blob は同じ名前になる（同じ名前を 2 回書く）。失敗せず、終了コード 0。blob は 1 つのまま。
 fn patch_external_は外部の画像と結果が同じ画素でも貼れる() {
+    // テスト用の作業フォルダ。
     let dir = Workdir::new("patch_external_same_blob");
     init_opaque_with_region(&dir, "0");
+    // in.png は init の入力（いまの画像と同じ画素）。画像全体に貼る。
+    // blob を置くフォルダ。
     let blobs = dir.file(".paint/blobs");
+    // 貼る前の blob の数（init の画像の 1 つ）。
     let count_before = fs::read_dir(&blobs).expect("読める").count();
 
     let output = dir.paint(&[
@@ -3177,9 +3208,13 @@ fn patch_external_は外部の画像と結果が同じ画素でも貼れる() {
         "0,0,40,30",
     ]);
 
+    // 失敗せず、終了コードは 0。
     assert_eq!(output.status.code(), Some(0));
+    // 標準出力の JSON。
     let line = stdout_json(&output);
+    // blob は増えない（外部の blob と結果の blob は、init の画像と同じ名前）。
     assert_eq!(fs::read_dir(&blobs).expect("読める").count(), count_before);
+    // 結果の blob のファイルがある。
     assert!(blobs.join(line["blob"].as_str().expect("文字列")).is_file());
 }
 
