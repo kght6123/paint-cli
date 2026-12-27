@@ -6,6 +6,7 @@ use crate::staging::{Changes, MAX_STAGED_BYTES, Staging};
 use crate::store::{Project, ProjectReader, Store};
 use paint_domain::region::Bounds;
 
+// 数の中の _ は、読みやすくする区切り。
 const MAX_OPS: usize = 10_000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,7 +110,9 @@ fn run_all(
     })
 }
 
+// &[NumberedOp] は、並びの一部を借りる型（スライス）。上限内なら、受け取ったものをそのまま返す。
 fn within_limit(ops: &[NumberedOp]) -> Result<&[NumberedOp], ApplyError> {
+    // get(番号) は、その番号の要素があれば Some。番号は 0 からなので、あれば上限を超えている。
     match ops.get(MAX_OPS) {
         Some(over) => Err(ApplyError {
             error: Error::InvalidInput(format!("操作は {MAX_OPS} 個までです")),
@@ -150,6 +153,8 @@ mod tests {
     use crate::store::{LogLine, Project, ProjectReader, Store};
     use std::cell::Cell;
 
+    // 偽の保存先。2 回目から後の read_project は版を進めて返し、実行中にほかが書き換えた状況を作る。
+    // Cell は、& で借りたままでも中の値を入れ替えられる入れ物。read_project が &self なので使う。
     struct Moving {
         inner: Crashing,
         reads: Cell<usize>,
@@ -162,6 +167,7 @@ mod tests {
 
         fn read_project(&self) -> Result<Project, Error> {
             let mut project = self.inner.read_project()?;
+            // get で今の値を読み、replace で新しい値を入れて古い値を受け取る。
             if self.reads.replace(self.reads.get() + 1) > 0 {
                 project.project_revision += 1;
             }
@@ -322,6 +328,7 @@ mod tests {
         let store = stored();
         let ops = request(all_ops());
 
+        // err() は、Err の中身を Some にする。成功の型に Debug が無くて expect_err を使えないため。47 は 3 行目で超える大きさ。
         let failed = run_all(&store, &ops, 47).err().expect("失敗する");
         let fits = run_all(&store, &ops, 1024);
 
@@ -349,10 +356,12 @@ mod tests {
             id: None,
             name: None,
         };
+        // vec![値; 個数] は、同じ値を個数だけ並べる。
         let marks = request(vec![mark; 10_001]);
         let mut store = stored();
 
         let failed = apply(&mut store, &marks).expect_err("失敗する");
+        // [..10_000] は先頭からの 1 万個。<[型]>::len は、スライスの長さを返す関数の名指し。
         let fits = within_limit(&marks.ops[..10_000]).map(<[NumberedOp]>::len);
 
         assert!(matches!(failed.error, Error::InvalidInput(_)));
