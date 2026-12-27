@@ -5,8 +5,10 @@ use std::io;
 use std::path::Path;
 // Command は、外のプログラム（ここでは git）を動かす。paint-check は検査ツールなので、git を呼んでよい（domain ではない）。
 use std::process::Command;
-use syn::visit::Visit;
-use syn::{Attribute, parse_file};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{Attribute, File, ImplItemFn, Item, Meta, Token, TraitItemFn, parse_file};
 use toml::{Table, Value};
 
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
@@ -118,6 +120,93 @@ impl<'ast> Visit<'ast> for TestCounter {
     }
 }
 
+// #[cfg(test)] が付いた項目の行の範囲を集める。テストの時だけ組み込まれるので、本体の行には数えない。
+#[derive(Default)]
+struct TestRanges {
+    ranges: Vec<(usize, usize)>,
+}
+
+impl TestRanges {
+    // 属性が cfg(test) なら、項目の最初の行から最後の行までを足す。
+    fn add(&mut self, attrs: &[Attribute], span: proc_macro2::Span) {
+        if is_cfg_test(attrs) {
+            self.ranges.push((span.start().line, span.end().line));
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for TestRanges {
+    // ファイルの先頭の #![cfg(test)] は、ファイル全体がテスト。
+    fn visit_file(&mut self, node: &'ast File) {
+        if is_cfg_test(&node.attrs) {
+            self.ranges.push((1, usize::MAX));
+        }
+        visit::visit_file(self, node);
+    }
+
+    // mod・fn・use・impl など、項目すべて。関数の中の項目も、たどって来る。
+    fn visit_item(&mut self, node: &'ast Item) {
+        self.add(item_attrs(node), node.span());
+        visit::visit_item(self, node);
+    }
+
+    // impl の中のメソッド。
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        self.add(&node.attrs, node.span());
+        visit::visit_impl_item_fn(self, node);
+    }
+
+    // トレイトの中のメソッド。
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        self.add(&node.attrs, node.span());
+        visit::visit_trait_item_fn(self, node);
+    }
+}
+
+// 項目の属性。Item は種類ごとに属性の置き場所が違うので、種類ごとに取り出す。読めない種類（Verbatim など）は空。
+fn item_attrs(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(node) => &node.attrs,
+        Item::Enum(node) => &node.attrs,
+        Item::ExternCrate(node) => &node.attrs,
+        Item::Fn(node) => &node.attrs,
+        Item::ForeignMod(node) => &node.attrs,
+        Item::Impl(node) => &node.attrs,
+        Item::Macro(node) => &node.attrs,
+        Item::Mod(node) => &node.attrs,
+        Item::Static(node) => &node.attrs,
+        Item::Struct(node) => &node.attrs,
+        Item::Trait(node) => &node.attrs,
+        Item::TraitAlias(node) => &node.attrs,
+        Item::Type(node) => &node.attrs,
+        Item::Union(node) => &node.attrs,
+        Item::Use(node) => &node.attrs,
+        Item::Verbatim(_) | _ => &[],
+    }
+}
+
+// 属性の中に、test のときだけ真になる #[cfg(...)] があるか。
+fn is_cfg_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<Meta>()
+                .is_ok_and(|cond| is_test_cond(&cond))
+    })
+}
+
+// cfg の条件が、test のときだけ真か。test そのものと、all(...) の中に test があるもの（all(test, feature = "x") など）が当てはまる。
+// not(test) と any(test, ...) は、test でなくても真になるので、当てはまらない。
+fn is_test_cond(cond: &Meta) -> bool {
+    match cond {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|inner| inner.iter().any(is_test_cond)),
+        Meta::List(_) | Meta::NameValue(_) => false,
+    }
+}
+
 // PR の差分を検査する。base は比べる元の ref（ブランチ名など）、labels は人が付けたラベル。
 // 4つの検査を順に流し、ラベルがあるものは labeled、無いものは failed に分ける。
 /// # Errors
@@ -199,7 +288,7 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
 
 // PR が大きすぎないか。
 fn size_finding(git: &Git) -> io::Result<Option<Finding>> {
-    let added = count_added(&git.diff(&["-U0"])?);
+    let added = count_added(git, &git.diff(&["-U0"])?);
 
     Ok((added > MAX_ADDED_LINES).then(|| Finding {
         message: format!(
@@ -313,30 +402,73 @@ fn criteria_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-// -U0 の差分から、数える対象の追加行を数える。+++ b/パス の行でファイル名を覚え、+ で始まる行を数える。
-fn count_added(diff: &str) -> usize {
+// -U0 の差分から、数える対象の追加行を数える。+++ b/パス の行でファイル名を覚え、@@ の行で行番号を覚え、+ で始まる行を数える。
+fn count_added(git: &Git, diff: &str) -> usize {
     let mut path = "";
+    let mut inline_tests = Vec::new();
+    let mut in_hunk = false;
+    let mut number = 0;
     let mut added = 0;
 
     for line in diff.lines() {
-        if let Some(name) = line.strip_prefix("+++ b/") {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if line.starts_with("@@") {
+            in_hunk = true;
+            number = hunk_start(line);
+        } else if in_hunk {
+            if let Some(text) = line.strip_prefix('+') {
+                let inline = inline_tests
+                    .iter()
+                    .any(|&(first, last)| (first..=last).contains(&number));
+
+                if is_counted(path, text) && !inline {
+                    added += 1;
+                }
+                number += 1;
+            }
+        } else if let Some(name) = line.strip_prefix("+++ b/") {
             path = name;
+            inline_tests = inline_test_ranges(git, name);
         // " や制御文字を含む名前は、git が "b/..." の形で引用符に包む。読み解かず、パス不明（空）にして、追加行をすべて数える（見逃さない側に倒す）。
         } else if line.starts_with("+++ \"") {
             path = "";
-        } else if let Some(text) = line.strip_prefix('+')
-            && !line.starts_with("+++")
-            && is_counted(path, text)
-        {
-            added += 1;
+            inline_tests = Vec::new();
         }
     }
 
     added
 }
 
+// @@ -古い,行数 +新しい,行数 @@ の、新しい側の最初の行番号。読めなければ 0。
+fn hunk_start(header: &str) -> usize {
+    header
+        .split(' ')
+        .nth(2)
+        .and_then(|range| range.strip_prefix('+'))
+        .and_then(|range| range.split(',').next())
+        .and_then(|first| first.parse().ok())
+        .unwrap_or(0)
+}
+
+// HEAD の .rs の中で、#[cfg(test)] が付いた項目の行の範囲（最初の行, 最後の行）。.rs でなければ、git で読めなければ、構文として読めなければ、空（すべて数える側に倒す。検査は止めない）。
+fn inline_test_ranges(git: &Git, path: &str) -> Vec<(usize, usize)> {
+    if !path.ends_with(".rs") {
+        return Vec::new();
+    }
+    let mut finder = TestRanges::default();
+
+    if let Ok(text) = git.show("HEAD", path)
+        && let Ok(syntax) = parse_file(&text)
+    {
+        finder.visit_file(&syntax);
+    }
+
+    finder.ranges
+}
+
 // 数える行か。tests/ と docs/・Cargo.lock・.md・.json のファイルは数えない。空行と、コメントだけの行（.rs は //、ほかは #）も数えない。
-// #[cfg(test)] や #[test] の中の行は、見分けにくいので数えている。
+// #[cfg(test)] が付いた項目の中の行は、count_added が先に外す（ここでは見ない）。#[test] だけが付いた関数は、本体と見分けられないので数える。
 fn is_counted(path: &str, text: &str) -> bool {
     let trimmed = text.trim();
     let comment = if path.ends_with(".rs") { "//" } else { "#" };

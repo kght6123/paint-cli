@@ -252,6 +252,216 @@ fn コメントと空行とテストとドキュメントは大きさに数え�
     assert!(report.failed.is_empty());
 }
 
+// 追加の .rs の中身 head を、a.txt だけの base に足した PR を検査して、赤の印（ラベル）の並びを返す。
+fn size_labels(label: &str, head: &str) -> Vec<&'static str> {
+    let repo = TempRepo::new(label, &[("a.txt", "1\n")], &[("src/a.rs", head)]);
+
+    run(&repo, &[])
+        .failed
+        .iter()
+        .map(|finding| finding.label)
+        .collect()
+}
+
+#[test]
+// #[cfg(test)] の mod tests { ... } の中の追加行は、400行あっても数えない。
+fn インラインの_cfg_test_の追加行は大きさに数えない() {
+    let head = format!(
+        "fn a() {{}}\n\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        lines(400, "    fn f() {}")
+    );
+
+    assert!(size_labels("inline-test", &head).is_empty());
+}
+
+#[test]
+// cfg(not(test)) は本番のコード、cfg(any(test, x)) は test でなくても入るので、どちらも数える（301行で赤）。
+fn cfg_not_test_と_cfg_any_test_は大きさに数える() {
+    for attribute in [
+        "#[cfg(not(test))]",
+        "#[cfg(any(test, feature = \"x\"))]",
+        "#[cfg(all(not(test), unix))]",
+        "#[cfg(feature = \"test\")]",
+    ] {
+        let head = format!(
+            "{attribute}\nmod body {{\n{}}}\n",
+            lines(298, "    fn f() {}")
+        );
+
+        assert_eq!(
+            size_labels("not-test", &head),
+            ["allow-large-pr"],
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
+// 本体の301行は、同じファイルに cfg(test) のテストが何行あっても、赤になる。
+fn 本体の行は_インラインのテストと一緒でも数える() {
+    let head = format!(
+        "{}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        lines(301, "fn f() {}"),
+        lines(400, "    fn g() {}")
+    );
+
+    assert_eq!(size_labels("body-and-test", &head), ["allow-large-pr"]);
+}
+
+#[test]
+// 本体の300行と、テストの400行を一緒に足しても、数えるのは本体の分だけ（300行ちょうど）なので通る。
+fn 本体が300行ちょうどなら_インラインのテストを足しても通る() {
+    let head = format!(
+        "{}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        lines(300, "fn f() {}"),
+        lines(400, "    fn g() {}")
+    );
+
+    assert!(size_labels("body-exact", &head).is_empty());
+}
+
+#[test]
+// 入れ子（本体の mod の中の cfg(test) の関数、cfg(test) の mod の中の mod）、属性が複数、all(test, ...)、impl の中、ファイル全体の #![cfg(test)] は、どれも数えない。
+fn 入れ子や複数の属性でも_cfg_test_の追加行は数えない() {
+    let nested_fn = format!(
+        "mod body {{\n    #[cfg(test)]\n    fn helper() {{\n{}    }}\n}}\n",
+        lines(400, "        let x = 1;")
+    );
+    let nested_mod = format!(
+        "#[cfg(test)]\nmod tests {{\n    mod deep {{\n{}    }}\n}}\n",
+        lines(400, "        fn f() {}")
+    );
+    let attributes = format!(
+        "#[derive(Debug)]\n#[cfg(test)]\n#[doc = \"x\"]\nmod tests {{\n{}}}\n",
+        lines(400, "    fn f() {}")
+    );
+    let with_all = format!(
+        "#[cfg(all(test, feature = \"x\"))]\nmod tests {{\n{}}}\n",
+        lines(400, "    fn f() {}")
+    );
+    let in_impl = format!(
+        "struct S;\nimpl S {{\n    #[cfg(test)]\n    fn helper() {{\n{}    }}\n}}\n",
+        lines(400, "        let x = 1;")
+    );
+    let whole_file = format!("#![cfg(test)]\n{}", lines(400, "fn f() {}"));
+
+    for (name, head) in [
+        ("nested-fn", nested_fn),
+        ("nested-mod", nested_mod),
+        ("attributes", attributes),
+        ("all", with_all),
+        ("impl", in_impl),
+        ("whole-file", whole_file),
+    ] {
+        assert!(size_labels(name, &head).is_empty(), "{name}");
+    }
+}
+
+#[test]
+// 元からあるファイルへの足し方。mod tests の中に足した400行は通り、mod tests より前（本体）に足した301行は赤。行番号が合っているか（差分の @@ の読み）も確かめる。
+fn 既存のファイルの途中に足しても_本体とインラインのテストを分ける() {
+    let base = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+    let in_tests = format!(
+        "fn a() {{}}\n\n#[cfg(test)]\nmod tests {{\n    fn t() {{}}\n{}}}\n",
+        lines(400, "    fn f() {}")
+    );
+    let in_body = format!(
+        "fn a() {{}}\n{}\n#[cfg(test)]\nmod tests {{\n    fn t() {{}}\n}}\n",
+        lines(301, "fn f() {}")
+    );
+    let ok = TempRepo::new(
+        "insert-test",
+        &[("src/a.rs", base)],
+        &[("src/a.rs", &in_tests)],
+    );
+    let red = TempRepo::new(
+        "insert-body",
+        &[("src/a.rs", base)],
+        &[("src/a.rs", &in_body)],
+    );
+
+    assert!(run(&ok, &[]).failed.is_empty());
+    assert_eq!(labels_of(&run(&red, &[])), ["allow-large-pr"]);
+}
+
+#[test]
+// 構文として読めない .rs は、どこがテストか分からないので、全部数える（301行で赤）。
+fn 構文として読めない_rs_は全部数える() {
+    let head = format!(
+        "#[cfg(test)]\nmod tests {{\n{}",
+        lines(301, "    fn f() {}")
+    );
+
+    assert_eq!(size_labels("broken", &head), ["allow-large-pr"]);
+}
+
+#[test]
+// 追加行が「++ b/tests/x.rs」で始まると、差分では「+++ b/tests/x.rs」になる。ファイルの見出しと取り違えると、あとの301行が tests/ のものとして飛ばされる。
+fn 追加行が_b_パスで始まっても見出しと取り違えず数える() {
+    let head = format!("++ b/tests/x.rs\n{}", lines(301, "fn f() {}"));
+
+    assert_eq!(size_labels("fake-header", &head), ["allow-large-pr"]);
+}
+
+#[test]
+// UTF-8 でない .rs が差分にあっても、検査は止まらない。読めないファイルは、どこがテストか分からないので、全部数える。
+fn utf_8_でない_rs_があっても止まらず数える() {
+    let repo = TempRepo::new(
+        "non-utf8",
+        &[("a.txt", "1\n")],
+        &[("src/big.rs", &lines(301, "fn f() {}"))],
+    );
+    let bytes = b"// \xff\xfe\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+    fs::write(repo.path().join("src/latin.rs"), bytes)
+        .unwrap_or_else(|error| panic!("書けません: {error}"));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "bytes"]);
+
+    assert_eq!(labels_of(&run(&repo, &[])), ["allow-large-pr"]);
+}
+
+#[test]
+// UTF-8 でないバイトを含むファイル名の .rs も、検査は止まらない（git show が読めなくても、全部数える側に進む）。
+fn utf_8_でない名前の_rs_があっても止まらず数える() {
+    use std::ffi::OsStr;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Stdio;
+
+    let repo = TempRepo::new(
+        "non-utf8-name",
+        &[("a.txt", "1\n")],
+        &[("src/big.rs", &lines(301, "fn f() {}"))],
+    );
+    let mut hash = Command::new("git")
+        .current_dir(repo.path())
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("git を動かせません: {error}"));
+    hash.stdin
+        .take()
+        .unwrap_or_else(|| panic!("stdin がありません"))
+        .write_all(b"fn t() {}\n")
+        .unwrap_or_else(|error| panic!("書けません: {error}"));
+    let output = hash
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("待てません: {error}"));
+    let blob = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let status = Command::new("git")
+        .current_dir(repo.path())
+        .args(["update-index", "--add", "--cacheinfo", "100644"])
+        .arg(&blob)
+        .arg(OsStr::from_bytes(b"src/\xff.rs"))
+        .status()
+        .unwrap_or_else(|error| panic!("git を動かせません: {error}"));
+    assert!(status.success());
+    repo.git(&["commit", "-q", "-m", "name"]);
+
+    assert_eq!(labels_of(&run(&repo, &[])), ["allow-large-pr"]);
+}
+
 #[test]
 // allow-large-pr があれば通る。
 fn 大きい_pr_はラベルで通る() {
