@@ -12,6 +12,7 @@ use paint_domain::hash::blake3_hex;
 use paint_domain::image::{Image, ImageError};
 // Mask は被覆率のマスク。
 use paint_domain::region::{Mask, region_bounds, region_mask, tile_count};
+use std::iter::once;
 
 // fill の頼み方。region は塗る範囲の id（r1 など）、color は塗る色、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
 // color は Copy の配列。region は、持ち主のある文字（String）で受け取る。
@@ -57,6 +58,8 @@ pub fn fill(store: &mut (impl Store + ProjectReader), request: &Fill) -> Result<
     apply_to_region(
         store,
         target,
+        // 書く blob は、塗った結果の 1 つだけ。
+        None,
         // 画像と範囲のマスクを受け取って、塗った新しい画像を返す関数。
         |image, mask| fill_image(image, mask, color).map_err(image_error),
         // 結果の画像の参照・範囲の id・通し番号を受け取って、ログの行を作る関数。
@@ -90,6 +93,7 @@ pub(crate) fn apply_to_region(
     store: &mut (impl Store + ProjectReader),
     // '_ は、ライフタイムの名前を省く書き方。
     target: Target<'_>,
+    extra: Option<NewBlob<'_>>,
     // FnOnce は、1 回だけ呼ぶ関数の約束。借りた画像とマスクから、新しい画像（か Error）を作る。
     paint: impl FnOnce(&Image, &Mask) -> Result<Image, Error>,
     // 結果の画像の参照・範囲の id・通し番号から、ログの行を作る。
@@ -131,15 +135,19 @@ pub(crate) fn apply_to_region(
     // region は、このあと使わないので、中の id を持ち主ごと取り出す（複製しない）。
     let id = region.id;
 
+    let blobs: Vec<NewBlob<'_>> = extra
+        .into_iter()
+        .chain(once(NewBlob {
+            hash: &hash,
+            pixels: painted.pixels(),
+        }))
+        .collect();
+
     // blob → ログ → project.json の順で書く。範囲の一覧は、record が、いまのまま引き継ぐ。
     let next = record(
         store,
         &project,
-        // &[ ... ] は、1 つだけの並びを借りる。
-        &[NewBlob {
-            hash: &hash,
-            pixels: painted.pixels(),
-        }],
+        &blobs,
         reference,
         // 通し番号を受け取って、ログの行を作るクロージャ。通し番号は、record が決める。
         |seq| make_line(line_image, id, seq),
@@ -159,10 +167,18 @@ pub(crate) fn preview_for_region(
     target: Target<'_>,
 ) -> Result<RegionPreview, Error> {
     let project = source.read_project()?;
-    // dry-run も、本番と同じ確かめ（版と範囲）を通る。
-    let region = find_region(&project, target)?;
 
-    preview_of(&project, &region)
+    preview_in_project(&project, target)
+}
+
+pub(crate) fn preview_in_project(
+    project: &Project,
+    target: Target<'_>,
+) -> Result<RegionPreview, Error> {
+    // dry-run も、本番と同じ確かめ（版と範囲）を通る。
+    let region = find_region(project, target)?;
+
+    preview_of(project, &region)
 }
 
 // 画像を作れなかったときの内部エラー（元の画像と同じ大きさなので、ふつうは起きない）。

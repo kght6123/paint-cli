@@ -4,7 +4,7 @@
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
 // format_color は、色を小文字の #rrggbbaa にする（paint-usecase が paint-domain から再公開したもの）。
-use paint_usecase::{Point, format_color};
+use paint_usecase::{Place, Point, format_color};
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
 use serde_json::{Value, json};
 
@@ -44,7 +44,13 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "op": "init",
             "image": image_json(image),
         }),
-        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
+        LogLine::PatchExternal {
+            image,
+            place,
+            region,
+            seq,
+            source,
+        } => patch_external_json(image, *place, region, *seq, source),
         LogLine::PatchSelf {
             image,
             offset,
@@ -60,6 +66,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "offset": [offset.0, offset.1],
             "image": image_json(image),
         }),
+        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
         LogLine::RegionAdd { region, seq } => json!({
             "type": "op",
             "seq": seq,
@@ -291,6 +298,24 @@ fn region_json(region: &Region) -> Value {
     })
 }
 
+fn patch_external_json(
+    image: &ImageRef,
+    place: Place,
+    region: &str,
+    seq: u64,
+    source: &ImageRef,
+) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "patch_external",
+        "region": region,
+        "source": image_json(source),
+        "place": [place.x, place.y, place.w, place.h],
+        "image": image_json(image),
+    })
+}
+
 // 画像の参照（blob の名前・幅・高さ）の JSON。ログと project.json の両方で同じ形にする。
 fn image_json(image: &ImageRef) -> Value {
     json!({
@@ -313,6 +338,7 @@ mod tests {
     use super::{confirmed_log_len, log_line_json, parse_project, project_json};
     use paint_usecase::error::Error;
     // テストでも Region を使う。
+    use paint_usecase::Place;
     use paint_usecase::store::{ImageRef, LogLine, Project, Region};
     use serde_json::json;
 
@@ -631,6 +657,39 @@ mod tests {
             json!({
                 "type": "op", "seq": 6, "op": "fill",
                 "region": "r2", "color": "#ff00ab80",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
+    #[test]
+    fn patch_external_の行は外部の画像と_place_と結果の画像と通し番号を持つ() {
+        let line = LogLine::PatchExternal {
+            image: image(),
+            place: Place {
+                h: 20,
+                w: 30,
+                x: -4,
+                y: 7,
+            },
+            region: "r2".to_string(),
+            seq: 8,
+            source: ImageRef {
+                blob: "src".to_string(),
+                height: 5,
+                width: 4,
+            },
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 8, "op": "patch_external",
+                "region": "r2",
+                "source": {"blob": "src", "width": 4, "height": 5},
+                "place": [-4, 7, 30, 20],
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );

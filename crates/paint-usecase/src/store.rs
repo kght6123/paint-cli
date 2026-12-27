@@ -1,5 +1,6 @@
 use crate::error::Error;
 use paint_domain::fill::Rgba;
+use paint_domain::patch::Place;
 use paint_domain::region::Point;
 
 // const は、変わらない値（定数）。保存するファイルの形式の版。形を変えたら上げる。
@@ -35,6 +36,13 @@ pub enum LogLine {
     Init {
         image: ImageRef,
         seq: u64,
+    },
+    PatchExternal {
+        image: ImageRef,
+        place: Place,
+        region: String,
+        seq: u64,
+        source: ImageRef,
     },
     // patch --from self の操作。範囲 region の窓に、画像の中の別の場所（コピー先 + offset）の画素を重ねて、できた画像が image。あとで apply がリプレイできる形。
     PatchSelf {

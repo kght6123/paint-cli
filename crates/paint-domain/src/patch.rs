@@ -4,9 +4,27 @@
 // use は、別のモジュールの名前を取り込む。crate:: は、このクレートの先頭から。{ } で 2 つ同時に取り込む。
 use crate::fill::{Rgba, composite};
 // 画像の型と、画像を作れないときの誤りの型。
-use crate::image::{Image, ImageError};
+use crate::image::{Image, ImageError, MAX_BYTES};
 // 範囲の被覆率マスク。
 use crate::region::Mask;
+use crate::view::{Bbox, Sampling, ViewError, ViewPlan, resample};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Place {
+    pub h: u32,
+    pub w: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum PatchError {
+    EmptyPlace,
+    Image(ImageError),
+    OutsidePlace,
+    TooLargePlace,
+    View(ViewError),
+}
 
 /// 画像のほかの場所の画素を、範囲のコピー先に重ねる。コピー元 = コピー先 + offset（整数）。
 /// コピー元は、いつも重ねる前の画像から読む（コピー元とコピー先が重なっても、先に書いた画素は読まない）。
@@ -30,13 +48,18 @@ fn source_pixel(image: &Image, x: u32, y: u32, offset: (i32, i32)) -> Option<Rgb
     let sx = u32::try_from(i64::from(x) + i64::from(offset.0)).ok()?;
     // y も x と同じ。offset.1 は、組（タプル）の 2 つめ。
     let sy = u32::try_from(i64::from(y) + i64::from(offset.1)).ok()?;
+
+    pixel_at(image, sx, sy)
+}
+
+fn pixel_at(image: &Image, x: u32, y: u32) -> Option<Rgba> {
     // || は「または」。幅・高さ以上なら、画像の外。
-    if sx >= image.width() || sy >= image.height() {
+    if x >= image.width() || y >= image.height() {
         // None は「コピー元が無い」。
         return None;
     }
     // as usize は、配列の番号に使える整数への型の変換。1 画素が 4 バイトなので、画素の番号に 4 を掛ける。
-    let at = (sy as usize * image.width() as usize + sx as usize) * 4;
+    let at = (y as usize * image.width() as usize + x as usize) * 4;
     // get(a..b) は、範囲が収まれば Some(スライス)、はみ出せば None。? は、None ならその場で None を返す。
     let pixel = image.pixels().get(at..at + 4)?;
 
@@ -44,14 +67,73 @@ fn source_pixel(image: &Image, x: u32, y: u32, offset: (i32, i32)) -> Option<Rgb
     Some([pixel[0], pixel[1], pixel[2], pixel[3]])
 }
 
+pub fn patch_external(
+    image: &Image,
+    mask: &Mask,
+    external: &Image,
+    place: Place,
+) -> Result<Image, PatchError> {
+    let place = check_place(place, image.width(), image.height())?;
+    let plan = plan_for(external, place);
+    let scaled = resample(external, &plan, Sampling::Lanczos).map_err(PatchError::View)?;
+
+    composite(image, mask, |x, y| placed_pixel(&scaled, place, x, y)).map_err(PatchError::Image)
+}
+
+pub fn check_place(place: Place, width: u32, height: u32) -> Result<Place, PatchError> {
+    let left = i64::from(place.x);
+    let top = i64::from(place.y);
+    let right = left + i64::from(place.w);
+    let bottom = top + i64::from(place.h);
+    let overlaps = right > 0 && bottom > 0 && left < i64::from(width) && top < i64::from(height);
+    let bytes = Image::byte_len(place.w, place.h)
+        .ok()
+        .filter(|&len| len <= MAX_BYTES);
+
+    if place.w == 0 || place.h == 0 {
+        return Err(PatchError::EmptyPlace);
+    }
+    if bytes.is_none() {
+        return Err(PatchError::TooLargePlace);
+    }
+    if !overlaps {
+        return Err(PatchError::OutsidePlace);
+    }
+
+    Ok(place)
+}
+
+fn plan_for(external: &Image, place: Place) -> ViewPlan {
+    ViewPlan {
+        out_h: place.h,
+        out_w: place.w,
+        scale_x: f64::from(place.w) / f64::from(external.width()),
+        scale_y: f64::from(place.h) / f64::from(external.height()),
+        src: Bbox {
+            h: external.height(),
+            w: external.width(),
+            x: 0,
+            y: 0,
+        },
+    }
+}
+
+fn placed_pixel(scaled: &Image, place: Place, x: u32, y: u32) -> Option<Rgba> {
+    let px = u32::try_from(i64::from(x) - i64::from(place.x)).ok()?;
+    let py = u32::try_from(i64::from(y) - i64::from(place.y)).ok()?;
+
+    pixel_at(scaled, px, py)
+}
+
 // テストのときだけコンパイルする印。
 #[cfg(test)]
 // tests は、テストをまとめる中のモジュール。
 mod tests {
     // super は、ひとつ上（このファイル）のモジュール。
-    use super::patch_self;
+    use super::{PatchError, Place, check_place, patch_external, patch_self};
     use crate::image::Image;
     use crate::region::{Mask, Point, region_mask};
+    use crate::view::{Bbox, Sampling, ViewPlan, resample};
 
     // 幅 w・高さ h の画像。画素ごとに色が違い、透明度は 4 つ（不透明・半透明・ほぼ透明・透明）の繰り返し。
     // [u8; 4] は、u8 が 4 つの配列。
@@ -261,5 +343,226 @@ mod tests {
         assert_ne!(edge, pixel(&image, 15, 12));
         // 範囲からぼかしの半径（6）より遠い画素は、元のまま。
         assert_eq!(pixel(&patched, 2, 12), pixel(&image, 2, 12));
+    }
+
+    fn external_image(width: u32, height: u32, alpha: u8) -> Image {
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                pixels.extend_from_slice(&[
+                    u8::try_from(x * 40 % 256).unwrap_or(0),
+                    u8::try_from(y * 40 % 256).unwrap_or(0),
+                    200,
+                    alpha,
+                ]);
+            }
+        }
+        Image::new(width, height, pixels).expect("作れる")
+    }
+
+    fn scaled(external: &Image, w: u32, h: u32) -> Image {
+        let plan = ViewPlan {
+            out_h: h,
+            out_w: w,
+            scale_x: f64::from(w) / f64::from(external.width()),
+            scale_y: f64::from(h) / f64::from(external.height()),
+            src: Bbox {
+                h: external.height(),
+                w: external.width(),
+                x: 0,
+                y: 0,
+            },
+        };
+        resample(external, &plan, Sampling::Lanczos).expect("作れる")
+    }
+
+    #[test]
+    fn 同じ大きさの_place_は外部の画素がそのまま入り_place_の外は触らない() {
+        let image = opaque(20, 12);
+        let mask = square(0.0, 0.0, 20.0, 12.0, 0.0, 20, 12);
+        let external = external_image(5, 4, 255);
+        let place = Place {
+            h: 4,
+            w: 5,
+            x: 6,
+            y: 3,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        for y in 0..12 {
+            for x in 0..20 {
+                let inside = (6..11).contains(&x) && (3..7).contains(&y);
+                let expected = if inside {
+                    pixel(&external, x - 6, y - 3)
+                } else {
+                    pixel(&image, x, y)
+                };
+                assert_eq!(pixel(&patched, x, y), expected, "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn 拡大と縮小は_resample_の_lanczos_と同じ画素になる() {
+        let image = opaque(20, 12);
+        let mask = square(0.0, 0.0, 20.0, 12.0, 0.0, 20, 12);
+        let external = external_image(5, 4, 255);
+
+        for (w, h) in [(10, 8), (3, 2)] {
+            let place = Place { h, w, x: 4, y: 2 };
+
+            let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+            let expected = scaled(&external, w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    assert_eq!(
+                        pixel(&patched, 4 + x, 2 + y),
+                        pixel(&expected, x, y),
+                        "{w}x{h} ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 外部の画素の透明度が強さになり透明な画素は触れない() {
+        let image = opaque(6, 2);
+        let mask = square(0.0, 0.0, 6.0, 2.0, 0.0, 6, 2);
+        let external = Image::new(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 0]).expect("作れる");
+        let place = Place {
+            h: 1,
+            w: 2,
+            x: 1,
+            y: 0,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        assert_eq!(pixel(&patched, 1, 0), [255, 0, 0, 255]);
+        assert_eq!(pixel(&patched, 2, 0), pixel(&image, 2, 0));
+    }
+
+    #[test]
+    fn 半透明の外部の画素は線形で混ざる() {
+        let image = Image::new(1, 1, vec![255, 255, 255, 255]).expect("作れる");
+        let mask = square(0.0, 0.0, 1.0, 1.0, 0.0, 1, 1);
+        let external = Image::new(1, 1, vec![255, 0, 0, 128]).expect("作れる");
+        let place = Place {
+            h: 1,
+            w: 1,
+            x: 0,
+            y: 0,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        assert_eq!(pixel(&patched, 0, 0), [255, 187, 187, 255]);
+    }
+
+    #[test]
+    fn 画像からはみ出す_place_は画像の中の部分だけ貼る() {
+        let image = opaque(8, 6);
+        let mask = square(0.0, 0.0, 8.0, 6.0, 0.0, 8, 6);
+        let external = external_image(5, 4, 255);
+        let place = Place {
+            h: 4,
+            w: 5,
+            x: -3,
+            y: -2,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        assert_eq!(pixel(&patched, 0, 0), pixel(&external, 3, 2));
+        assert_eq!(pixel(&patched, 1, 1), pixel(&external, 4, 3));
+        assert_eq!(pixel(&patched, 2, 0), pixel(&image, 2, 0));
+        assert_eq!(pixel(&patched, 0, 2), pixel(&image, 0, 2));
+    }
+
+    #[test]
+    fn 範囲の外とぼかしの外の画素は_place_の中でも_8bit_で1つも変わらない() {
+        let image = patterned(40, 30, [255, 128, 1, 0]);
+        let mask = square(10.0, 8.0, 22.5, 19.5, 2.0, 40, 30);
+        let bounds = mask.bounds().expect("範囲がある");
+        let external = external_image(7, 5, 255);
+        let place = Place {
+            h: 26,
+            w: 36,
+            x: 2,
+            y: 2,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        let mut changed = 0;
+        for y in 0..30 {
+            for x in 0..40 {
+                let inside = x >= bounds.x
+                    && x < bounds.x + bounds.width
+                    && y >= bounds.y
+                    && y < bounds.y + bounds.height;
+                if !inside {
+                    assert_eq!(pixel(&patched, x, y), pixel(&image, x, y), "({x}, {y})");
+                } else if pixel(&patched, x, y) != pixel(&image, x, y) {
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 100, "範囲の中は貼られている: {changed}");
+    }
+
+    #[test]
+    fn ぼかしの縁は元の画素と外部の画素が混ざる() {
+        let image = opaque(40, 24);
+        let mask = square(10.0, 4.0, 30.0, 20.0, 2.0, 40, 24);
+        let external = external_image(40, 24, 255);
+        let place = Place {
+            h: 24,
+            w: 40,
+            x: 0,
+            y: 0,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        let edge = pixel(&patched, 9, 12);
+        assert_ne!(edge, pixel(&image, 9, 12));
+        assert_ne!(edge, pixel(&external, 9, 12));
+    }
+
+    #[test]
+    fn place_が画像と重ならなければ貼れない() {
+        let image = opaque(8, 6);
+        let mask = square(0.0, 0.0, 8.0, 6.0, 0.0, 8, 6);
+        let external = external_image(2, 2, 255);
+
+        for (x, y) in [(8, 0), (0, 6), (-4, 0), (0, -4), (100, 100)] {
+            let place = Place { h: 4, w: 4, x, y };
+
+            let result = patch_external(&image, &mask, &external, place);
+
+            assert_eq!(result, Err(PatchError::OutsidePlace), "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn check_place_は幅高さ_0_と重ならない_place_と大きすぎる_place_を断る() {
+        let at = |w, h, x, y| check_place(Place { h, w, x, y }, 8, 6);
+
+        assert_eq!(at(0, 3, 0, 0), Err(PatchError::EmptyPlace));
+        assert_eq!(at(3, 0, 0, 0), Err(PatchError::EmptyPlace));
+        assert!(at(1, 1, 7, 5).is_ok());
+        assert!(at(1, 1, 0, 0).is_ok());
+        assert!(at(4, 4, -3, -3).is_ok());
+        assert_eq!(at(1, 1, 8, 0), Err(PatchError::OutsidePlace));
+        assert_eq!(at(1, 1, 0, 6), Err(PatchError::OutsidePlace));
+        assert_eq!(at(4, 4, -4, 0), Err(PatchError::OutsidePlace));
+        assert_eq!(at(4, 4, 0, -4), Err(PatchError::OutsidePlace));
+        assert_eq!(at(16_385, 8_192, 0, 0), Err(PatchError::TooLargePlace));
+        assert_eq!(at(u32::MAX, u32::MAX, 0, 0), Err(PatchError::TooLargePlace));
+        assert!(at(16_384, 8_192, 0, 0).is_ok());
     }
 }

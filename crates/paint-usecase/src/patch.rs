@@ -1,13 +1,26 @@
 // このクレートのエラーの型。
 use crate::error::Error;
 // fill.rs の共通の流れと、結果の型を使い回す。
-use crate::fill::{Filled, Target, apply_to_region, image_error, preview_for_region};
+use crate::fill::{
+    Filled, Target, apply_to_region, image_error, preview_for_region, preview_in_project,
+};
 // dry-run の結果（bbox とタイルの数）。
 use crate::region::RegionPreview;
 // ログの行と、読む・書く約束。
-use crate::store::{LogLine, ProjectReader, Store};
+use crate::record::NewBlob;
+use crate::store::{ImageRef, LogLine, ProjectReader, Store};
+use paint_domain::hash::blake3_hex;
+use paint_domain::image::{Image, MAX_BYTES};
+use paint_domain::patch::{PatchError, Place, check_place, patch_external as patch_external_image};
 // as は、名前を付け替える。このファイルの patch_self と、名前がぶつからないようにする。
 use paint_domain::patch::patch_self as patch_self_image;
+
+pub struct PatchExternal<'a> {
+    pub expected_revision: Option<u64>,
+    pub external: &'a Image,
+    pub place: Place,
+    pub region: String,
+}
 
 // patch --from self の頼み方。region は貼る先の範囲の id、offset は (dx, dy)（コピー元 = コピー先 + offset、整数）、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
 pub struct PatchSelf {
@@ -17,6 +30,57 @@ pub struct PatchSelf {
     pub offset: (i32, i32),
     // 貼る範囲の id。持ち主のある文字（String）。
     pub region: String,
+}
+
+pub fn patch_external(
+    store: &mut (impl Store + ProjectReader),
+    request: &PatchExternal<'_>,
+) -> Result<Filled, Error> {
+    let external = request.external;
+    let place = request.place;
+    let hash = blake3_hex(external.pixels());
+    let source = ImageRef {
+        blob: hash.clone(),
+        height: external.height(),
+        width: external.width(),
+    };
+    let target = Target {
+        expected_revision: request.expected_revision,
+        region: &request.region,
+    };
+
+    apply_to_region(
+        store,
+        target,
+        Some(NewBlob {
+            hash: &hash,
+            pixels: external.pixels(),
+        }),
+        |image, mask| patch_external_image(image, mask, external, place).map_err(patch_error),
+        |image, region, seq| LogLine::PatchExternal {
+            image,
+            place,
+            region,
+            seq,
+            source,
+        },
+    )
+}
+
+pub fn patch_external_preview(
+    source: &impl ProjectReader,
+    request: &PatchExternal<'_>,
+) -> Result<RegionPreview, Error> {
+    let target = Target {
+        expected_revision: request.expected_revision,
+        region: &request.region,
+    };
+    let project = source.read_project()?;
+    let preview = preview_in_project(&project, target)?;
+
+    check_place(request.place, project.image.width, project.image.height).map_err(patch_error)?;
+
+    Ok(preview)
 }
 
 /// 範囲の窓に、画像の中の別の場所の画素を重ねて、新しい画像（blob）にする。保存の順番は `record` のとおり（blob → ログ → project.json）。範囲の外とぼかしの外の画素は、8bit で 1 つも変わらない。
@@ -36,6 +100,7 @@ pub fn patch_self(
     apply_to_region(
         store,
         target,
+        None,
         // map_err は、Err の中身だけを別の型に変える。domain の ImageError を、このクレートの Error にする。
         |image, mask| patch_self_image(image, mask, offset).map_err(image_error),
         // ログの行は、パッチの内容（範囲・offset）と、結果の画像・通し番号を持つ。
@@ -63,19 +128,46 @@ pub fn patch_self_preview(
     preview_for_region(source, target)
 }
 
+fn patch_error(error: PatchError) -> Error {
+    match error {
+        PatchError::EmptyPlace => {
+            Error::InvalidInput("--place の幅と高さは 1 以上にしてください".to_string())
+        }
+        PatchError::Image(inner) => image_error(inner),
+        PatchError::OutsidePlace => {
+            Error::InvalidInput("--place が画像と重なりません（貼る先が画像の外です）".to_string())
+        }
+        PatchError::TooLargePlace => Error::InvalidInput(format!(
+            "--place が大きすぎます（幅×高さ×4 は {MAX_BYTES} バイト以下にしてください）"
+        )),
+        PatchError::View(inner) => Error::from(inner),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // テストは、ほんもののファイルを使わず、メモリの偽物（FakeStore）に書く。
-    use super::{PatchSelf, patch_self, patch_self_preview};
+    use super::{
+        PatchExternal, PatchSelf, patch_external, patch_external_preview, patch_self,
+        patch_self_preview,
+    };
     use crate::error::Error;
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
     use paint_domain::hash::blake3_hex;
+    use paint_domain::image::Image;
+    use paint_domain::patch::Place;
     // Cell は、借りたままでも中の値を書き換えられる箱（読む側は &self なので、数えるのに使う）。
     use std::cell::Cell;
 
     // const は、決まった値に名前を付ける。
     const WIDTH: u32 = 8;
     const HEIGHT: u32 = 6;
+    const PLACE: Place = Place {
+        h: 3,
+        w: 3,
+        x: 1,
+        y: 1,
+    };
 
     // 保存の偽物（fill.rs のテストと同じ形）。blob（元の画素）を 1 つ持ち、書かれた blob・行・project と、呼ばれた段の順と、blob を読んだ回数を記録する。
     #[derive(Default)]
@@ -314,5 +406,214 @@ mod tests {
 
         assert!(matches!(result, Err(Error::HashMismatch(_))));
         assert!(store.calls.is_empty());
+    }
+
+    fn external() -> Image {
+        let mut pixels = Vec::new();
+        for index in 0..9_u8 {
+            pixels.extend_from_slice(&[0, 200, 10 * (index + 1), 255]);
+        }
+        Image::new(3, 3, pixels).expect("作れる")
+    }
+
+    fn external_request<'a>(external: &'a Image, region: &str) -> PatchExternal<'a> {
+        PatchExternal {
+            expected_revision: None,
+            external,
+            place: PLACE,
+            region: region.to_string(),
+        }
+    }
+
+    #[test]
+    fn 外部の画像の_blob_を先に書き_結果の_blob_ログ_project_の順に書く() {
+        let mut store = stored();
+        let image = external();
+
+        let done = patch_external(&mut store, &external_request(&image, "r1")).expect("貼れる");
+
+        assert_eq!(store.calls, ["truncate", "blob", "blob", "log", "project"]);
+        assert_eq!(store.put.len(), 2);
+        assert_eq!(store.put[0].0, blake3_hex(image.pixels()));
+        assert_eq!(store.put[0].1, image.pixels());
+        assert_eq!(store.put[1].0, done.blob);
+        let project = store.project.expect("書かれている");
+        assert_eq!((project.last_seq, project.project_revision), (3, 4));
+        assert_eq!(project.image.blob, done.blob);
+    }
+
+    #[test]
+    fn 結果の画素は範囲の窓だけが外部の画素になる() {
+        let mut store = stored();
+        let image = external();
+
+        patch_external(&mut store, &external_request(&image, "r1")).expect("貼れる");
+
+        let pixels = &store.put[1].1;
+        let before = original();
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let at = ((y * WIDTH + x) * 4) as usize;
+                let inside = (1..4).contains(&x) && (1..4).contains(&y);
+                if inside {
+                    let source = (((y - 1) * 3 + (x - 1)) * 4) as usize;
+                    assert_eq!(
+                        pixels[at..at + 4],
+                        image.pixels()[source..source + 4],
+                        "({x}, {y})"
+                    );
+                } else {
+                    assert_eq!(pixels[at..at + 4], before[at..at + 4], "({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ログの行は外部の画像の_blob_と大きさと_place_と結果の画像を持つ() {
+        let mut store = stored();
+        let image = Image::new(4, 2, vec![9; 32]).expect("作れる");
+
+        let done = patch_external(&mut store, &external_request(&image, "r1")).expect("貼れる");
+
+        assert_eq!(
+            store.lines,
+            [LogLine::PatchExternal {
+                image: ImageRef {
+                    blob: done.blob,
+                    height: HEIGHT,
+                    width: WIDTH,
+                },
+                place: PLACE,
+                region: "r1".to_string(),
+                seq: 3,
+                source: ImageRef {
+                    blob: blake3_hex(image.pixels()),
+                    height: 2,
+                    width: 4,
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn 知らない範囲と違う版は何も書かず_blob_も読まない() {
+        let image = external();
+
+        let mut store = stored();
+        let unknown = patch_external(&mut store, &external_request(&image, "r9"));
+        assert!(matches!(unknown, Err(Error::NotFound(_))));
+        assert!(store.calls.is_empty());
+
+        let wrong = PatchExternal {
+            expected_revision: Some(9),
+            ..external_request(&image, "r1")
+        };
+        let stale = patch_external(&mut store, &wrong);
+        assert!(matches!(stale, Err(Error::Conflict(_))));
+        assert!(store.calls.is_empty());
+        assert_eq!(store.blob_reads.get(), 0);
+    }
+
+    #[test]
+    fn 画像と重ならない_place_は入力の誤りで何も書かない() {
+        let image = external();
+
+        for place in [
+            Place {
+                h: 3,
+                w: 3,
+                x: 8,
+                y: 0,
+            },
+            Place {
+                h: 3,
+                w: 3,
+                x: 0,
+                y: -3,
+            },
+            Place {
+                h: 0,
+                w: 3,
+                x: 1,
+                y: 1,
+            },
+            Place {
+                h: 8_192,
+                w: 16_385,
+                x: 1,
+                y: 1,
+            },
+        ] {
+            let mut store = stored();
+            let request = PatchExternal {
+                place,
+                ..external_request(&image, "r1")
+            };
+
+            let result = patch_external(&mut store, &request);
+
+            assert!(matches!(result, Err(Error::InvalidInput(_))), "{place:?}");
+            assert!(store.calls.is_empty(), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn blob_の中身がハッシュと違えば外部の画像も書かない() {
+        let mut store = stored();
+        store.blob[0] ^= 1;
+        let image = external();
+
+        let result = patch_external(&mut store, &external_request(&image, "r1"));
+
+        assert!(matches!(result, Err(Error::HashMismatch(_))));
+        assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    fn 外部のプレビューは_blob_を読まず何も書かずに_bbox_とタイルの数を返す() {
+        let store = stored();
+        let image = external();
+
+        let preview =
+            patch_external_preview(&store, &external_request(&image, "r1")).expect("返る");
+
+        assert_eq!((preview.bbox.x, preview.bbox.y), (1, 1));
+        assert_eq!((preview.bbox.width, preview.bbox.height), (3, 3));
+        assert_eq!(preview.tiles, 1);
+        assert_eq!(store.blob_reads.get(), 0);
+        assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    fn 外部のプレビューも知らない範囲_違う版_重ならない_place_を断る() {
+        let store = stored();
+        let image = external();
+        let stale = PatchExternal {
+            expected_revision: Some(9),
+            ..external_request(&image, "r1")
+        };
+        let outside = PatchExternal {
+            place: Place {
+                h: 3,
+                w: 3,
+                x: 8,
+                y: 0,
+            },
+            ..external_request(&image, "r1")
+        };
+
+        assert!(matches!(
+            patch_external_preview(&store, &external_request(&image, "r9")),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            patch_external_preview(&store, &stale),
+            Err(Error::Conflict(_))
+        ));
+        assert!(matches!(
+            patch_external_preview(&store, &outside),
+            Err(Error::InvalidInput(_))
+        ));
     }
 }
