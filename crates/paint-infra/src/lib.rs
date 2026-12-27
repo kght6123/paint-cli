@@ -5,6 +5,7 @@
 pub mod diffs;
 pub mod fs_io;
 pub mod fs_store;
+// log_json は、再生するログ（log.ndjson）の読み方。
 pub mod log_json;
 pub mod ops_json;
 pub mod png_codec;

@@ -14,6 +14,7 @@ const MAX_OPS_BYTES: u64 = 64 * 1024 * 1024;
 
 // main.rs が読んだ引数。
 pub struct ApplyCommand {
+    // --blobs があれば再生、無ければ操作の実行。
     pub blobs: Option<PathBuf>,
     pub dry_run: bool,
     pub expected_revision: Option<u64>,
@@ -23,6 +24,7 @@ pub struct ApplyCommand {
 pub fn run_apply(command: &ApplyCommand) -> Result<(), Failure> {
     let bytes = read_file_limited(&command.file, MAX_OPS_BYTES)?;
 
+    // &command.blobs を match すると、中身（PathBuf）も借用で受け取る。
     match &command.blobs {
         Some(blobs) => run_replay(command, &bytes, blobs),
         None => run_ops(command, &bytes),
@@ -58,6 +60,7 @@ fn run_write(request: &ApplyRequest) -> Result<(), Failure> {
     Ok(())
 }
 
+// 再生は空の場所で行うので、比べる版が無い。--blobs の相対パスは、いまのフォルダが基準（そのまま開けばそうなる）。
 fn run_replay(command: &ApplyCommand, bytes: &[u8], blobs: &Path) -> Result<(), Failure> {
     if command.expected_revision.is_some() {
         return Err(Failure::Usage(
@@ -67,6 +70,7 @@ fn run_replay(command: &ApplyCommand, bytes: &[u8], blobs: &Path) -> Result<(), 
     let log = parse_log(bytes)?;
     let source = FsBlobs::open(blobs)?;
     let request = ReplayRequest {
+        // env! は、ビルドのときの環境変数を文字にするマクロ。ここは Cargo.toml の version。
         app_version: env!("CARGO_PKG_VERSION"),
         log: &log,
     };
@@ -79,6 +83,7 @@ fn run_replay(command: &ApplyCommand, bytes: &[u8], blobs: &Path) -> Result<(), 
     }
 }
 
+// '_ は、借りる長さをコンパイラに任せる書き方。
 fn run_replay_preview(source: &FsBlobs, request: &ReplayRequest<'_>) -> Result<(), Failure> {
     let replayed = replay_preview(source, request)?;
     let line = preview_line(&replayed.applied);
@@ -86,6 +91,7 @@ fn run_replay_preview(source: &FsBlobs, request: &ReplayRequest<'_>) -> Result<(
     Ok(())
 }
 
+// FsStore::create は、一時フォルダに組み立てる。失敗して抜けると、フォルダごと消えて .paint は残らない。
 fn run_replay_write(source: &FsBlobs, request: &ReplayRequest<'_>) -> Result<(), Failure> {
     let mut store = FsStore::create(Path::new("."))?;
     let replayed = replay(&mut store, source, request)?;
@@ -94,6 +100,7 @@ fn run_replay_write(source: &FsBlobs, request: &ReplayRequest<'_>) -> Result<(),
     Ok(())
 }
 
+// apply の出力に、再生だけの項目を足す。mut な引数は、受け取った値を書き換えられる。
 fn replay_line(mut line: Value, replayed: &Replayed, request: &ReplayRequest<'_>) -> Value {
     let warnings: Vec<Value> = replayed
         .warnings

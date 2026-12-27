@@ -116,6 +116,7 @@ enum Command {
 // file は名前なしの位置で受け取る（paint apply ops.ndjson）。
 struct ApplyArgs {
     #[arg(long)]
+    // --blobs があると、file を再生するログとして読む。
     blobs: Option<PathBuf>,
     #[arg(long)]
     dry_run: bool,

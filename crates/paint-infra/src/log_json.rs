@@ -1,3 +1,4 @@
+// log.ndjson を読んで、再生する形にする。行の読み方の部品は ops_json.rs と同じ。
 use crate::ops_json::{Fields, known, line_error, member, object, object_line, parse_op, text};
 use paint_usecase::apply::ApplyError;
 use paint_usecase::op::Op;
@@ -5,8 +6,13 @@ use paint_usecase::replay::{LoggedInit, LoggedOp, ReplayLog};
 use paint_usecase::store::{FORMAT_VERSION, ImageRef};
 use serde_json::Value;
 
+/// 再生するログを読む。1 行目はヘッダ、2 行目は init、そのあとは通し番号の続く操作の行。改行で終わらない最後の行は、書きかけ（未確定）として飛ばす。
+/// # Errors
+/// ヘッダや init の行が無い、行が読めない、知らない op や項目がある、通し番号が続かないとき（2。`line` はその行）。
 pub fn parse_log(bytes: &[u8]) -> Result<ReplayLog, ApplyError> {
+    // split_inclusive は、区切り（改行）を行の末尾に残して分ける。
     let mut lines: Vec<&[u8]> = bytes.split_inclusive(|byte| *byte == b'\n').collect();
+    // pop_if は、最後の要素が条件に合うときだけ取り出す。b"\n" はバイトの並び。
     let partial = lines.pop_if(|line| !line.ends_with(b"\n"));
     let skipped_line = partial.map(|_| lines.len() + 1);
     let input_blake3 = header_line(lines.first()).map_err(|reason| line_error(1, reason))?;
@@ -14,6 +20,7 @@ pub fn parse_log(bytes: &[u8]) -> Result<ReplayLog, ApplyError> {
     let ops = lines
         .iter()
         .enumerate()
+        // skip(2) は先頭の 2 つ（ヘッダと init）を飛ばす。enumerate の番号は飛ばしたあとも元のまま。
         .skip(2)
         .map(|(index, line)| op_line(index, line).map_err(|reason| line_error(index + 1, reason)))
         .collect::<Result<_, _>>()?;
@@ -26,10 +33,12 @@ pub fn parse_log(bytes: &[u8]) -> Result<ReplayLog, ApplyError> {
     })
 }
 
+// &&[u8] は、行の借用の借用（Vec の要素を借りたもの）。
 fn header_line(line: Option<&&[u8]>) -> Result<String, String> {
     let line = line.ok_or_else(|| "ログにヘッダの行がありません".to_string())?;
     let all = object_line(line)?;
     let fields = known(&all, &["type", "format", "app_version", "input_blake3"])?;
+    // is_none_or は「無いか、条件を満たす」。
     if fields.get("type").is_none_or(|kind| kind != "header") {
         return Err("1 行目はヘッダ（type が header）にしてください".to_string());
     }
@@ -43,6 +52,7 @@ fn header_line(line: Option<&&[u8]>) -> Result<String, String> {
     text(fields, "input_blake3")
 }
 
+// 2 行目は、通し番号 1 の init の行。
 fn init_line(line: Option<&&[u8]>) -> Result<LoggedInit, String> {
     let line = line.ok_or_else(|| "ログに init の行がありません".to_string())?;
     let all = numbered_fields(line, 1)?;
@@ -57,9 +67,11 @@ fn init_line(line: Option<&&[u8]>) -> Result<LoggedInit, String> {
     })
 }
 
+// 操作の行は、seq と image を除くと ops.ndjson の 1 行と同じ形なので、同じ parse_op で読む。
 fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
     let seq = u64::try_from(index).map_err(|error| error.to_string())?;
     let all = numbered_fields(line, seq)?;
+    // JSON の表は書き換えず、要る項目だけを複製して新しい表を作る。
     let rest: Fields = all
         .iter()
         .filter(|(name, _)| *name != "seq" && *name != "image")
@@ -76,6 +88,7 @@ fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
     })
 }
 
+// 通し番号は行の順に 1 ずつ増える。抜けや入れ替わりは、壊れたログとして断る。
 fn numbered_fields(line: &[u8], seq: u64) -> Result<Fields, String> {
     let fields = object_line(line)?;
     if fields.get("type").is_none_or(|kind| kind != "op") {
@@ -90,6 +103,7 @@ fn numbered_fields(line: &[u8], seq: u64) -> Result<Fields, String> {
     Ok(fields)
 }
 
+// region_add は画像を変えないので、行に image が無い。
 fn logged_image(fields: &Fields, op: &Op) -> Result<Option<ImageRef>, String> {
     if matches!(op, Op::RegionAdd { .. }) {
         return known(fields, &["type", "seq", "op", "region"]).map(|_| None);
@@ -98,6 +112,7 @@ fn logged_image(fields: &Fields, op: &Op) -> Result<Option<ImageRef>, String> {
     image(fields).map(Some)
 }
 
+// image は、blob の名前と大きさ。
 fn image(fields: &Fields) -> Result<ImageRef, String> {
     let image = known(object(fields, "image")?, &["blob", "width", "height"])?;
 
@@ -148,6 +163,7 @@ mod tests {
     #[test]
     fn 壊れたログは行番号つきの引数エラーになる() {
         let no_image = r#"{"type":"op","seq":2,"op":"checkpoint","id":"cp-0001","name":null}"#;
+        // replace は、合う部分を置きかえた新しい文字を作る。
         let extra = ADD.replace("\"seq\":3", "\"seq\":2,\"image\":{}");
         let cases: [(String, usize); 10] = [
             (String::new(), 1),

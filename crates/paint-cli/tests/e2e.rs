@@ -4389,6 +4389,7 @@ fn apply_がログを足して_project_json_を書く前に止まっても次の
     assert_eq!(project_snapshot(&dir), project_snapshot(&clean));
 }
 
+// 元のプロジェクトをコマンドで作り、そのログを、空のフォルダに log.ndjson として置く。返すのは (元, 空) の 2 つ。
 fn original_and_empty(label: &str) -> (Workdir, Workdir) {
     let original = Workdir::new(&format!("{label}_original"));
     let empty = Workdir::new(&format!("{label}_empty"));
@@ -4399,15 +4400,18 @@ fn original_and_empty(label: &str) -> (Workdir, Workdir) {
     (original, empty)
 }
 
+// --blobs に渡す相対パス。空のフォルダ（いまのフォルダ）から、元のフォルダの blobs を指す。
 fn relative_blobs(original: &Workdir) -> String {
     let name = original.path.file_name().unwrap_or_default();
     format!("../{}/.paint/blobs", name.to_string_lossy())
 }
 
+// [&str; 4] は、文字の借用 4 つの配列。
 fn replay_args(blobs: &str) -> [&str; 4] {
     ["apply", "log.ndjson", "--blobs", blobs]
 }
 
+// ログの行にある blob の名前を取り出す。
 fn logged_blob(dir: &Workdir, op: &str, field: &str) -> String {
     log_lines(dir)
         .iter()
@@ -4554,6 +4558,7 @@ fn 再生は作成済みの場所と版の指定と無い_blobs_と_blobs_の付
 
     ran(&empty, &replay_args(&blobs));
     let done = snapshot(&empty.path);
+    // &[][..] は、空の並び。[a, b].concat() は、2 つの並びをつないだ Vec を作る。
     for extra in [&[][..], &["--dry-run"]] {
         let args = [&replay_args(&blobs)[..], extra].concat();
         assert_eq!(empty.paint(&args).status.code(), Some(4), "{args:?}");

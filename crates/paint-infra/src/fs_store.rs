@@ -23,6 +23,7 @@ pub struct FsReader {
     _lock: File,
 }
 
+// --blobs で渡した場所。読むだけで、ロックもかけず、何も書かない。
 pub struct FsBlobs {
     dir: PathBuf,
 }
@@ -77,7 +78,11 @@ impl FsStore {
     }
 }
 
+// 開くときに、フォルダがあるかだけを確かめる。
 impl FsBlobs {
+    /// --blobs の場所を開く。読むだけで、何も書かない。
+    /// # Errors
+    /// フォルダが無いとき（`Error::NotFound`）。
     pub fn open(dir: &Path) -> Result<Self, Error> {
         if !dir.is_dir() {
             return Err(Error::NotFound(format!(
@@ -92,6 +97,7 @@ impl FsBlobs {
     }
 }
 
+// .paint/blobs と同じ読み方（リンクは読まない、大きさの上限まで）。ハッシュは、使う側（usecase）が確かめる。
 impl BlobSource for FsBlobs {
     fn read_source(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
         let path = self.dir.join(hash_name(hash)?);
@@ -229,6 +235,9 @@ impl Store for FsStore {
     }
 }
 
+/// 新しいプロジェクトを作れる場所か（.paint がまだ無いか）だけを確かめる。
+/// # Errors
+/// すでに .paint があるとき（`Error::Conflict`）。
 pub fn ensure_new_project(project_dir: &Path) -> Result<(), Error> {
     ensure_absent(&project_dir.join(".paint"))
 }
@@ -323,6 +332,7 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
     Ok(dir.join("blobs").join(hash_name(hash)?))
 }
 
+// ハッシュの形の名前だけを通す。.paint の blob と --blobs の blob の両方で使う。
 fn hash_name(hash: &str) -> Result<&str, Error> {
     // && は「かつ」。bytes() は文字をバイトにして並べ、all(条件) は全部が条件を満たすか。is_ascii_hexdigit は 0-9 a-f A-F か。
     // matches!(値, 形) は、値がその形かを返す。b'0'..=b'9' は、文字 0 から 9 までの範囲（バイトで書く）。| は「または」。大文字の A-F は入れない。

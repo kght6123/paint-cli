@@ -51,6 +51,7 @@ pub(crate) fn object_line(line: &[u8]) -> Result<Fields, String> {
 // op の名前で、読み方を選ぶ。
 pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
     // is_some_and は「あって、条件も満たす」。type は省いてもよい。
+    // ログを --blobs なしで渡したときは、直し方を出す。
     if fields.get("type").is_some_and(|kind| kind == "header") {
         return Err("ログを再生するには --blobs を付けてください".to_string());
     }
