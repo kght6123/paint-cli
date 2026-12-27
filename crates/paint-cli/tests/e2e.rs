@@ -3084,6 +3084,106 @@ fn patch_external_は_png_の誤りと_place_の誤りを断り何も書かな�
 }
 
 #[test]
+fn patch_external_は縮小の倍率が上限を超えると断り何も書かない() {
+    let dir = Workdir::new("patch_external_shrink");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "wide64.png", 64, 1);
+    write_external(&dir, "wide65.png", 65, 1);
+    write_external(&dir, "tall65.png", 1, 65);
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        for (path, code) in [("wide65.png", 2), ("tall65.png", 2)] {
+            let mut args = vec![
+                "patch", "--region", "r1", "--from", "external", "--path", path, "--place",
+                "10,8,1,1",
+            ];
+            args.extend_from_slice(extra);
+
+            let output = dir.paint(&args);
+
+            assert_eq!(output.status.code(), Some(code), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+            assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
+        }
+    }
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "wide64.png",
+        "--place",
+        "10,8,1,1",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn patch_external_は復号後の大きさが上限を超えると断り何も書かない() {
+    let dir = Workdir::new("patch_external_huge");
+    init_opaque_with_region(&dir, "0");
+    write_png_sized(
+        &dir.file("huge.png"),
+        4_097,
+        4_096,
+        &vec![0; 4_097 * 4_096 * 4],
+    );
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec![
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "external",
+            "--path",
+            "huge.png",
+            "--place",
+            "0,0,4097,4096",
+        ];
+        args.extend_from_slice(extra);
+
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+        assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
+    }
+}
+
+#[test]
+fn patch_external_は外部の画像と結果が同じ画素でも貼れる() {
+    let dir = Workdir::new("patch_external_same_blob");
+    init_opaque_with_region(&dir, "0");
+    let blobs = dir.file(".paint/blobs");
+    let count_before = fs::read_dir(&blobs).expect("読める").count();
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "in.png",
+        "--place",
+        "0,0,40,30",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(fs::read_dir(&blobs).expect("読める").count(), count_before);
+    assert!(blobs.join(line["blob"].as_str().expect("文字列")).is_file());
+}
+
+#[test]
 // 知らない範囲は終了コード 3、--expected-revision の違いは 4。どちらも dry-run でも同じで、何も書かない。合う版なら通る。
 fn patch_external_は知らない範囲と違う版を断り何も書かない() {
     let dir = Workdir::new("patch_external_reject");

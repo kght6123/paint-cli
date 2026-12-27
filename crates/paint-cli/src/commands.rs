@@ -8,11 +8,11 @@ use paint_infra::views::view_json;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::codec::ImageCodec;
 // 出力先の誤りを、paint-usecase の Error（入力の誤り）にするために使う。
-use paint_usecase::MAX_BYTES;
 use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
 use paint_usecase::init::init;
+use paint_usecase::{MAX_BYTES, MAX_EXTERNAL_BYTES};
 // patch のユースケースと、頼み方の型。self（PatchSelf）と external（PatchExternal、本番と dry-run）。
 use paint_usecase::patch::{
     PatchExternal, PatchSelf, patch_external, patch_external_preview, patch_self,
@@ -436,6 +436,12 @@ fn run_patch_self_write(request: &PatchSelf) -> Result<(), Failure> {
     Ok(())
 }
 
+fn external_input_bytes() -> u64 {
+    u64::try_from(MAX_EXTERNAL_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(2)
+}
+
 // paint patch --region r1 --from external --path PNG --place x,y,w,h [--dry-run] [--expected-revision N]: 外部の PNG を place の大きさに拡大・縮小して、範囲の窓に重ねる。PNG は、復号した画素を .paint/blobs に写す（元のパスは、ログにも project.json にも残さない）。
 // --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。PNG の読み込みと place の確かめは、本番と同じ。
 // # Errors
@@ -452,10 +458,8 @@ pub fn run_patch_external(
     expected_revision: Option<u64>,
     dry_run: bool,
 ) -> Result<(), Failure> {
-    // init と同じ上限（max_input_bytes）で読む。無ければ「対象なし」（3）。
-    let bytes = read_file_limited(path, max_input_bytes())?;
-    // PNG として読めなければ、入力の誤り（2）。復号した画素の大きさにも上限がある（MAX_BYTES）。
-    let external = PngCodec.decode(&bytes)?;
+    let bytes = read_file_limited(path, external_input_bytes())?;
+    let external = PngCodec.decode_within(&bytes, MAX_EXTERNAL_BYTES)?;
     // 借りた画像（&external）と、place・範囲・期待する版をまとめた頼み方。external は、この関数が持ち主で、request が借りている間は消えない。
     let request = PatchExternal {
         expected_revision,
@@ -562,9 +566,10 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::{
-        Polygon, fill_line, init_line, max_input_bytes, parse_bbox, parse_offset, parse_place,
-        parse_point, parse_polygon, parse_rgba, parse_sampling, patch_external_line,
-        patch_self_line, pick_line, region_added_line, region_preview_line, round6,
+        Polygon, external_input_bytes, fill_line, init_line, max_input_bytes, parse_bbox,
+        parse_offset, parse_place, parse_point, parse_polygon, parse_rgba, parse_sampling,
+        patch_external_line, patch_self_line, pick_line, region_added_line, region_preview_line,
+        round6,
     };
     use paint_usecase::Picked;
     use paint_usecase::fill::{Fill, Filled};
@@ -582,6 +587,11 @@ mod tests {
     // 536_870_912 は 512 × 1024 × 1024。
     fn 入力の上限は画素列の上限と同じ値から作る() {
         assert_eq!(max_input_bytes(), 536_870_912);
+    }
+
+    #[test]
+    fn 外部の_png_ファイルの上限は復号後の上限の_2_倍() {
+        assert_eq!(external_input_bytes(), 134_217_728);
     }
 
     #[test]
