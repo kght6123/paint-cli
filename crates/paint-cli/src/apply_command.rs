@@ -6,6 +6,7 @@ use paint_infra::log_json::parse_log;
 use paint_infra::ops_json::parse_ops;
 use paint_usecase::apply::{Applied, ApplyRequest, Step, apply, apply_preview};
 use paint_usecase::replay::{ReplayRequest, Replayed, replay, replay_preview};
+use paint_usecase::store::ImageRef;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -109,8 +110,8 @@ fn replay_line(mut line: Value, replayed: &Replayed, request: &ReplayRequest<'_>
             json!({
                 "line": warning.line,
                 "seq": warning.seq,
-                "expected": warning.expected,
-                "actual": warning.actual,
+                "expected": image_json(&warning.expected),
+                "actual": image_json(&warning.actual),
             })
         })
         .collect();
@@ -119,6 +120,10 @@ fn replay_line(mut line: Value, replayed: &Replayed, request: &ReplayRequest<'_>
     line["warnings"] = json!(warnings);
     line["skipped_line"] = json!(request.log.skipped_line);
     line
+}
+
+fn image_json(image: &ImageRef) -> Value {
+    json!({ "blob": image.blob, "width": image.width, "height": image.height })
 }
 
 // 操作ごとの行番号・名前・採番した id。&[Step] は、並びを借りたもの。

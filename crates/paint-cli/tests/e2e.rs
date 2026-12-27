@@ -4522,8 +4522,14 @@ fn 再生は画素のハッシュが違えば警告し_書きかけの最後の�
 
     let line = ran(&empty, &replay_args(&blobs));
 
-    assert_eq!(line["warnings"][0]["expected"], "0".repeat(64));
-    assert_eq!(line["warnings"][0]["actual"], actual);
+    assert_eq!(
+        line["warnings"][0]["expected"],
+        serde_json::json!({"blob": "0".repeat(64), "width": 4, "height": 3})
+    );
+    assert_eq!(
+        line["warnings"][0]["actual"],
+        serde_json::json!({"blob": actual, "width": 4, "height": 3})
+    );
     assert_eq!(line["warnings"][0]["line"], 5);
     assert_eq!(line["warnings"].as_array().map(Vec::len), Some(1));
     assert_eq!(line["skipped_line"], 11);
