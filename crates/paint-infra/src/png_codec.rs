@@ -17,6 +17,7 @@ pub struct PngCodec;
 impl ImageCodec for PngCodec {
     // PNG のバイト列を、straight alpha の sRGB 8bit RGBA の画像にする。
     fn decode(&self, bytes: &[u8]) -> Result<Image, Error> {
+        // 上限は init の画像と同じ MAX_BYTES。
         self.decode_within(bytes, MAX_BYTES)
     }
 
@@ -35,10 +36,13 @@ impl ImageCodec for PngCodec {
     }
 }
 
+// impl は、型に直接つける関数（メソッド）の定義。trait ではなく、PngCodec 自身の関数。
 impl PngCodec {
+    // decode と同じ。ただし、最終的な画像（幅×高さ×4 バイト）の上限を max_rgba にする。外部の画像のように、init の画像（MAX_BYTES）より小さい上限で、確保の前に断りたいときに使う。
     /// # Errors
     /// PNG として読めないとき、画像が大きすぎるとき（どちらも入力の誤り）。
     pub fn decode_within(&self, bytes: &[u8], max_rgba: usize) -> Result<Image, Error> {
+        // PNG の読み手を開く（形が壊れていれば入力の誤り。? はその誤りで関数を終える）。
         let mut reader = open_reader(bytes)?;
         // 読む前に、大きさを2つの面で確かめる（下の buffer_size）。
         let size = buffer_size(&reader, max_rgba)?;
@@ -87,11 +91,13 @@ fn open_reader(bytes: &[u8]) -> Result<Reader<Cursor<&[u8]>>, Error> {
 // 読み込む前に、大きさが上限以内かを確かめる。確かめるのは2つ。
 // 1つめは、最終的な画像（幅×高さ×4 バイトの RGBA）。1ビットのグレーのように、元の PNG は小さくても、広げると 32 倍になる画像を、広げる前に断る。
 // 2つめは、png が画素を書き出すときの入れ物の大きさ（output_buffer_size。大きすぎて数えられなければ None）。
+// max_rgba は、最終的な画像（RGBA）の上限（バイト）。
 fn buffer_size(reader: &Reader<Cursor<&[u8]>>, max_rgba: usize) -> Result<usize, Error> {
     let info = reader.info();
     // byte_len は、幅×高さ×4（Result）。.ok() で失敗を None にし、filter で上限を超えたら None、ok_or_else で None をエラーに変える。
     Image::byte_len(info.width, info.height)
         .ok()
+        // 上限は引数の max_rgba（以下なら通す）。
         .filter(|&rgba| rgba <= max_rgba)
         .ok_or_else(too_large)?;
     reader
@@ -414,16 +420,20 @@ mod tests {
         encoder.set_color(ColorType::Rgba);
         encoder.set_depth(BitDepth::Eight);
         let mut writer = encoder.write_header().expect("書ける");
+        // [7; 24] は、7 を 24 個並べた配列（3×2 画素 × 4 バイト）。
         writer.write_image_data(&[7; 24]).expect("書ける");
         writer.finish().expect("書ける");
 
+        // 3×2×4 = 24 バイト。上限 24 は通り、23 は断る（init と同じ MAX_BYTES の decode は、どちらも通る）。
         assert!(PngCodec.decode_within(&bytes, 24).is_ok());
+        // 23 バイトの上限では断る（画像は 24 バイト）。
         let result = PngCodec.decode_within(&bytes, 23);
 
         let Err(Error::InvalidInput(message)) = result else {
             panic!("入力の誤りになるはずです: {result:?}");
         };
         assert!(message.contains("大きすぎ"), "{message}");
+        // MAX_BYTES の decode なら通る。
         assert!(PngCodec.decode(&bytes).is_ok());
     }
 }

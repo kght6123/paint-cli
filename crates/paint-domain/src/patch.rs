@@ -10,7 +10,9 @@ use crate::region::Mask;
 // 拡大・縮小の部品は、view と同じものを使う（Lanczos の resample と、その計画 ViewPlan・切り出し範囲 Bbox）。
 use crate::view::{Bbox, ViewError, ViewPlan, resample_window};
 
+// 外部の画像の大きさ（復号したあとの画素列、幅×高さ×4）の上限。64MiB（4096×4096 画素）。これより大きい画像は、貼る前に断る。
 pub const MAX_EXTERNAL_BYTES: usize = 64 * 1024 * 1024;
+// 縮小の倍率の上限。外部の画像の幅（高さ）が、place の幅（高さ）の 64 倍までなら通す。Lanczos は、縮小するほど窓が倍率に比例して広がり、画素ごとに混ぜる数が増えるので、極端な縮小を断る。
 pub const MAX_SHRINK: u32 = 64;
 
 // 外部の画像を貼る長方形（コピー先）。x, y は左上（画像からはみ出す負の値もよい）、w, h は幅と高さ（1 以上）。
@@ -30,11 +32,13 @@ pub struct Place {
 // enum は、「どれか 1 つ」を表す型。形（バリアント）ごとに、理由を分ける。
 pub enum PatchError {
     EmptyPlace,
+    // 外部の画像が、MAX_EXTERNAL_BYTES より大きい。
     ExternalTooLarge,
     // Image(ImageError) のように、中に値を持つ形もある。画像を作れなかったときの誤りを包む。
     Image(ImageError),
     OutsidePlace,
     TooLargePlace,
+    // 縮小の倍率が、MAX_SHRINK より大きい。
     TooMuchShrink,
     // 拡大・縮小（resample）が返す誤りを包む。
     View(ViewError),
@@ -97,12 +101,16 @@ pub fn patch_external(
     // Place は Copy なので、借りずにそのまま渡せる。
     place: Place,
 ) -> Result<Image, PatchError> {
+    // place・外部の画像の大きさ・縮小の倍率を確かめる（dry-run と同じ確かめ）。
     let place = check_patch_external(external, place, image.width(), image.height())?;
     // 外部の画像全体を place の大きさにする計画。
     let plan = plan_for(external, place);
+    // 作る窓。place と、画像と、マスクの窓の 3 つが重なる長方形。重なりが無ければ（マスクが画像の外など）、何も貼らず、画像をそのまま返す。
     let Some((window, output)) = window_of(image, mask, place) else {
+        // 窓が無いときは、画像をそのまま返す（clone は複製）。
         return Ok(image.clone());
     };
+    // 拡大・縮小した外部の画像のうち、窓の分だけを作る（Lanczos に固定。view の --sampling のような選択肢は無い）。place が巨大でも、窓の分しか確保しない。map_err(PatchError::View) は、ViewError を PatchError::View に包む（形の名前を関数として渡せる）。
     let scaled = resample_window(external, &plan, output).map_err(PatchError::View)?;
 
     // |x, y| ... は、位置から重ねる画素を返すクロージャ。窓の外は None を返すので、マスクが 1 でも触れない。最後の式なので、これが戻り値。
@@ -147,47 +155,73 @@ pub fn check_place(place: Place, width: u32, height: u32) -> Result<Place, Patch
     Ok(place)
 }
 
+// place（check_place）と、外部の画像の大きさと縮小の倍率を確かめる。確かめた place を返す。dry-run も本番も、これを通る。
 /// # Errors
 /// `check_place` の誤りに加えて、外部の画像が `MAX_EXTERNAL_BYTES` より大きい（ExternalTooLarge）、縮小の倍率が `MAX_SHRINK` より大きい（TooMuchShrink）。
 pub fn check_patch_external(
+    // 外部の画像（借りる）。
     external: &Image,
     place: Place,
+    // 画像の幅。
     width: u32,
+    // 画像の高さ。
     height: u32,
 ) -> Result<Place, PatchError> {
     let place = check_place(place, width, height)?;
+    // 外部の画像の大きさ（バイト）。上限を超えていれば、倍率の計算より前に断る。
     let too_large = external.pixels().len() > MAX_EXTERNAL_BYTES;
+    // 縮小の倍率。外部の幅（高さ）が、place の幅（高さ）の MAX_SHRINK 倍を超えるか。u64 に広げて掛ける（あふれない）。
     let too_wide = u64::from(external.width()) > u64::from(place.w) * u64::from(MAX_SHRINK);
+    // 高さも同じ。
     let too_tall = u64::from(external.height()) > u64::from(place.h) * u64::from(MAX_SHRINK);
 
+    // if は、条件が true のときだけ中を実行する。大きすぎれば、誤りを返して終わる。
     if too_large {
+        // return は、関数をここで終える。Err は失敗を表す。
         return Err(PatchError::ExternalTooLarge);
     }
+    // || は「または」。幅か高さのどちらかが倍率を超えたとき。
     if too_wide || too_tall {
+        // 縮小しすぎの誤りを返す。
         return Err(PatchError::TooMuchShrink);
     }
 
+    // 確かめた place を、成功として返す（最後の式なので ; は付けない）。
     Ok(place)
 }
 
+// place と、画像と、マスクの窓の 3 つが重なる長方形を、(画像の座標, place の左上が原点の座標) の 2 通りで返す。重なりが無ければ None。i64 に広げて比べる（place の x, y は負もある）。
 fn window_of(image: &Image, mask: &Mask, place: Place) -> Option<(Bbox, Bbox)> {
+    // マスクの 0 でない範囲。? は、None（範囲が無い）ならこの関数も None で終える。
     let bounds = mask.bounds()?;
+    // i64 に広げて計算する（place.x は負もあり、足してもあふれない）。max は大きい方で、窓の左端は place とマスクの範囲の右寄りの方。
     let left = i64::from(place.x).max(i64::from(bounds.x));
+    // 上端も同じ。
     let top = i64::from(place.y).max(i64::from(bounds.y));
+    // min は小さい方。右と下は、place の端・マスクの窓の端・画像の端のうち、一番内側。
     let right = (i64::from(place.x) + i64::from(place.w))
+        // min は小さい方。右端は、マスクの範囲の右端より内側。
         .min(i64::from(bounds.x) + i64::from(bounds.width))
+        // 画像の右端より内側。
         .min(i64::from(image.width()));
+    // 下端も同じ。place の下端と、
     let bottom = (i64::from(place.y) + i64::from(place.h))
+        // マスクの範囲の下端と、
         .min(i64::from(bounds.y) + i64::from(bounds.height))
+        // 画像の下端の、いちばん小さいもの。
         .min(i64::from(image.height()));
+    // try_from は、負だと失敗する変換。ok() で失敗を None にし、filter で 0 以下も None にする。? で None なら重なりなしとして終える。
     let width = u32::try_from(right - left).ok().filter(|&w| w > 0)?;
+    // 高さも同じ。
     let height = u32::try_from(bottom - top).ok().filter(|&h| h > 0)?;
+    // 窓を、画像の座標で表したもの。
     let on_image = Bbox {
         h: height,
         w: width,
         x: u32::try_from(left).ok()?,
         y: u32::try_from(top).ok()?,
     };
+    // 窓を、place の左上を原点にした座標で表したもの（外部の画像を作る範囲）。
     let on_place = Bbox {
         h: height,
         w: width,
@@ -195,6 +229,7 @@ fn window_of(image: &Image, mask: &Mask, place: Place) -> Option<(Bbox, Bbox)> {
         y: u32::try_from(top - i64::from(place.y)).ok()?,
     };
 
+    // 2 つの窓を、組にして返す。
     Some((on_image, on_place))
 }
 
@@ -217,7 +252,9 @@ fn plan_for(external: &Image, place: Place) -> ViewPlan {
     }
 }
 
+// 画像の画素 (x, y) に重ねる、拡大・縮小した外部の画素。scaled は、窓（画像の座標の長方形）の分だけの画像。窓の外なら None。
 fn placed_pixel(scaled: &Image, window: Bbox, x: u32, y: u32) -> Option<Rgba> {
+    // checked_sub は、引き算が負になるときは None（u32 は負にならない）。画像の座標から窓の左上を引くと、scaled の中の座標になる。
     let px = x.checked_sub(window.x)?;
     // y も同じ。
     let py = y.checked_sub(window.y)?;
@@ -377,6 +414,7 @@ mod tests {
         // コピー先 (0, 0)・(2, 0) のコピー元 (4, 0)・(6, 0) は不透明（そのまま写る）。(1, 0)・(3, 0) のコピー元は透明（触れない）。
         assert_eq!(pixel(&patched, 0, 0), pixel(&image, 4, 0));
         assert_eq!(pixel(&patched, 2, 0), pixel(&image, 6, 0));
+        // 重ならない画素は、元のまま。
         assert_eq!(pixel(&patched, 1, 0), pixel(&image, 1, 0));
         assert_eq!(pixel(&patched, 3, 0), pixel(&image, 3, 0));
     }
@@ -697,16 +735,22 @@ mod tests {
         assert!(at(16_384, 8_192, 0, 0).is_ok());
     }
 
+    // 拡大・縮小を全体で作ってから、画像の座標に合わせて切り出す、もとのやり方。窓だけ作る patch_external の期待値にする。
+    // テスト用の、昔の作り方（place 全体を作ってから、窓を切り出す）。窓だけの作り方と、画素が同じになるかの比べに使う。
     fn patch_with_full_resample(
         image: &Image,
         mask: &Mask,
         external: &Image,
         place: Place,
     ) -> Image {
+        // place 全体の大きさの外部の画像を作る。
         let full = scaled(external, place.w, place.h);
         composite(image, mask, |x, y| {
+            // 画像の座標から place の左上を引く。負なら None（place の外）。
             let px = u32::try_from(i64::from(x) - i64::from(place.x)).ok()?;
+            // y も同じ。
             let py = u32::try_from(i64::from(y) - i64::from(place.y)).ok()?;
+            // place の中だけ、画素を Some にする（then は、true のときだけ値を作る）。
             (px < place.w && py < place.h).then(|| pixel(&full, px, py))
         })
         .expect("作れる")
@@ -714,6 +758,7 @@ mod tests {
 
     #[test]
     fn 窓だけ作った結果は全体を作って切り出した結果と画素が完全に同じになる() {
+        // 半透明の画素を含む画像・外部の画像と、ぼかしのある範囲。place は、拡大・縮小・等倍・横だけ縮小、画像の内側・左上にはみ出す・右下にはみ出す、窓より小さい・大きい、を組み合わせる。
         let image = patterned(30, 20, [255, 128, 1, 200]);
         let mask = square(6.0, 4.0, 22.5, 15.5, 1.5, 30, 20);
         let external = patterned(9, 7, [255, 90, 255, 30]);
@@ -762,10 +807,13 @@ mod tests {
             },
         ];
 
+        // for は、places の要素を 1 つずつ place に入れて繰り返す。
         for place in places {
             let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
 
+            // 全体を作って切り出した結果（期待）。
             let expected = patch_with_full_resample(&image, &mask, &external, place);
+            // 窓だけ作った結果と、全体を作った結果が、画素まで等しい。失敗したときは place を表示する。
             assert_eq!(patched, expected, "{place:?}");
         }
     }
@@ -775,6 +823,7 @@ mod tests {
         let image = opaque(8, 6);
         let mask = square(0.0, 0.0, 8.0, 6.0, 0.0, 8, 6);
         let external = external_image(2, 2, 255);
+        // place は 16384×8192（上限ちょうど、画素列 512MiB）。画像とは左上の 1 画素だけが重なる。全体を作れば、512MiB を確保して何秒もかかる。
         let place = Place {
             h: 8_192,
             w: 16_384,
@@ -784,27 +833,41 @@ mod tests {
 
         let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
 
+        // 重なった 1 画素だけが外部の画素になる（place の右下の角なので、外部の右下の画素 (40, 40, 200) にほぼ等しい。端の画素の混ざり方で、数だけずれる）。残りは元のまま。
         let corner = pixel(&patched, 0, 0);
+        // abs_diff は差の絶対値。許す誤差は 4。
         assert!(corner[0].abs_diff(40) <= 4 && corner[1].abs_diff(40) <= 4);
         assert_eq!((corner[2], corner[3]), (200, 255));
         assert_eq!(pixel(&patched, 1, 0), pixel(&image, 1, 0));
+        // 縦の隣も、元のまま。
         assert_eq!(pixel(&patched, 0, 1), pixel(&image, 0, 1));
     }
 
     #[test]
     fn 外部の画像の大きさと縮小の倍率の上限() {
         let place = |w, h| Place { h, w, x: 0, y: 0 };
+        // check は、外部の画像と place の大きさを、8×6 の画像に対して確かめるクロージャ。
         let check = |external: &Image, w, h| check_patch_external(external, place(w, h), 8, 6);
+        // flat は、全部 0 の w×h の画像を作るクロージャ。
         let flat = |w, h| Image::new(w, h, vec![0; (w * h * 4) as usize]).expect("作れる");
 
+        // 縮小は、幅も高さも MAX_SHRINK（64）倍まで。ちょうど 64 倍は通り、65 倍は断る。
         assert!(check(&flat(64, 64), 1, 1).is_ok());
+        // 幅が 65 倍なら断る（上限は 64 倍）。
         assert_eq!(check(&flat(65, 1), 1, 1), Err(PatchError::TooMuchShrink));
+        // 高さが 65 倍でも断る。
         assert_eq!(check(&flat(1, 65), 1, 1), Err(PatchError::TooMuchShrink));
+        // 幅が 65 倍（130÷2）なら、高さが 2 倍でも断る。
         assert_eq!(check(&flat(130, 10), 2, 5), Err(PatchError::TooMuchShrink));
+        // 幅がちょうど 64 倍（128÷2）なら通る。
         assert!(check(&flat(128, 10), 2, 5).is_ok());
+        // 上限の値そのものも固定する。
         assert_eq!(MAX_SHRINK, 64);
+        // 外部の画像は、画素列 64MiB（4096×4096）まで。ちょうどは通り、1 列増えると断る（倍率より先に見る）。
         assert_eq!(MAX_EXTERNAL_BYTES, 4096 * 4096 * 4);
+        // 4096×4096（ちょうど 64MiB）は通る。
         assert!(check(&flat(4096, 4096), 4096, 4096).is_ok());
+        // 4097×4096 は 64MiB を 1 行ぶん超えるので、倍率が小さくても大きさで断る。
         assert_eq!(
             check(&flat(4097, 4096), 1, 1),
             Err(PatchError::ExternalTooLarge)
@@ -826,11 +889,14 @@ mod tests {
 
         let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
 
+        // 全部同じ色の画像は、拡大・縮小しても同じ色（重みの合計が 1）。
         assert_eq!(pixel(&patched, 1, 1), [200, 100, 50, 255]);
     }
 
     #[test]
     fn 透明な画素の色は混ざらない_透明度で重みづけして線形で混ぜる() {
+        // 左は透明な赤、右は透明度 204（0.8）の青。2 画素を 1 画素に縮小すると、2 つの画素の重みは同じ（0.5 ずつ）。
+        // 透明度 = 0.5 × 0 + 0.5 × 0.8 = 0.4 → 255 × 0.4 = 102。色は、透明な赤は 0 の重みで混ざらないので、青だけ。0.5 × 0.8 × 1.0（青の線形値）÷ 0.4 = 1.0 → 255。straight に混ぜると赤が混ざるので、この値にならない。
         let mask = square(0.0, 0.0, 1.0, 1.0, 0.0, 1, 1);
         let external = Image::new(2, 1, vec![255, 0, 0, 0, 0, 0, 255, 204]).expect("作れる");
         let place = Place {
@@ -840,13 +906,16 @@ mod tests {
             y: 0,
         };
 
+        // 白の上に、縮小で混ざった画素（青、透明度 0.4）を重ねる。
         let white = Image::new(1, 1, vec![255, 255, 255, 255]).expect("作れる");
         let solid = patch_external(&white, &mask, &external, place).expect("貼れる");
+        // 白の上に 0.4 の青（0, 0, 255）。線形で、赤 = 緑 = 1.0 × 0.6 = 0.6 → sRGB で 203、青 = 1.0。
         assert_eq!(pixel(&solid, 0, 0), [203, 203, 255, 255]);
     }
 
     #[test]
     fn 拡大でのはみ出しは_0_から_1_に収めてから_srgb_に戻す() {
+        // 黒と白の 2 画素を、4 画素に拡大する。Lanczos は境目で、黒の側が 0 を下回り、白の側が 1 を上回る（負の重み）。収めなければ、黒でも白でもない値になる。
         let image = opaque(4, 1);
         let mask = square(0.0, 0.0, 4.0, 1.0, 0.0, 4, 1);
         let external = Image::new(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]).expect("作れる");
@@ -859,8 +928,10 @@ mod tests {
 
         let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
 
+        // 一番左は黒（0 に収まる）、一番右は白（255 に収まる）。透明度は 255。
         assert_eq!(pixel(&patched, 0, 0), [0, 0, 0, 255]);
         assert_eq!(pixel(&patched, 3, 0), [255, 255, 255, 255]);
+        // 内側の 2 画素は、黒と白の間（線形で混ぜてから sRGB に戻すので、真ん中の 0.5 ではなく、sRGB では明るい側にずれる）。
         assert!(pixel(&patched, 1, 0)[0] > 0 && pixel(&patched, 1, 0)[0] < 128);
         assert!(pixel(&patched, 2, 0)[0] > 127 && pixel(&patched, 2, 0)[0] < 255);
     }

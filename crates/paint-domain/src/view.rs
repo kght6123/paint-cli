@@ -4,6 +4,7 @@
 use crate::color::{linear_table, linear_to_srgb};
 use crate::image::{Image, ImageError, MAX_BYTES};
 use std::collections::BTreeMap;
+// Range は、a..b の型（始まりと終わりの手前）。
 use std::ops::Range;
 
 // 出力の長い辺の既定値（px）。AI に見せる画像の大きさの目安。
@@ -148,20 +149,31 @@ pub fn resample(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Imag
     Image::new(plan.out_w, plan.out_h, pixels).map_err(ViewError::Image)
 }
 
+// 切り出した範囲を plan の大きさに Lanczos で拡大・縮小したときの出力のうち、window（出力の左上が原点の長方形）の分だけを作る。window の画素は、`resample` で全体を作ってから window を切り出したものと完全に同じ（重みも足し方も同じ計算）。window の分の画素しか確保しないので、plan の出力が巨大でも、window が小さければ軽い。
+// # Errors
+// `resample` と同じ。さらに、window が空のとき（Empty）と、出力からはみ出すとき（OutsideImage）。
 pub fn resample_window(src: &Image, plan: &ViewPlan, window: Bbox) -> Result<Image, ViewError> {
+    // 確かめて、窓の分の画素列を作る。? は、失敗ならその誤りで関数を終える。
     let pixels = window_pixels(src, plan, window)?;
 
+    // 窓の大きさの画像にする。map_err は、誤りの型を ViewError に包み替える。最後の式なので戻り値。
     Image::new(window.w, window.h, pixels).map_err(ViewError::Image)
 }
 
+// 確かめてから（切り出す範囲・出力の大きさ・窓）、窓の分の画素列を作る。確かめるのは実行の文なので、let の並びとは別の関数に分ける。
 fn window_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Result<Vec<u8>, ViewError> {
+    // 切り出す範囲が画像の中か。
     ensure_inside(src, plan)?;
+    // 出力の大きさが作れる大きさか。
     ensure_output(plan)?;
+    // 窓が空でなく、出力の中か。
     ensure_window(plan, window)?;
 
+    // 確かめ終えたので、画素列を作って成功として返す。
     Ok(lanczos_pixels(src, plan, window))
 }
 
+// 出力の全体を表す window。
 fn full_window(plan: &ViewPlan) -> Bbox {
     Bbox {
         h: plan.out_h,
@@ -171,20 +183,29 @@ fn full_window(plan: &ViewPlan) -> Bbox {
     }
 }
 
+// window が、空でなく、出力（plan.out_w × plan.out_h）の中に収まっているか。収まっていなければエラーにする。
 fn ensure_window(plan: &ViewPlan, window: Bbox) -> Result<(), ViewError> {
+    // 幅か高さが 0 の窓は空。
     if window.w == 0 || window.h == 0 {
+        // 空の誤りで終える。
         return Err(ViewError::Image(ImageError::Empty));
     }
+    // u64 に広げてから足す（u32 の足し算があふれないように）。窓の右端。
     let right = u64::from(window.x) + u64::from(window.w);
+    // 窓の下端。
     let bottom = u64::from(window.y) + u64::from(window.h);
+    // 右か下が出力からはみ出していれば、
     if right > u64::from(plan.out_w) || bottom > u64::from(plan.out_h) {
+        // 範囲の外の誤りで終える。
         return Err(ViewError::OutsideImage);
     }
+    // 確かめて問題が無かった（値は無いので ()）。
     Ok(())
 }
 
 // 出力の 1 画素が混ぜる、横か縦の元の画素と重み。窓は sin を使う Lanczos（a=3）。縮小のときは窓を広げて、間引きで細かい模様がちらつかないようにする。
 // 窓が元の画像の外に出る分は、端の画素に足す。重みの合計は 1 にそろえる。
+// range は、作る出力の番号の範囲（全体なら 0..out_len）。出力の 1 画素の重みは、その画素の番号だけで決まるので、範囲の分だけ作っても、全体を作ったときと同じ値になる。
 fn lanczos_taps(src_len: u32, out_len: u32, range: Range<u32>) -> Taps {
     let ratio = f64::from(src_len) / f64::from(out_len);
     let stretch = ratio.max(1.0);
@@ -293,12 +314,16 @@ fn ensure_output(plan: &ViewPlan) -> Result<(), ViewError> {
 
 // Lanczos で混ぜる。出力の行ごとに、必要な元の行だけを横に混ぜ（cache に覚える）、縦に混ぜて、すぐ sRGB の 8 ビットにする。
 // 出力の行が進むと、使う元の行も先へ進むので、もう使わない行は cache から捨てる。メモリに持つのは、窓の幅の分の行（縮小で約 6 × 倍率 + 1 行）だけ。
+// window は、出力のうち作る長方形（出力の左上が原点）。全体なら (0, 0, out_w, out_h)。窓の分の行と列だけ重みを作り、窓の分だけ画素を確保する。
 fn lanczos_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Vec<u8> {
+    // x..y は、x から y の手前までの範囲。窓の列の分だけ、重みを作る。
     let cols = lanczos_taps(plan.src.w, plan.out_w, window.x..window.x + window.w);
+    // 窓の行の分だけ、重みを作る。
     let rows = lanczos_taps(plan.src.h, plan.out_h, window.y..window.y + window.h);
     // 線形の表は、ここで 1 回だけ作る（行ごとに作ると、256 回の powf を毎回やり直す）。
     let table = linear_table();
     let mut cache: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
+    // with_capacity は、あらかじめ窓の分の大きさ（幅×高さ×4）を確保する。as usize は、数の型の変換。
     let mut pixels = Vec::with_capacity(window.w as usize * window.h as usize * 4);
     for taps in &rows {
         // taps の先頭が一番小さい行番号（端で重なった分は同じ番号）。それより前の行は、もう使わない。split_off(&k) は、k 以上の行だけを返す。
@@ -309,6 +334,7 @@ fn lanczos_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Vec<u8> {
                 .entry(row)
                 .or_insert_with(|| horizontal_row(src, plan, &cols, &table, row));
         }
+        // 縦に混ぜて、窓の幅の分の 1 行を pixels に足す。
         mix_row(&cache, taps, window.w as usize, &mut pixels);
     }
     pixels
@@ -361,6 +387,7 @@ fn sample_pixels(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Vec
     ensure_inside(src, plan)?;
     ensure_output(plan)?;
     Ok(match sampling {
+        // Lanczos は、出力の全体を窓にして作る。
         Sampling::Lanczos => lanczos_pixels(src, plan, full_window(plan)),
         Sampling::Nearest => nearest_pixels(src, plan),
     })
@@ -1131,6 +1158,8 @@ mod tests {
         assert_eq!(normal, vec![(2, 0.25), (3, 0.75)]);
     }
 
+    // ここから resample_window のテスト。
+    // 半透明も含めて、位置ごとに色が違う画像。
     fn mixed_image(w: u32, h: u32) -> Image {
         make(w, h, |x, y| {
             [
@@ -1154,10 +1183,15 @@ mod tests {
 
     #[test]
     fn 窓だけ作った画素は全体を作って切り出した画素と完全に同じになる() {
+        // 13×9 の、透明度も色もばらばらな画像。
         let image = mixed_image(13, 9);
+        // 拡大・等倍・縮小（横と縦で別の倍率も）。窓は、角・内側・1 画素・全体。
         for (out_w, out_h) in [(40, 27), (13, 9), (5, 4), (26, 3)] {
+            // 全体を out_w × out_h にする計画。
             let plan = plan_of(&image, out_w, out_h);
+            // 全体を作る（期待の値）。
             let full = resample(&image, &plan, Sampling::Lanczos).expect("作れる");
+            // 窓を 1 つずつ試す。
             for window in [
                 Bbox {
                     h: 1,
@@ -1184,12 +1218,17 @@ mod tests {
                     y: 0,
                 },
             ] {
+                // 窓の分だけ作る。
                 let part = resample_window(&image, &plan, window).expect("作れる");
 
+                // 窓の大きさの画像になる。
                 assert_eq!((part.width(), part.height()), (window.w, window.h));
+                // 窓の中の画素を 1 つずつ。0..n は 0 から n の手前まで。
                 for y in 0..window.h {
+                    // 横も同じ。
                     for x in 0..window.w {
                         assert_eq!(
+                            // 窓の画素が、全体の中の同じ位置の画素と完全に同じ（失敗したときは、下の文字列を表示する）。
                             pixel(&part, x, y),
                             pixel(&full, window.x + x, window.y + y),
                             "{out_w}x{out_h} {window:?} ({x}, {y})"
@@ -1202,7 +1241,9 @@ mod tests {
 
     #[test]
     fn 巨大な出力でも窓が小さければ窓の大きさの画像になる() {
+        // 4×4 の画像。
         let image = mixed_image(4, 4);
+        // 出力は 16384×8192（画素列 512MiB の上限ちょうど）。全体を作れば何秒もかかり、512MiB を確保する。窓は 2×2。
         let plan = plan_of(&image, 16_384, 8_192);
         let window = Bbox {
             h: 2,
@@ -1211,37 +1252,54 @@ mod tests {
             y: 8_000,
         };
 
+        // 巨大な出力のうち、窓の 2×2 だけを作る。
         let part = resample_window(&image, &plan, window).expect("作れる");
 
+        // 窓と同じ 2×2 の画像。
         assert_eq!((part.width(), part.height()), (2, 2));
     }
 
     #[test]
     fn 窓が空か出力からはみ出すなら断る() {
         let image = mixed_image(4, 4);
+        // 8×8 の出力。
         let plan = plan_of(&image, 8, 8);
+        // at は、位置と大きさを決めて窓を作るクロージャ。
         let at = |x, y, w, h| resample_window(&image, &plan, Bbox { h, w, x, y });
 
+        // 幅 0 は空。
         assert_eq!(at(0, 0, 0, 1), Err(ViewError::Image(ImageError::Empty)));
+        // 高さ 0 も空。
         assert_eq!(at(0, 0, 1, 0), Err(ViewError::Image(ImageError::Empty)));
+        // 右にはみ出す。
         assert_eq!(at(7, 0, 2, 1), Err(ViewError::OutsideImage));
+        // 下にはみ出す。
         assert_eq!(at(0, 7, 1, 2), Err(ViewError::OutsideImage));
+        // u32 の最大の位置でも、あふれずに断る。
         assert_eq!(at(u32::MAX, 0, 2, 1), Err(ViewError::OutsideImage));
+        // 右下の端の 1 画素は作れる。
         assert!(at(7, 7, 1, 1).is_ok());
     }
 
     #[test]
     fn 透明度が_1_を超えて出ても_1_に収めてから色を戻す() {
+        // 透明 2 画素と、不透明な灰色 2 画素を、8 画素に拡大する。Lanczos は境目で、不透明な側の透明度が 1 を上回る（負の重み）。
         let pixels = vec![
             0, 0, 0, 0, 0, 0, 0, 0, 128, 128, 128, 255, 128, 128, 128, 255,
         ];
+        // 4×1 の画像。
         let image = Image::new(4, 1, pixels).expect("作れる");
+        // 8×1 に拡大する計画。
         let plan = plan_of(&image, 8, 1);
 
+        // Lanczos で拡大する。
         let out = resample(&image, &plan, Sampling::Lanczos).expect("作れる");
 
+        // 境目のすぐ内側（5 番目と 6 番目）は、透明度を 1 に収めるので 255。色は、収めた透明度で割るので、元の灰色 128 より明るい側にずれる。収めなければ、透明度（1 超え）で割って 128 のままになる。
         assert_eq!(&out.pixels()[5 * 4..5 * 4 + 4], &[134, 134, 134, 255]);
+        // 6 番目の画素も、元より少し明るい。
         assert_eq!(&out.pixels()[6 * 4..6 * 4 + 4], &[132, 132, 132, 255]);
+        // 透明側の負の透明度は 0 に収まり、透明（色も 0）になる。
         assert_eq!(&out.pixels()[4..12], &[0, 0, 0, 0, 0, 0, 0, 0]);
     }
 }

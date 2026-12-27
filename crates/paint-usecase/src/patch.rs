@@ -108,6 +108,7 @@ pub fn patch_external_preview(
     let preview = preview_in_project(&project, target)?;
 
     // place が画像と重なるか。画像の大きさは、project.json の値を使う（blob は読まない）。
+    // 外部の画像の大きさと縮小の倍率も、place と同じ関数で確かめる（本番と同じ判定）。
     check_patch_external(
         request.external,
         request.place,
@@ -173,6 +174,7 @@ fn patch_error(error: PatchError) -> Error {
             Error::InvalidInput("--place の幅と高さは 1 以上にしてください".to_string())
         }
         // inner は、中の値の名前。画像を作れなかったのは、ふつうは起きない内部エラー。
+        // 外部の画像が大きすぎる（復号後 64MiB まで）。
         PatchError::ExternalTooLarge => Error::InvalidInput(format!(
             "外部の画像が大きすぎます（復号後の画素列は {MAX_EXTERNAL_BYTES} バイト以下にしてください）"
         )),
@@ -185,6 +187,7 @@ fn patch_error(error: PatchError) -> Error {
             "--place が大きすぎます（幅×高さ×4 は {MAX_BYTES} バイト以下にしてください）"
         )),
         // ViewError は、From で Error に直せる（view と同じ）。
+        // 外部の画像を、place の幅（高さ）の 64 倍より大きい倍率で縮めることはできない。
         PatchError::TooMuchShrink => Error::InvalidInput(format!(
             "縮小の倍率が大きすぎます（外部の画像の幅と高さは、--place の幅と高さの {MAX_SHRINK} 倍以下にしてください）"
         )),
@@ -353,6 +356,7 @@ mod tests {
         let (name, pixels) = store.put.first().expect("blob が書かれた").clone();
         assert_eq!(name, blake3_hex(&pixels));
         assert_eq!(name, done.blob);
+        // 元の画素列。
         let before = original();
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
@@ -396,6 +400,7 @@ mod tests {
 
         // matches! は、値がその形に合うかを true / false で返す。_ は、中身は問わない。
         assert!(matches!(result, Err(Error::NotFound(_))));
+        // 何も書いていない。
         assert!(store.calls.is_empty());
     }
 
@@ -488,8 +493,10 @@ mod tests {
 
         let done = patch_external(&mut store, &external_request(&image, "r1")).expect("貼れる");
 
+        // 書く順番。blob が 2 回続く。
         assert_eq!(store.calls, ["truncate", "blob", "blob", "log", "project"]);
         // 1 つめの blob は外部の画像（名前は画素の BLAKE3）、2 つめは結果。
+        // blob は 2 回書かれる。
         assert_eq!(store.put.len(), 2);
         assert_eq!(store.put[0].0, blake3_hex(image.pixels()));
         // put は (名前, 画素) の組の並び。.0 は名前、.1 は画素。
@@ -508,6 +515,7 @@ mod tests {
         patch_external(&mut store, &external_request(&image, "r1")).expect("貼れる");
 
         // 2 つめに書かれた blob（結果）の画素を借りる。
+        // 結果の blob の画素列（2 つめに書いた方）。
         let pixels = &store.put[1].1;
         let before = original();
         for y in 0..HEIGHT {
@@ -686,43 +694,61 @@ mod tests {
 
     #[test]
     fn 縮小の倍率か大きさが上限を超える外部の画像は入力の誤りで何も書かない() {
+        // place は幅 1・高さ 3。外部の幅が 64 以下なら通り、65 なら断る（縮小の倍率の上限）。
         let narrow = Place {
             h: 3,
             w: 1,
             x: 1,
             y: 1,
         };
+        // 幅 64（ちょうど 64 倍）の外部の画像。vec![9; n] は、9 を n 個並べた Vec。
         let ok = Image::new(64, 3, vec![9; 64 * 3 * 4]).expect("作れる");
+        // 幅 65（65 倍）。
         let too_wide = Image::new(65, 3, vec![9; 65 * 3 * 4]).expect("作れる");
+        // 4097×4096 は、画素列が 64MiB を 1 列だけ超える。
+        // 大きさの上限を超える外部の画像。
         let huge = Image::new(4_097, 4_096, vec![0; 4_097 * 4_096 * 4]).expect("作れる");
+        // request は、外部の画像と place から、要求を作るクロージャ。..（構造更新）で、残りは external_request と同じ。
         let request = |external, place| PatchExternal {
             place,
             ..external_request(external, "r1")
         };
 
         let mut store = stored();
+        // 上限ちょうどは通る。
         assert!(patch_external(&mut store, &request(&ok, narrow)).is_ok());
 
+        // 断る 2 つの場合を順に試す。
         for (external, place) in [(&too_wide, narrow), (&huge, PLACE)] {
             let mut store = stored();
 
+            // 本番。
             let result = patch_external(&mut store, &request(external, place));
+            // dry-run。
             let preview = patch_external_preview(&store, &request(external, place));
 
+            // 本番も入力の誤り（終了コード 2）。matches! は、形が合うかを bool にする。
             assert!(matches!(result, Err(Error::InvalidInput(_))));
+            // dry-run も同じ。
             assert!(matches!(preview, Err(Error::InvalidInput(_))));
             assert!(store.calls.is_empty());
         }
+        // 上限ちょうどの dry-run は通る。
         assert!(patch_external_preview(&stored(), &request(&ok, narrow)).is_ok());
     }
 
     #[test]
     fn 外部の_blob_と結果の_blob_が同じ名前でも_2回とも_blob_として書く() {
+        // 範囲（x 1〜3・y 1〜3 の窓）の外には何も無い画像（全部同じ画素）に、同じ画素を貼ると、結果の画像は元のまま。外部の画像（画像全体と同じ大きさ）が、結果と同じ画素になる。
         let mut store = stored();
+        // repeat は、配列を n 回つなげる。画像全体を同じ 1 色にする。
         store.blob = [7, 8, 9, 255].repeat((WIDTH * HEIGHT) as usize);
+        // as_mut は、中身を書き換える形で借りる。project があるときだけ入る。
         if let Some(project) = store.project.as_mut() {
+            // project.json の画像の名前も、新しい画素の名前にそろえる。
             project.image.blob = blake3_hex(&store.blob);
         }
+        // 外部の画像は、いまの画像と同じ画素。
         let external = Image::new(WIDTH, HEIGHT, store.blob.clone()).expect("作れる");
         let place = Place {
             h: HEIGHT,
@@ -737,8 +763,11 @@ mod tests {
 
         let done = patch_external(&mut store, &request).expect("貼れる");
 
+        // 外部の blob と結果の blob は、同じ名前（同じ画素）。put_blob は 2 回呼ばれる（書く側が、同じ名前の上書きを受けられる必要がある）。
         assert_eq!(store.put.len(), 2);
+        // 2 回とも同じ名前。
         assert_eq!(store.put[0].0, store.put[1].0);
+        // 結果の blob の名前とも同じ。
         assert_eq!(store.put[0].0, done.blob);
         assert_eq!(store.calls, ["truncate", "blob", "blob", "log", "project"]);
     }
@@ -747,6 +776,7 @@ mod tests {
     fn 巨大な_place_が_1_画素しか重ならなくても窓の分しか作らず軽い() {
         let mut store = stored();
         let external = Image::new(2, 2, [90, 80, 70, 255].repeat(4)).expect("作れる");
+        // place は 16384×8192（上限ちょうど、画素列 512MiB）。画像とは (0..2, 0..2) だけが重なり、範囲の窓（x 1〜3・y 1〜3）との重なりは (1, 1) の 1 画素。全体を作れば、512MiB を確保して何十秒もかかる。
         let request = PatchExternal {
             place: Place {
                 h: 8_192,
@@ -756,17 +786,24 @@ mod tests {
             },
             ..external_request(&external, "r1")
         };
+        // 時間を測り始める（Instant は、いまの時刻）。
         let started = std::time::Instant::now();
 
         let result = patch_external(&mut store, &request);
 
         assert!(result.is_ok());
+        // 3 秒未満で終わる（全体を作ると何十秒もかかる）。
         assert!(started.elapsed().as_secs() < 3, "窓の分しか作っていない");
+        // 変わったのは (1, 1) の 1 画素だけ。
         let pixels = &store.put[1].1;
         let before = original();
+        // 画素の番号を 0 から順に見て、
         let changed: Vec<usize> = (0..pixels.len() / 4)
+            // 元と違う画素だけを残し、
             .filter(|&n| pixels[n * 4..n * 4 + 4] != before[n * 4..n * 4 + 4])
+            // 番号の Vec にまとめる。
             .collect();
+        // 変わったのは (1, 1) の 1 画素だけ。
         assert_eq!(changed, [(WIDTH + 1) as usize]);
     }
 }

@@ -553,14 +553,19 @@ mod tests {
         let mut store = FsStore::create(dir.path()).expect("作れる");
         let hash = "d".repeat(64);
 
+        // patch external は、外部の画像と結果が同じ画素のとき、同じ名前を 2 回書く。2 回目も成功し、中身は同じ。
+        // 1 回目。
         store.put_blob(&hash, &[5, 6, 7, 8]).expect("書ける");
         store
+            // 2 回目（同じ名前）。上書きになるが、失敗しない。
             .put_blob(&hash, &[5, 6, 7, 8])
             .expect("もう一度書ける");
         store.commit().expect("確定できる");
 
         let blobs = dir.path().join(".paint/blobs");
+        // 中身は変わらない。
         assert_eq!(fs::read(blobs.join(&hash)).expect("読める"), [5, 6, 7, 8]);
+        // ファイルは 1 つのまま（count は数える）。
         assert_eq!(fs::read_dir(&blobs).expect("読める").count(), 1);
     }
 
