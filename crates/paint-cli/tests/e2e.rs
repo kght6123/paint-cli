@@ -4070,40 +4070,64 @@ fn 無いチェックポイントの_diff_は終了コード3で何も書かな�
 }
 
 #[test]
-// プロジェクトが無ければ 3（.paint は作らない）、書く側がロックを持っていれば 4、blob が無ければ 3、壊れていれば 5。読む側のロックどうしは並べる。
-fn diff_は_paint_が無い_ロック中_blob_の欠けと破損を断る() {
+fn diff_は_paint_が無ければ3_ロック中なら4で何も書かない() {
     let bare = Workdir::new("diff_bare");
     let none = bare.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
     assert_eq!(none.status.code(), Some(3));
     assert!(!bare.file(".paint").exists());
 
-    let dir = Workdir::new("diff_failures");
+    let dir = Workdir::new("diff_locked");
     init_with_two_checkpoints(&dir);
-    let args = ["diff", "--from", "cp-0001", "--to", "cp-0002"];
+    let before = snapshot(&dir.file(".paint"));
     let holder = fs::File::open(dir.file(".paint/lock")).unwrap();
-    holder.try_lock_shared().unwrap();
-    assert_eq!(dir.paint(&args).status.code(), Some(0));
-    drop(holder);
-    let holder = fs::File::open(dir.file(".paint/lock")).unwrap();
-    holder
-        .try_lock()
-        .unwrap_or_else(|error| panic!("{error:?}"));
-    let locked = dir.paint(&args);
+    holder.try_lock().unwrap();
+
+    let locked = dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+
     assert_eq!(locked.status.code(), Some(4));
     assert_eq!(error_json(&locked)["error"]["kind"], "conflict");
-    drop(holder);
-    let blob = dir.file(".paint/blobs").join(
-        dir.read_json(".paint/project.json")["checkpoints"][0]["image"]["blob"]
-            .as_str()
-            .unwrap(),
-    );
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn 別の手が読み取りのロックを持っていても_diff_はできる() {
+    let dir = Workdir::new("diff_shared");
+    init_with_two_checkpoints(&dir);
+    let holder = fs::File::open(dir.file(".paint/lock")).unwrap();
+    holder.try_lock_shared().unwrap();
+
+    let output = dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn diff_は_blob_の欠けと破損を断る() {
+    let dir = Workdir::new("diff_blob");
+    init_with_two_checkpoints(&dir);
+    let name = dir.read_json(".paint/project.json")["checkpoints"][0]["image"]["blob"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let blob = dir.file(".paint/blobs").join(name);
     let original = fs::read(&blob).unwrap();
     let mut broken = original.clone();
     broken[0] ^= 1;
     fs::write(&blob, &broken).unwrap();
-    assert_eq!(dir.paint(&args).status.code(), Some(5));
+    let before = snapshot(&dir.file(".paint"));
+
+    let corrupt = dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+
+    assert_eq!(corrupt.status.code(), Some(5));
+    assert_eq!(error_json(&corrupt)["error"]["kind"], "hash_mismatch");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
     fs::remove_file(&blob).unwrap();
-    assert_eq!(dir.paint(&args).status.code(), Some(3));
+    let gone_before = snapshot(&dir.file(".paint"));
+
+    let gone = dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+
+    assert_eq!(gone.status.code(), Some(3));
+    assert_eq!(snapshot(&dir.file(".paint")), gone_before);
 }
 
 #[test]
