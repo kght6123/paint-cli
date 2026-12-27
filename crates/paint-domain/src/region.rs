@@ -662,8 +662,8 @@ fn plan_rect(
 mod tests {
     // use super::名前 は、1 つ上のモジュール（このファイルの本体）の名前を使う。
     use super::{
-        Bounds, MAX_FEATHER, Mask, Plan, Rect, RegionError, coverage_mask, is_hit, region_bounds,
-        region_mask, smooth,
+        Bounds, MAX_FEATHER, Mask, Plan, Rect, RegionError, coverage_mask, is_hit, plan,
+        region_bounds, region_mask, smooth,
     };
 
     // 一辺 10 の四角（左上 (2, 3)、右下 (12, 13)）。
@@ -1311,34 +1311,35 @@ mod tests {
 
     #[test]
     fn 半径が_0_ならぼかしの計算をせず被覆率をそのまま返す() {
-        // 半径 0 の段取り。ふつうは、被覆率の範囲（cover）と値の範囲（out）は同じ。ここでは、ぼかしの計算をしたかを見分けるために、あえて out を 1 画素にする（ぼかせば 1 画素分の値になるが、ぼかさなければ 4 画素分のまま）。
-        // 手で作った段取り（半径 0）。cover は 2×2 画素、out は 1 画素。
+        let range = Rect {
+            x0: 0,
+            x1: 2,
+            y0: 0,
+            y1: 2,
+        };
         let plan = Plan {
-            // 被覆率を数える範囲（横 0〜2・縦 0〜2）。
-            cover: Rect {
-                x0: 0,
-                x1: 2,
-                y0: 0,
-                y1: 2,
-            },
-            // 値を持つ範囲（横 0〜1・縦 0〜1）。
-            out: Rect {
-                x0: 0,
-                x1: 1,
-                y0: 0,
-                y1: 1,
-            },
-            // ぼかしの半径は 0。
+            cover: range,
+            out: range,
             radius: 0,
         };
-        // 2×2 の被覆率。
-        let coverage = vec![0.25, 0.5, 0.75, 1.0];
+        let coverage = vec![-0.5, 0.25, 1.5, 1.0];
 
-        // ぼかす。clone は複製（あとで比べるために残す）。
         let values = smooth(coverage.clone(), &plan, 0.0);
 
-        // ぼかしの計算をしていれば 1 画素分の値になる。そのままなら 4 つとも同じ。
         assert_eq!(values, coverage);
+    }
+
+    #[test]
+    fn 半径が_0_の段取りは被覆率の範囲と値の範囲が同じになる() {
+        let polygon = vec![(1.3, 1.1), (9.7, 2.2), (8.1, 8.8), (2.4, 7.5)];
+
+        let plan = plan(&polygon, 0.0, 12, 12)
+            .expect("作れる")
+            .expect("範囲がある");
+
+        let edges = |rect: Rect| (rect.x0, rect.x1, rect.y0, rect.y1);
+        assert_eq!(plan.radius, 0);
+        assert_eq!(edges(plan.cover), edges(plan.out));
     }
 
     #[test]
