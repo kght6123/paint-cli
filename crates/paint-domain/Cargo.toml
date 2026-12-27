@@ -1,4 +1,4 @@
-# 設定は paint-cli/Cargo.toml と同じ。[dependencies] が無い = 自作のほかのクレートには依存しない。
+# 設定は paint-cli/Cargo.toml と同じ。自作のほかのクレートには依存しない（[dependencies] にあるのは、外部の blake3 と libm だけ）。
 [package]
 name = "paint-domain"
 edition.workspace = true

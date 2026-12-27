@@ -119,7 +119,7 @@ pub fn plan_view(src: Bbox, scale: f64, max_side: u32) -> Result<ViewPlan, ViewE
 /// 切り出した範囲を、plan の大きさの画像にする。範囲の外の画素は見ない（端の画素を延ばして使う）。
 /// 色は透明度で重みづけして（premultiplied）、線形の値で混ぜる。透明な画素の色が、隣の色に混ざらないようにするため。
 /// # Errors
-/// 切り出す範囲が画像からはみ出しているとき。
+/// 切り出す範囲が画像からはみ出しているとき、出力の大きさが 0 のとき、画素列が上限（`MAX_BYTES`）を超えるとき（手で作った plan だけ。plan_view が作ったものは、max_side で収まっている）。画素を確保する前に断る。
 pub fn resample(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Image, ViewError> {
     let pixels = sample_pixels(src, plan, sampling)?;
     // map_err は、エラーの型を変える。ImageError を ViewError::Image に包む（ViewError::Image は関数として呼べる）。
@@ -171,7 +171,7 @@ fn lanczos(x: f64) -> f64 {
     LANCZOS_REACH * libm::sin(pi_x) * libm::sin(pi_x / LANCZOS_REACH) / (pi_x * pi_x)
 }
 
-// 横に混ぜる。切り出した範囲の 1 行（row 行目）から、出力の幅の分だけ、線形・premultiplied の 4 値（赤・緑・青・透明度）を作って並べる。
+// 横に混ぜる。table は、0〜255 の線形の値の表（lanczos_pixels が 1 回だけ作って、行ごとに使い回す）。切り出した範囲の 1 行（row 行目）から、出力の幅の分だけ、線形・premultiplied の 4 値（赤・緑・青・透明度）を作って並べる。
 fn horizontal_row(
     src: &Image,
     plan: &ViewPlan,
@@ -211,7 +211,7 @@ fn encode(pixel: &[f32]) -> [u8; 4] {
     [color(pixel[0]), color(pixel[1]), color(pixel[2]), alpha8]
 }
 
-// 切り出した範囲が画像の中に収まっているか。収まっていなければエラーにする。範囲の幅か高さが 0 の plan（手で作ったもの）も断る（0 で割らないため）。出力の大きさが 0 の plan は、画像を作るところで Empty になる。
+// 切り出した範囲が画像の中に収まっているか。収まっていなければエラーにする。範囲の幅か高さが 0 の plan（手で作ったもの）も断る（0 で割らないため）。出力の大きさは、次の ensure_output が確かめる。
 fn ensure_inside(src: &Image, plan: &ViewPlan) -> Result<(), ViewError> {
     let area = plan.src;
     if area.w == 0 || area.h == 0 {
@@ -225,6 +225,7 @@ fn ensure_inside(src: &Image, plan: &ViewPlan) -> Result<(), ViewError> {
     Ok(())
 }
 
+// 出力の大きさ（out_w × out_h × 4 バイト）が、画像として作れるかを、画素列を確保する前に確かめる。0 なら Empty、数えられないほど大きければ TooLarge（byte_len）、上限（MAX_BYTES）を超えても TooLarge。plan_view が作った plan は収まるが、手で作った plan は、何十 GB もの確保で落ちないよう、ここで断る。
 fn ensure_output(plan: &ViewPlan) -> Result<(), ViewError> {
     let bytes = Image::byte_len(plan.out_w, plan.out_h).map_err(ViewError::Image)?;
     if bytes > MAX_BYTES {
@@ -238,6 +239,7 @@ fn ensure_output(plan: &ViewPlan) -> Result<(), ViewError> {
 fn lanczos_pixels(src: &Image, plan: &ViewPlan) -> Vec<u8> {
     let cols = lanczos_taps(plan.src.w, plan.out_w);
     let rows = lanczos_taps(plan.src.h, plan.out_h);
+    // 線形の表は、ここで 1 回だけ作る（行ごとに作ると、256 回の powf を毎回やり直す）。
     let table = linear_table();
     let mut cache: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
     let mut pixels = Vec::with_capacity(plan.out_w as usize * plan.out_h as usize * 4);
@@ -1003,6 +1005,7 @@ mod tests {
     }
 
     #[test]
+    // 上限は 512 MiB（134217728 画素）。1 つ超える大きさを、横長と縦長で作る。Nearest を先に試す（確保を断らないと、ここで大きな確保が始まる）。
     fn 手で作った出力が大きすぎる計画は確保せずに断る() {
         let image = make(4, 4, |_, _| [1, 2, 3, 255]);
         let good = plan_view(whole(&image), 1.0, 1092).unwrap_or_else(|e| panic!("{e:?}"));
