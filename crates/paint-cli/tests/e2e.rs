@@ -2144,3 +2144,40 @@ fn 書く側が排他ロックを持っていれば_fill_は終了コード4() {
     assert_eq!(error_json(&output)["error"]["kind"], "conflict");
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
+
+#[test]
+fn fill_の_dry_run_は期待する版が合えば通り違えば終了コード4() {
+    let dir = Workdir::new("fill_dry_revision");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    let stale = dir.paint(&[
+        "fill",
+        "--region",
+        "r1",
+        "--color",
+        "#ff0000",
+        "--dry-run",
+        "--expected-revision",
+        "1",
+    ]);
+    let current = dir.paint(&[
+        "fill",
+        "--region",
+        "r1",
+        "--color",
+        "#ff0000",
+        "--expected-revision",
+        "2",
+        "--dry-run",
+    ]);
+
+    assert_eq!(stale.status.code(), Some(4));
+    assert!(stale.stdout.is_empty());
+    assert_eq!(error_json(&stale)["error"]["kind"], "conflict");
+    assert_eq!(current.status.code(), Some(0));
+    let line = stdout_json(&current);
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}

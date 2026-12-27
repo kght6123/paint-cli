@@ -128,7 +128,7 @@ fn blend(dst: &[u8], paint: [f32; 3], weight: f32, table: &[f32; 256]) -> [u8; 4
     // 透明度が 0 の画素は、色に意味が無いので 0 にそろえる（view の encode と同じ）。
     // 丸めて 0 になる画素は、色を割る相手（透明度）が 0 になるので、色も 0 にそろえる。
     if alpha8 == 0 {
-        return [0, 0, 0, 0];
+        return [dst[0], dst[1], dst[2], 0];
     }
     // channel は、赤（0）・緑（1）・青（2）の 1 つを計算するクロージャ（その場で書く無名関数）。|index: usize| は引数。外の変数（paint・weight・table・dst・keep・alpha）をそのまま使える。
     let channel = |index: usize| {
@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn 重ねたあとの透明度が0に丸められる画素は色も0にそろう() {
+    fn 重ねたあとの透明度が0に丸められる画素は元の色のバイトのまま残る() {
         let image = Image::new(2, 1, vec![10, 20, 30, 0, 10, 20, 30, 0]).expect("作れる");
         // 2 画素めの被覆率は 0.25。色の透明度 1 との積は 0.001 で、8bit の透明度は 0 に丸まる。
         let mask = square(0.0, 0.0, 1.25, 1.0, 0.0, 2, 1);
@@ -290,7 +290,7 @@ mod tests {
         let filled = fill_image(&image, &mask, [255, 255, 255, 1]).expect("塗れる");
 
         assert_eq!(pixel(&filled, 0, 0), [255, 255, 255, 1]);
-        assert_eq!(pixel(&filled, 1, 0), [0, 0, 0, 0]);
+        assert_eq!(pixel(&filled, 1, 0), [10, 20, 30, 0]);
     }
 
     #[test]
