@@ -1,3 +1,4 @@
+// diff の画像を、.paint/diffs/<from>_<to>/ に書く。同じ 2 つのチェックポイントを比べれば、同じ場所に同じ中身を書く（名前は決まっていて、増えない）。
 use crate::fs_io::{io_error, sync_parent, write_atomic};
 use paint_usecase::diff::{DiffInfo, DiffPngs, DiffSide};
 use paint_usecase::error::Error;
@@ -11,18 +12,21 @@ use std::path::Path;
 /// # Errors
 /// diffs か、その中のフォルダがリンクなどのとき（`Error::Internal`）、書けないとき。
 pub fn save_diff_in(paint_dir: &Path, pngs: &DiffPngs, info: &DiffInfo) -> Result<String, Error> {
+    // join は、パスに名前をつなげる。
     let diffs = paint_dir.join("diffs");
     let name = format!("{}_{}", info.from.id, info.to.id);
     let target = diffs.join(&name);
     ensure_dir(&diffs)?;
     ensure_dir(&target)?;
 
+    // [(名前, 中身); 4] の配列を順に取り出す。(file, bytes) は、組を 2 つの変数に分けて受け取るパターン。
     for (file, bytes) in [
         ("absdiff.png", &pngs.absdiff),
         ("after.png", &pngs.after),
         ("before.png", &pngs.before),
         ("bbox.png", &pngs.bbox),
     ] {
+        // 一時ファイルに書いて rename するので、書きかけの画像は見えない。同じ名前があれば置き換える。
         write_atomic(&target.join(file), bytes)?;
     }
     Ok(format!(".paint/diffs/{name}"))
@@ -31,9 +35,11 @@ pub fn save_diff_in(paint_dir: &Path, pngs: &DiffPngs, info: &DiffInfo) -> Resul
 #[must_use]
 /// 標準に出す 1 行の中身。dir は `save_diff_in` が返したフォルダ。bbox は、変わった画素が無ければ null。
 pub fn diff_json(dir: &str, info: &DiffInfo) -> Value {
+    // 配列 [u8; 4] を max[0]（赤）〜 max[3]（透明度）で読む。
     let max = info.max_channel_diff;
 
     json!({
+        // json! は、JSON の形をそのまま書いて Value にするマクロ。
         "command": "diff",
         "from": side_json(&info.from),
         "to": side_json(&info.to),
@@ -41,6 +47,7 @@ pub fn diff_json(dir: &str, info: &DiffInfo) -> Value {
         "size_changed": info.from.width != info.to.width || info.from.height != info.to.height,
         "canvas": { "width": info.canvas_width, "height": info.canvas_height },
         "changed_pixels": info.changed_pixels,
+        // Option の map は、Some なら { x, y, w, h } に変え、None は null（JSON の null）になる。
         "bbox": info.bbox.map(|bbox| json!({ "x": bbox.x, "y": bbox.y, "w": bbox.width, "h": bbox.height })),
         "tiles": info.tiles,
         "max_channel_diff": { "r": max[0], "g": max[1], "b": max[2], "a": max[3] },
@@ -58,6 +65,7 @@ pub fn diff_json(dir: &str, info: &DiffInfo) -> Value {
     })
 }
 
+// 片側のチェックポイントの情報。
 fn side_json(side: &DiffSide) -> Value {
     json!({
         "checkpoint_id": side.id,
@@ -68,20 +76,25 @@ fn side_json(side: &DiffSide) -> Value {
     })
 }
 
+// フォルダを、無ければ作る（作ったら親も同期する）。リンクやフォルダでないものは断る（リンクの先、.paint の外に書かないため）。
 fn ensure_dir(path: &Path) -> Result<(), Error> {
     create_dir_if_missing(path)?;
 
     ensure_plain_dir(path)
 }
 
+// フォルダを作る。すでにあれば何もしない。作ったら親も同期して、フォルダの名前を残す。
 fn create_dir_if_missing(path: &Path) -> Result<(), Error> {
+    // create_dir は、無ければ作る（親が無ければ失敗）。結果の形ごとに分ける。
     match fs::create_dir(path) {
         Ok(()) => sync_parent(path).map_err(|error| io_error("diffs を同期できません", &error)),
+        // if の付いた腕（ガード）は、形が合って、さらに条件が true のときだけ選ばれる。すでにあるのは失敗ではない。
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(io_error("diffs を作れません", &error)),
     }
 }
 
+// リンクを辿らずに調べて、フォルダでなければ断る。
 fn ensure_plain_dir(path: &Path) -> Result<(), Error> {
     let meta =
         fs::symlink_metadata(path).map_err(|error| io_error("diffs を調べられません", &error))?;

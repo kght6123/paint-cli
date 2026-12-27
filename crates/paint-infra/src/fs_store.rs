@@ -103,6 +103,7 @@ impl ViewSink for FsReader {
     }
 }
 
+// diff の記録の約束も、読む側（FsReader）で実装する。.paint/diffs/ にだけ書き、project.json・log.ndjson・blobs は書き換えない。
 impl DiffSink for FsReader {
     fn save_diff(&self, pngs: &DiffPngs, info: &DiffInfo) -> Result<String, Error> {
         save_diff_in(&self.dir, pngs, info)

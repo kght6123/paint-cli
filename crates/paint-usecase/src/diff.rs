@@ -1,3 +1,5 @@
+// diff は diff コマンドのユースケース。2 つのチェックポイントを比べて、構造の差（画素・範囲）と、見比べる 4 枚の画像を記録する。読むだけで、project.json・log.ndjson・blobs は書き換えない（project_revision は上がらない）。
+// use は他のファイルの名前を使えるようにする（checkpoint.rs などで説明済み）。ここで使う rollback::find は、チェックポイントを id で探す（無ければ終了コード3）。
 use crate::codec::ImageCodec;
 use crate::error::Error;
 use crate::export::{expected_len, verified_image};
@@ -7,11 +9,14 @@ use paint_domain::diff::{DiffImages, compare};
 use paint_domain::image::Image;
 use paint_domain::region::{Bounds, tile_count};
 
+// diff の頼み方。from が比べる前、to が比べたあとのチェックポイントの id（cp-0001 など）。同じ id でもよい（差は 0）。
 pub struct DiffRequest {
     pub from: String,
     pub to: String,
 }
 
+// 範囲（region）の違い。id ごとに、足された・消えた・中身（多角形かぼかし）が変わったものの id を、project.json の並び順で持つ。
+// Default は、既定値（空の並び 3 つ）を作れるようにする derive。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RegionChanges {
     pub added: Vec<String>,
@@ -19,6 +24,7 @@ pub struct RegionChanges {
     pub removed: Vec<String>,
 }
 
+// 比べた片側のチェックポイントの情報。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiffSide {
     pub blob: String,
@@ -28,6 +34,7 @@ pub struct DiffSide {
     pub width: u32,
 }
 
+// 比べた結果。画像以外の全部。project_revision は、いまのプロジェクトの版（diff は上げない）。tiles は、変わった範囲（bbox）に触れるタイルの数。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiffInfo {
     pub bbox: Option<Bounds>,
@@ -42,6 +49,7 @@ pub struct DiffInfo {
     pub to: DiffSide,
 }
 
+// 見比べる 4 枚の画像（PNG のバイト列）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiffPngs {
     pub absdiff: Vec<u8>,
@@ -50,12 +58,15 @@ pub struct DiffPngs {
     pub bbox: Vec<u8>,
 }
 
+// 記録した結果。dir は、画像を置いたフォルダ（.paint/diffs/ の中、プロジェクトからの相対パス）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SavedDiff {
     pub dir: String,
     pub info: DiffInfo,
 }
 
+// 比べた画像の記録の約束。実装（paint-infra）は、.paint/diffs/ にだけ書く。
+// trait は「できること」の約束。ここでは、記録する側が持つべき関数（save_diff）を決める。実装は paint-infra にあり、usecase は中身を知らない。
 pub trait DiffSink {
     /// 4 枚の画像を保存して、置いたフォルダ（プロジェクトからの相対パス）を返す。
     /// # Errors
@@ -73,11 +84,14 @@ pub fn diff(
     sink: &impl DiffSink,
     request: &DiffRequest,
 ) -> Result<SavedDiff, Error> {
+    // &impl ProjectReader は「読む約束を満たす値を借りる」。書く約束（Store）は受け取らないので、project.json などは書き換えられない。
     let project = source.read_project()?;
+    // 2 つとも、blob を読む前に探す。無ければ、何も読まずに断る。
     let from = find(&project, &request.from)?;
     let to = find(&project, &request.to)?;
     let before = load(source, &from.image)?;
     let after = load(source, &to.image)?;
+    // compare の失敗（ImageError）は、From の約束で Error に変わる（? が自動で使う）。
     let compared = compare(&before, &after)?;
     let pngs = encode(codec, &compared.images)?;
     let info = DiffInfo {
@@ -89,6 +103,7 @@ pub fn diff(
         max_channel_diff: compared.max_channel_diff,
         project_revision: project.project_revision,
         regions: region_changes(&from.regions, &to.regions),
+        // Option の map_or(既定値, 関数)。bbox が None なら 0、Some ならタイルの数。
         tiles: compared.bbox.map_or(0, tile_count),
         to: side(&to.id, to.project_revision, &to.image),
     };
@@ -97,6 +112,7 @@ pub fn diff(
     Ok(SavedDiff { dir, info })
 }
 
+// blob を読んで、ハッシュを確かめてから画像にする。
 fn load(source: &impl ProjectReader, reference: &ImageRef) -> Result<Image, Error> {
     let expected = expected_len(reference)?;
     let pixels = source.read_blob(&reference.blob, expected)?;
@@ -104,6 +120,7 @@ fn load(source: &impl ProjectReader, reference: &ImageRef) -> Result<Image, Erro
     verified_image(reference, pixels)
 }
 
+// 4 枚の画像を PNG にする。
 fn encode(codec: &impl ImageCodec, images: &DiffImages) -> Result<DiffPngs, Error> {
     Ok(DiffPngs {
         absdiff: codec.encode(&images.absdiff)?,
@@ -113,6 +130,7 @@ fn encode(codec: &impl ImageCodec, images: &DiffImages) -> Result<DiffPngs, Erro
     })
 }
 
+// チェックポイントの片側の情報。
 fn side(id: &str, project_revision: u64, image: &ImageRef) -> DiffSide {
     DiffSide {
         blob: image.blob.clone(),
@@ -123,17 +141,21 @@ fn side(id: &str, project_revision: u64, image: &ImageRef) -> DiffSide {
     }
 }
 
+// 範囲の違い。id が同じで、中身（多角形かぼかし）が違うものは changed。
 fn region_changes(from: &[Region], to: &[Region]) -> RegionChanges {
+    // クロージャ（その場で書く無名関数）。並びの中から、id が同じ範囲を探して複製する。added・changed・removed の 3 か所で使い回す。
     let find_in = |list: &[Region], id: &str| list.iter().find(|region| region.id == id).cloned();
 
     RegionChanges {
         added: to
             .iter()
             .filter(|region| find_in(from, &region.id).is_none())
+            // filter は条件に合うものだけ残す。map は id の文字を複製して取り出す。collect は Vec にまとめる。
             .map(|region| region.id.clone())
             .collect(),
         changed: to
             .iter()
+            // is_some_and は、Some のときだけ条件を調べ、None なら false。old != **region は、中身（多角形とぼかし）の比べ。** は、借りた借りの外し。
             .filter(|region| find_in(from, &region.id).is_some_and(|old| old != **region))
             .map(|region| region.id.clone())
             .collect(),
@@ -156,13 +178,16 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
+    // 画像の偽物の符号化。幅・高さ・画素をそのまま並べるだけ。
     struct FakeCodec;
 
+    // 読む側の偽物。blob は名前から画素を引く表で持つ。
     struct FakeSource {
         blobs: BTreeMap<String, Vec<u8>>,
         project: Project,
     }
 
+    // 記録の偽物。呼ばれた回数分の（PNG の組, 情報）を持つ。
     struct FakeSink {
         fail: bool,
         saved: RefCell<Vec<(DiffPngs, DiffInfo)>>,
@@ -238,6 +263,7 @@ mod tests {
         }
     }
 
+    // cp-0001 は 2×1 の赤 10（範囲 r1, r2）、cp-0002 は 2×1 の赤 90（範囲 r1 のぼかし変更、r3 追加）、cp-0003 は 3×2 の赤 10。
     fn source() -> FakeSource {
         let small = pixels(10, 2);
         let strong = pixels(90, 2);

@@ -4,6 +4,7 @@
 // checkpoint は checkpoint コマンドのユースケース（いまの状態を、新しい id で残す）。
 pub mod checkpoint;
 pub mod codec;
+// diff は diff コマンドのユースケース（2 つのチェックポイントを比べて、読むだけで、見比べる画像を記録する）。
 pub mod diff;
 pub mod error;
 // export は export コマンドのユースケース。

@@ -76,6 +76,7 @@ enum Command {
         #[arg(value_parser = commands::parse_point)]
         point: (u32, u32),
     },
+    // Diff は、2 つのチェックポイントを比べて、結果の JSON と、見比べる画像（.paint/diffs/ に保存）を返す。読むだけ。
     Diff {
         #[arg(long)]
         from: String,
@@ -254,6 +255,7 @@ fn run() -> Result<(), Failure> {
                 },
                 dry_run,
             ),
+            // from と to は、そのまま DiffRequest の同じ名前の項目に入る（名前だけ書く省略）。
             Command::Diff { from, to } => commands::run_diff(&DiffRequest { from, to }),
             // checkpoint と同じ形で、分岐は run_rollback に分けた。
             Command::Rollback(args) => run_rollback(args),

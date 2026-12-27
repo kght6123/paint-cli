@@ -3877,6 +3877,9 @@ fn rollback_の引数の誤りは終了コード2で何も書かない() {
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
 
+// ここから diff の E2E。
+
+// .paint の中身の一覧から、diffs（diff が書く画像）を除いたもの。diff の前後で比べて、プロジェクト本体が変わっていないことを見る。
 fn without_diffs(dir: &Workdir) -> Vec<(String, Vec<u8>)> {
     snapshot(&dir.file(".paint"))
         .into_iter()
@@ -3885,6 +3888,7 @@ fn without_diffs(dir: &Workdir) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
+// cp-0001（塗る前、範囲は r1 だけ）と cp-0002（r2 を足し、r1 = 画素 (1,0)〜(2,1) の 4 つを赤で塗ったあと）を比べる。標準出力は JSON 1 行だけ（画像は出さない）。変わった画素は 4、bbox は塗った範囲、画像は .paint/diffs/cp-0001_cp-0002/ の 4 枚の PNG。
 fn diff_は差を_json_に出し_4枚の_png_を_diffs_に書く() {
     let dir = Workdir::new("diff_ok");
     init_with_two_checkpoints(&dir);
@@ -3919,6 +3923,7 @@ fn diff_は差を_json_に出し_4枚の_png_を_diffs_に書く() {
     assert_eq!(before.2, sample_pixels());
     assert_eq!(after.2, exported_pixels(&dir));
     assert_eq!((absdiff.0, absdiff.1, boxed.0, boxed.1), (4, 3, 4, 3));
+    // (1, 0) は、塗る前は [21, 234, 200, 128]、塗ったあとは赤 [255, 0, 0, 255]。差は [234, 234, 200]、透明度は 255 に固定。
     assert_eq!(&absdiff.2[4..8], &[234, 234, 200, 255]);
     assert_eq!(&boxed.2[4..8], &[255, 0, 0, 255]);
     assert_eq!(
@@ -3932,6 +3937,7 @@ fn diff_は差を_json_に出し_4枚の_png_を_diffs_に書く() {
 }
 
 #[test]
+// diff は読むだけ。project.json・log.ndjson・blobs・lock は 1 バイトも変わらず、project_revision も上がらない（書くのは diffs だけ）。
 fn diff_はプロジェクトを書き換えず_project_revision_も上げない() {
     let dir = Workdir::new("diff_readonly");
     init_with_two_checkpoints(&dir);
@@ -3951,6 +3957,7 @@ fn diff_はプロジェクトを書き換えず_project_revision_も上げない
 }
 
 #[test]
+// 同じチェックポイントどうしの差は 0。bbox は null で、画像は書く（before と after は同じ）。
 fn 同じチェックポイントどうしの_diff_は差が無く_bbox_は_null() {
     let dir = Workdir::new("diff_same");
     init_with_two_checkpoints(&dir);
@@ -3974,6 +3981,7 @@ fn 同じチェックポイントどうしの_diff_は差が無く_bbox_は_null
 }
 
 #[test]
+// 範囲は id ごとに、足された・消えた（from から見て）・中身が変わったものを出す。cp-0001 は r1 だけ、cp-0002 は r1 と r2。
 fn diff_は範囲の足された消えたを_id_で出す() {
     let dir = Workdir::new("diff_regions");
     init_with_region(&dir);
@@ -3992,6 +4000,7 @@ fn diff_は範囲の足された消えたを_id_で出す() {
 }
 
 #[test]
+// 同じ 2 つを比べ直すと、同じフォルダの同じ名前に同じ中身を書く（増えない）。
 fn 同じ組の_diff_は同じ場所に同じ画像を書く() {
     let dir = Workdir::new("diff_again");
     init_with_two_checkpoints(&dir);
@@ -4006,6 +4015,7 @@ fn 同じ組の_diff_は同じ場所に同じ画像を書く() {
 }
 
 #[test]
+// 大きさの違う 2 つ（cp-0002 だけ 2×2 に差し替えた project.json）は、大きいほう（4×3）の台紙の左上に置き、画像の外は透明として比べる。size_changed が真になる。
 fn 大きさが違う_diff_は台紙を大きいほうに合わせる() {
     let dir = Workdir::new("diff_size");
     init_with_two_checkpoints(&dir);
@@ -4040,6 +4050,7 @@ fn 大きさが違う_diff_は台紙を大きいほうに合わせる() {
 }
 
 #[test]
+// 無い id は、from でも to でも終了コード 3。何も書かず、diffs も作らない。
 fn 無いチェックポイントの_diff_は終了コード3で何も書かない() {
     let dir = Workdir::new("diff_unknown");
     init_with_two_checkpoints(&dir);
@@ -4059,6 +4070,7 @@ fn 無いチェックポイントの_diff_は終了コード3で何も書かな�
 }
 
 #[test]
+// プロジェクトが無ければ 3（.paint は作らない）、書く側がロックを持っていれば 4、blob が無ければ 3、壊れていれば 5。読む側のロックどうしは並べる。
 fn diff_は_paint_が無い_ロック中_blob_の欠けと破損を断る() {
     let bare = Workdir::new("diff_bare");
     let none = bare.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
@@ -4095,6 +4107,7 @@ fn diff_は_paint_が無い_ロック中_blob_の欠けと破損を断る() {
 }
 
 #[test]
+// diffs がリンクなら、その先（.paint の外）に書かず、内部エラー（1）で断る。
 fn diffs_がリンクなら_diff_は外に書かず終了コード1() {
     let dir = Workdir::new("diff_link");
     init_with_two_checkpoints(&dir);
@@ -4108,6 +4121,7 @@ fn diffs_がリンクなら_diff_は外に書かず終了コード1() {
 }
 
 #[test]
+// --from か --to が無い・余計な引数・知らない引数は、終了コード 2（usage）。何も出さず、何も書かない。
 fn diff_の引数の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("diff_bad_args");
     init_with_two_checkpoints(&dir);

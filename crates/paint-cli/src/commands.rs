@@ -329,6 +329,7 @@ pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
 /// paint diff --from cp-0001 --to cp-0002: 2 つのチェックポイントを比べて、結果の JSON を 1 行出す。画像（before・after・absdiff・bbox）は .paint/diffs/ に書き、JSON にはそのパスを入れる（画像は標準出力に出さない）。
 /// # Errors
 /// .paint かチェックポイントか blob が無い（3）、blob の中身が合わない（5）、台紙が大きすぎる（2）、ロックを取れない（4）、読めない・書けない（1）。
+// 読むだけなので、view と同じ読む側（FsReader、共有ロック）で開く。同じ FsReader が、読む約束と記録の約束の両方を満たす。
 pub fn run_diff(request: &DiffRequest) -> Result<(), Failure> {
     let store = FsReader::open(Path::new("."))?;
     let saved = diff(&store, &PngCodec, &store, request)?;
