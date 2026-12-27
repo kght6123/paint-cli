@@ -178,9 +178,9 @@ impl Store for FsStore {
 // リカバリ。last_seq より後ろのログ行（未確定）と、半端な最後の行を切り詰める。Store::discard_unconfirmed から呼ばれ、record が書く前に動く。
 fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     let path = dir.join("log.ndjson");
-    // let ... else は、形が合わなければ else の中で抜ける。ログがまだ無ければ、切り詰めるものが無いので、何もせず終える。
+    // let ... else は、形が合わなければ else の中で抜ける。ログがまだ無いとき、確定した操作が無い（last_seq が 0）なら切り詰めるものが無いので何もせず終え、あるなら、失われたログなので、blob を書く前に断る（missing_log）。
     let Some(bytes) = read_log(&path)? else {
-        return Ok(());
+        return missing_log(last_seq);
     };
     // keep は、残すバイト数（確定している先頭部分の長さ）。
     let keep = confirmed_log_len(&bytes, last_seq)?;
@@ -189,6 +189,16 @@ fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     if keep < bytes.len() {
         truncate(&path, keep)
             .map_err(|error| io_error("log.ndjson を切り詰められません", &error))?;
+    }
+    Ok(())
+}
+
+// log.ndjson が無いときの扱い。last_seq が 1 以上なら、確定した操作のログが無いので NotFound（終了コード3）。append_log が、開いたあとにログが消えたときに止まるのと同じ種類で、blob を書く前に止める。0 なら、まだ何も無いだけなので何もしない。
+fn missing_log(last_seq: u64) -> Result<(), Error> {
+    if last_seq > 0 {
+        return Err(Error::NotFound(
+            "log.ndjson が見つかりません（確定した操作があるのに、ログがありません）".to_string(),
+        ));
     }
     Ok(())
 }
@@ -334,8 +344,12 @@ fn remove_orphans(project_dir: &Path) {
 
 // lock が取れる（持ち主が終了している）、かつ古い一時フォルダだけを消す。lock がまだ無いものは、フォルダ自体が古いときだけ消す（作っている途中ではなく、lock を作る前に落ちたもの）。
 fn remove_if_orphaned(dir: &Path) {
-    // lock を読み取りで開く。無いとき（NotFound）は、フォルダ自体の古さで決める。ほかの理由で開けないときは触らない。
-    let file = match File::open(dir.join("lock")) {
+    // lock を読み書きで開く（create しないので、無ければ作らない）。排他ロック（try_lock）は、読み取り専用で開いたファイルでは取れない環境があるため、write(true) も付ける。無いとき（NotFound）は、フォルダ自体の古さで決める。ほかの理由で開けないときは触らない。
+    let file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))
+    {
         Ok(file) => file,
         Err(error) => {
             if error.kind() == io::ErrorKind::NotFound
@@ -942,6 +956,30 @@ mod tests {
     }
 
     #[test]
+    // 切り詰めの時点で止まるので、record は blob も書かない。
+    fn 確定した操作があるのにログが無ければ切り詰めの時点で対象なしになる() {
+        let dir = TestDir::new("fs_recover_missing_log");
+        let first = initialized(&dir);
+        fs::remove_file(dir.path().join(".paint/log.ndjson")).expect("消せる");
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.discard_unconfirmed(first.last_seq);
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(!dir.path().join(".paint/log.ndjson").exists());
+    }
+
+    #[test]
+    // last_seq が 0 のときは、今までどおり何もしない。
+    fn 確定した操作が無ければログが無くても切り詰めは何もせず終わる() {
+        let dir = TestDir::new("fs_recover_missing_log_empty");
+        committed(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        assert_eq!(store.discard_unconfirmed(0), Ok(()));
+    }
+
+    #[test]
     fn ログが無くても書く側で開ける() {
         let dir = TestDir::new("fs_recover_no_log");
         committed(&dir);
@@ -971,6 +1009,21 @@ mod tests {
         let _store = FsStore::create(dir.path()).expect("作れる");
 
         assert!(!orphan.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // lock の権限を 0o444（読むだけ）にして、書き込みで開けなくする。開けないときは、持ち主の有無が分からないので触らない。
+    fn 書き込みで開けない_lock_の一時フォルダは古くても触らない() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("fs_stale_readonly_lock");
+        let readonly = place_temp(&dir, ".paint.tmp-99999-2", 3600);
+        fs::set_permissions(readonly.join("lock"), fs::Permissions::from_mode(0o444))
+            .expect("権限を変えられる");
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(readonly.join("blobs").is_dir());
     }
 
     #[test]
