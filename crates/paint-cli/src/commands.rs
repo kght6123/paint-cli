@@ -21,7 +21,9 @@ use paint_usecase::{Bbox, Bounds, Point, Sampling};
 use serde_json::{Value, json};
 use std::path::Path;
 
+// --polygon の値。clap は、Vec をそのまま受けると「値を複数回渡す」引数にしてしまうので、1 つの値として読ませるために包む。
 #[derive(Clone, Debug, PartialEq)]
+// ( ) で値を持つ struct（タプル構造体）。中の値は .0 で取り出す。#[derive(Clone, Debug, PartialEq)] は、複製・デバッグ表示・== の比べ方を自動で作る。
 pub struct Polygon(pub Vec<Point>);
 
 // --from に渡せる PNG ファイルの大きさの上限。
@@ -48,6 +50,7 @@ pub fn run_init(from: &Path) -> Result<(), Failure> {
     // 結果は標準出力に1行の JSON で出す（画像そのものは出さない）。
     // println! は標準出力に1行出す（eprintln! の標準エラーでないほう）。
     println!("{}", init_line(&project));
+    // 成功。返す値は無い。
     Ok(())
 }
 
@@ -89,6 +92,7 @@ pub fn run_export(out: &Path) -> Result<(), Failure> {
     // 同じ名前 out で作り直す（let の作り直し）。出力先が .paint の中なら、ここで引数エラーとして止まる。
     let out = checked_output(out)?;
     // export は読むだけなので、書く側（FsStore）ではなく読む側（FsReader）で開く。共有ロックなので、他の読む paint と同時に動かせる。let mut ではなく let（書き換えない）。
+    // Path::new(".") は、いまのフォルダ。open は、.paint が無ければ「対象なし」（終了コード3）、書く側が持っていれば「競合」（4）で失敗する。
     let store = FsReader::open(Path::new("."))?;
     // &store は、読む約束 ProjectReader を満たす値として渡す。
     let exported = export(&store, &PngCodec)?;
@@ -119,6 +123,7 @@ pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
             x: *x,
             y: *y,
         }),
+        // | は「どちらでも」。enum の match は _ だけの腕を避けて、残りの形を全部書く。
         Some(_) | None => Err(format!(
             "x,y,w,h の4つの0以上の整数をカンマで区切って指定してください（受け取った値: {text}）"
         )),
@@ -139,6 +144,7 @@ fn parse_digits(part: &str) -> Option<u32> {
 pub fn parse_point(text: &str) -> Result<(u32, u32), String> {
     let parts: Option<Vec<u32>> = text.split(',').map(parse_digits).collect();
     match parts.as_deref() {
+        // [x, y] は、ちょうど 2 つの要素の並びに合う。x と y は借りているので、* で値を取り出す（f64 はコピーできる）。
         Some([x, y]) => Ok((*x, *y)),
         Some(_) | None => Err(format!(
             "x,y の2つの0以上の整数をカンマで区切って指定してください（受け取った値: {text}）"
@@ -149,15 +155,25 @@ pub fn parse_point(text: &str) -> Result<(u32, u32), String> {
 /// --polygon の値 "x,y x,y x,y ..."（空白で区切った点。各点は、カンマで区切った 2 つの数）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。点の数や面積などの確かめは、範囲を作るときに paint-domain がする。
 /// # Errors
 /// 点が「数,数」の形でないとき。
+// 失敗の中身は、人が読む文（String）。clap が、これを引数エラーとして出す。
 pub fn parse_polygon(text: &str) -> Result<Polygon, String> {
+    // split_whitespace は、空白（連続も可）で区切る。各点を parse_pair で (x, y) にし、collect で Result の Vec にまとめる（1 つでも失敗なら全体が失敗）。
+    // 最後の式（; が無い）が、関数の戻り値になる。
     text.split_whitespace()
+        // 関数の名前（parse_pair）をそのまま渡せる。|part| parse_pair(part) と同じ。
         .map(parse_pair)
+        // ::<型> で、集める先の型を指定する（turbofish）。
         .collect::<Result<Vec<Point>, String>>()
+        // Result の map は、Ok のときだけ中身を変える。タプル構造体の名前 Polygon は、値を包む関数として使える。
         .map(Polygon)
 }
 
+// "x,y" を点にする。数は f64 として読める書き方（小数・負・指数）。
+// Point は (f64, f64) の別名。
 fn parse_pair(text: &str) -> Result<Point, String> {
+    // parse() は、文字を数にする（型は左の f64 から決まる）。ok() は、Result を Option にする（失敗は None）。Option の並びを collect すると、1 つでも None なら全体が None。
     let numbers: Option<Vec<f64>> = text.split(',').map(|part| part.parse().ok()).collect();
+    // as_deref は、Option<Vec<f64>> を Option<&[f64]>（借りた並び）にする。
     match numbers.as_deref() {
         Some([x, y]) => Ok((*x, *y)),
         Some(_) | None => Err(format!(
@@ -228,7 +244,9 @@ pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
 /// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
 /// # Errors
 /// .paint が無い（3）、--expected-revision が違う・ロックを取れない（4）、多角形か feather が不正・範囲が画像の外・大きすぎる（2）、読めない・書けない（1）。
+// &RegionAdd は借りる。dry_run は、読むだけの道と書く道を分ける。
 pub fn run_region_add(request: &RegionAdd, dry_run: bool) -> Result<(), Failure> {
+    // if は式なので、各枝の値がそのまま関数の戻り値になる。
     if dry_run {
         run_region_preview(request)
     } else {
@@ -236,37 +254,55 @@ pub fn run_region_add(request: &RegionAdd, dry_run: bool) -> Result<(), Failure>
     }
 }
 
+// --dry-run。読むだけなので、export と同じ読む側（FsReader、共有ロック）で開く。
+// Failure は、終了コードと JSON を持つ型。? が、Error を Failure に変える（From）。
 fn run_region_preview(request: &RegionAdd) -> Result<(), Failure> {
     let store = FsReader::open(Path::new("."))?;
+    // &store は、読む約束（ProjectReader）として借りて渡す。
     let preview = region_preview(&store, request)?;
+    // println! は、標準出力に 1 行出す。{} は、値（Value）を JSON の文字にして入れる。
     println!("{}", region_preview_line(&preview));
     Ok(())
 }
 
+// 範囲を足す。書くので、排他ロックを取る書く側（FsStore）で開く。
+// 書くので、ロックも排他にする。
 fn run_region_write(request: &RegionAdd) -> Result<(), Failure> {
+    // mut は、あとで書き換える変数の印。region_add が、store に書く。
     let mut store = FsStore::open(Path::new("."))?;
+    // &mut は、書き換える借り方。
     let added = region_add(&mut store, request)?;
+    // feather は結果には入っていないので、頼んだ値を渡す。
     println!("{}", region_added_line(&added, request.feather));
     Ok(())
 }
 
+// bbox の JSON。x, y は左上、w, h は幅と高さ（view の --bbox と同じ並び）。
+// Value は serde_json の JSON の値。
 fn bbox_json(bbox: &Bounds) -> Value {
+    // json! は、JSON を書いたとおりに作る。{ } の中に Rust の値をそのまま書ける。
     json!({ "x": bbox.x, "y": bbox.y, "w": bbox.width, "h": bbox.height })
 }
 
+// --dry-run の結果の 1 行。
+// dry-run では、書いていないので、region_id と project_revision は出さない。
 fn region_preview_line(preview: &RegionPreview) -> Value {
     json!({
         "command": "region_add",
         "dry_run": true,
+        // json! の中に、別の json! の値を入れられる。
         "bbox": bbox_json(&preview.bbox),
         "tiles": preview.tiles,
     })
 }
 
+// 範囲を足した結果の 1 行。
+// RegionAdded は、足した結果。
 fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
     json!({
         "command": "region_add",
         "dry_run": false,
+        // json! は値を借りて読むので、String のままでよい。
         "region_id": added.region_id,
         "feather": feather,
         "bbox": bbox_json(&added.preview.bbox),
@@ -443,6 +479,7 @@ mod tests {
     }
 
     #[test]
+    // assert_eq! で、読んだ結果（Ok(Polygon(..))）を、期待どおりの値と比べる。5e1 は 50.0 と同じ書き方。
     fn 多角形は空白で区切った_x_y_の並びで読む() {
         assert_eq!(
             parse_polygon("1,2 3.5,-4 5e1,6"),
@@ -459,6 +496,7 @@ mod tests {
     }
 
     #[test]
+    // [ ... ] の配列を for で回し、1 つずつ is_err() で失敗を確かめる。{text} は、失敗したときに出す文に値を入れる。
     fn 点が_x_y_の形でない多角形は読めない() {
         for text in [
             "1,2 3",
@@ -483,6 +521,7 @@ mod tests {
         );
     }
 
+    // テストで使う、決まった範囲。
     fn bounds() -> Bounds {
         Bounds {
             height: 5,

@@ -9,8 +9,10 @@ use std::time::{Duration, SystemTime};
 const WIDTH: u32 = 4;
 const HEIGHT: u32 = 3;
 
+// 画像の中に収まる、見本用の四角形（x は 0.5〜3.5、y は 0.5〜2.5）。
 const SQUARE: &str = "0.5,0.5 3.5,0.5 3.5,2.5 0.5,2.5";
 
+// region add の引数の誤り。(引数, 期待する error.kind) の組を並べる。
 const BAD_REGION_ARGS: [(&[&str], &str); 15] = [
     (
         &["region", "add", "--polygon", "0,0 1,1", "--feather", "0"],
@@ -1459,6 +1461,8 @@ fn pick_の座標の誤りは終了コード2で何も出さない() {
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
 
+// ここから region add の E2E。見本の画像は 4×3 なので、多角形はその中に収める。
+// project.json と log.ndjson から、前後で比べる値を取り出す。log は 1 行ずつ JSON にして、配列で返す。
 fn log_lines(dir: &Workdir) -> Vec<Value> {
     let text = fs::read_to_string(dir.file(".paint/log.ndjson"))
         .unwrap_or_else(|error| panic!("ログを読めません: {error}"));
@@ -1470,6 +1474,7 @@ fn log_lines(dir: &Workdir) -> Vec<Value> {
         .collect()
 }
 
+// blobs の中のファイルの名前を、名前順に並べる。
 fn blob_names(dir: &Workdir) -> Vec<String> {
     let entries = fs::read_dir(dir.file(".paint/blobs"))
         .unwrap_or_else(|error| panic!("blobs を読めません: {error}"));
@@ -1484,6 +1489,7 @@ fn blob_names(dir: &Workdir) -> Vec<String> {
 }
 
 #[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。region_id は r1、project_revision は init の 1 から 2 に上がる。bbox はぼかし（feather 1 → 半径 3）を含む。
 fn region_add_は範囲を足して_json_を1行だけ出す() {
     let dir = Workdir::new("region_add_ok");
     init_sample(&dir, &sample_pixels());
@@ -1500,6 +1506,7 @@ fn region_add_は範囲を足して_json_を1行だけ出す() {
     assert_eq!(line["region_id"], "r1");
     assert_eq!(line["feather"], 1.0);
     assert_eq!(line["project_revision"], 2);
+    // 範囲は x 0〜3、y 0〜2 の画素に触れ、ぼかしの半径 3 だけ広がっても画像の中（4×3）に切り詰められる。
     assert_eq!(line["bbox"]["x"], 0);
     assert_eq!(line["bbox"]["y"], 0);
     assert_eq!(line["bbox"]["w"], 4);
@@ -1508,6 +1515,7 @@ fn region_add_は範囲を足して_json_を1行だけ出す() {
 }
 
 #[test]
+// 範囲は project.json にだけ置く。log には region_add の行が 1 本増え、通し番号は 2。画像の blob は増えず、project.json の image も変わらない。
 fn region_add_は_project_json_とログに書き_blob_は増やさない() {
     let dir = Workdir::new("region_add_files");
     let init = init_sample(&dir, &sample_pixels());
@@ -1532,10 +1540,12 @@ fn region_add_は_project_json_とログに書き_blob_は増やさない() {
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[2]["seq"], 2);
     assert_eq!(lines[2]["op"], "region_add");
+    // ログの region は、apply で再生できるよう、id・多角形・ぼかしを project.json と同じ形で持つ。
     assert_eq!(lines[2]["region"], project["regions"][0]);
 }
 
 #[test]
+// 2 つめの範囲は r2。1 つめは残り、版と通し番号は 1 ずつ上がる。
 fn region_add_を重ねると_id_は_r1_r2_と増える() {
     let dir = Workdir::new("region_add_twice");
     init_sample(&dir, &sample_pixels());
@@ -1560,6 +1570,7 @@ fn region_add_を重ねると_id_は_r1_r2_と増える() {
 }
 
 #[test]
+// 小数は丸めずにそのまま保存する（0.1 のような 2 進数で割り切れない値でも、読み戻して同じ）。
 fn region_add_の小数は保存しても値が変わらない() {
     let dir = Workdir::new("region_add_float");
     init_sample(&dir, &sample_pixels());
@@ -1585,6 +1596,7 @@ fn region_add_の小数は保存しても値が変わらない() {
 }
 
 #[test]
+// 範囲を足しても画像は変わらない。export した PNG は、足す前と画素まで同じ。
 fn region_add_のあとも画像は変わらない() {
     let dir = Workdir::new("region_add_image");
     let pixels = sample_pixels();
@@ -1596,6 +1608,7 @@ fn region_add_のあとも画像は変わらない() {
     assert_eq!(output.status.code(), Some(0));
     let (width, height, exported) = read_png(&dir.file("out.png"));
     assert_eq!((width, height), (WIDTH, HEIGHT));
+    // 透明な画素（透明度 0）の色は、書き出しで 0 に揃う。比べるのは透明度が 0 でない画素だけ。
     for (before, after) in pixels.chunks(4).zip(exported.chunks(4)) {
         if before[3] != 0 {
             assert_eq!(before, after);
@@ -1604,6 +1617,7 @@ fn region_add_のあとも画像は変わらない() {
 }
 
 #[test]
+// --dry-run は本物のファイルを 1 バイトも変えない。出すのは bbox とタイルの数だけ（region_id も project_revision も出さない）。
 fn region_add_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
     let dir = Workdir::new("region_add_dry");
     init_sample(&dir, &sample_pixels());
@@ -1634,6 +1648,7 @@ fn region_add_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() 
 }
 
 #[test]
+// ぼかしなしなら、範囲に触れる画素だけが bbox になる。dry-run で、x 1〜2・y 1 の 2 画素に収まる小さな四角を見る。
 fn region_add_の_dry_run_のぼかしなしの_bbox_は触れる画素だけ() {
     let dir = Workdir::new("region_add_dry_bbox");
     init_sample(&dir, &sample_pixels());
@@ -1657,6 +1672,7 @@ fn region_add_の_dry_run_のぼかしなしの_bbox_は触れる画素だけ() 
 }
 
 #[test]
+// --expected-revision が合えば成功し、違えば終了コード 4（conflict）で何も書かない。dry-run でも同じ。
 fn region_add_は期待する版が違えば終了コード4で何も書かない() {
     let dir = Workdir::new("region_add_revision");
     init_sample(&dir, &sample_pixels());
@@ -1697,6 +1713,7 @@ fn region_add_は期待する版が違えば終了コード4で何も書かな�
 }
 
 #[test]
+// 引数の誤りは、どれも終了コード 2。何も出さず、何も書かない。多角形が作れない・ぼかしが範囲外・画像の外・書き方の誤りを、種類まで 1 つずつ確かめる。
 fn region_add_の引数の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("region_add_bad_args");
     init_sample(&dir, &sample_pixels());
@@ -1713,6 +1730,7 @@ fn region_add_の引数の誤りは終了コード2で何も書かない() {
 }
 
 #[test]
+// プロジェクトが無いフォルダでは、終了コード 3（not_found）。dry-run でも同じ。.paint は作らない。
 fn プロジェクトが無ければ_region_add_は終了コード3() {
     let dir = Workdir::new("region_add_no_project");
 
@@ -1730,6 +1748,7 @@ fn プロジェクトが無ければ_region_add_は終了コード3() {
 }
 
 #[test]
+// 書く側が排他ロックを持っていれば、region add は競合（4）で止まり、何も書かない。
 fn 書く側が排他ロックを持っていれば_region_add_は終了コード4() {
     let dir = Workdir::new("region_add_locked");
     init_sample(&dir, &sample_pixels());

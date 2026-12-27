@@ -1,4 +1,4 @@
-//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export と view と pick、操作の記録（record.rs）、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
+//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export と view と pick と region、操作の記録（record.rs）、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
 
 // codec は画像の読み込みの trait、store は保存の trait と保存する中身の型、init は init コマンドのユースケース。
 pub mod codec;
@@ -10,6 +10,7 @@ pub mod init;
 pub mod pick;
 // record は、操作を1つ記録する部品（blob → ログ → project.json の順）。
 pub mod record;
+// region は region add コマンドのユースケース（範囲を project.json に足す）。
 pub mod region;
 pub mod store;
 // view は view コマンドのユースケース（読むだけで、切り出して拡大・縮小した画像を記録する）。
