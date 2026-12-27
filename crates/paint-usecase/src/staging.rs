@@ -4,6 +4,9 @@ use crate::store::{LogLine, Project, ProjectReader, Store};
 // BTreeMap は、キー順に並ぶ「キー → 値」の表。
 use std::collections::BTreeMap;
 
+// const は、実行前に値が決まる定数。usize は大きさや個数の整数の型。1024 を 3 回掛けると 1 GiB のバイト数。
+pub(crate) const MAX_STAGED_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
 // Changes は、まだ書いていない変更。blob は名前（ハッシュ）ごとに 1 つ。
 pub(crate) struct Changes {
     blobs: BTreeMap<String, Vec<u8>>,
@@ -17,6 +20,9 @@ pub(crate) struct Staging<'a, S: ProjectReader> {
     // &'a S は、S を 'a の間だけ借りる。読むだけなので、読み取り専用の保存先（--dry-run）でも使える。
     base: &'a S,
     changes: Changes,
+    // limit はためてよい合計、staged はいまの合計（どちらもバイト数）。
+    limit: usize,
+    staged: usize,
 }
 
 // Changes のメソッド。
@@ -59,7 +65,17 @@ impl<'a, S: ProjectReader> Staging<'a, S> {
             project: None,
         };
 
-        Self { base, changes }
+        Self {
+            base,
+            changes,
+            limit: MAX_STAGED_BYTES,
+            staged: 0,
+        }
+    }
+
+    // 上限だけを変えた値を作って返す。..self は「残りのフィールドは self から持ってくる」。テストで小さい上限を使う。
+    pub(crate) fn limited(self, limit: usize) -> Self {
+        Self { limit, ..self }
     }
 
     // 借りている base を手放して、ためた変更だけを取り出す。このあと本物の保存先を書き換えられる。
@@ -112,6 +128,17 @@ impl<S: ProjectReader> Store for Staging<'_, S> {
     }
 
     fn put_blob(&mut self, hash: &str, pixels: &[u8]) -> Result<(), Error> {
+        // contains_key は、表にそのキーがあるかを bool で返す。! は否定。同じ名前の blob は 1 回だけ数える。
+        let new = !self.changes.blobs.contains_key(hash);
+        // if は値を返せるので、足し算の右側にそのまま書ける。
+        let total = self.staged + if new { pixels.len() } else { 0 };
+        if total > self.limit {
+            return Err(Error::InvalidInput(format!(
+                "まとめて書く画像の合計が上限（{} バイト）を超えます。操作を分けてください",
+                self.limit
+            )));
+        }
+        self.staged = total;
         self.changes.blobs.insert(hash.to_string(), pixels.to_vec());
         Ok(())
     }
