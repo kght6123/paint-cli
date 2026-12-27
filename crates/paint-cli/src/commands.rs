@@ -303,6 +303,12 @@ mod tests {
     }
 
     #[test]
+    fn 先頭の0があっても座標として読める() {
+        assert_eq!(parse_point("007,01"), Ok((7, 1)));
+        assert_eq!(parse_point("000,0"), Ok((0, 0)));
+    }
+
+    #[test]
     fn 整数が2つでない座標は読めない() {
         for text in [
             "",

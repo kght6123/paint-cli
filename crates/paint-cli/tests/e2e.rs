@@ -1312,37 +1312,46 @@ fn blob_が壊れていれば_pick_は終了コード5で何も出さない() {
 }
 
 #[test]
+fn blob_が無ければ_pick_は終了コード3で何も出さない() {
+    let dir = Workdir::new("pick_missing_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    fs::remove_file(blob_path(&dir, &init)).expect("消せる");
+
+    let output = dir.paint(&["pick", "0,0"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+}
+
+#[test]
 // 画像の外の座標（幅 4・高さ 3 なので x は 0〜3、y は 0〜2）と、読めない書き方は、どれも引数の誤り（2）。何も出さず、何も書かない。
 fn pick_の座標の誤りは終了コード2で何も出さない() {
     let dir = Workdir::new("pick_bad_args");
     init_sample(&dir, &sample_pixels());
     let before = snapshot(&dir.file(".paint"));
-    let cases: [&[&str]; 12] = [
-        &["pick"],
-        &["pick", "4,0"],
-        &["pick", "0,3"],
-        &["pick", "4294967295,0"],
-        &["pick", "4294967296,0"],
-        &["pick", "1"],
-        &["pick", "1,2,3"],
-        &["pick", "a,b"],
-        &["pick", "-1,2"],
-        &["pick", " 1,2"],
-        &["pick", "1.5,2"],
-        &["pick", "1,2", "3,4"],
+    let cases: [(&[&str], &str); 12] = [
+        (&["pick"], "usage"),
+        (&["pick", "4,0"], "invalid_input"),
+        (&["pick", "0,3"], "invalid_input"),
+        (&["pick", "4294967295,0"], "invalid_input"),
+        (&["pick", "4294967296,0"], "usage"),
+        (&["pick", "1"], "usage"),
+        (&["pick", "1,2,3"], "usage"),
+        (&["pick", "a,b"], "usage"),
+        (&["pick", "-1,2"], "usage"),
+        (&["pick", " 1,2"], "usage"),
+        (&["pick", "1.5,2"], "usage"),
+        (&["pick", "1,2", "3,4"], "usage"),
     ];
 
-    for args in cases {
+    for (args, kind) in cases {
         let output = dir.paint(args);
 
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         // 書き方の誤りは usage、画像の外は invalid_input（どちらも終了コード 2）。
-        let kind = error_json(&output)["error"]["kind"].clone();
-        assert!(
-            kind == "usage" || kind == "invalid_input",
-            "{args:?}: {kind}"
-        );
+        assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
     }
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
