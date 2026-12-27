@@ -280,14 +280,12 @@ fn parse_checkpoints(value: &Value) -> Result<Vec<Checkpoint>, Error> {
         .iter()
         .map(parse_checkpoint)
         .collect::<Result<Vec<_>, _>>()?;
-    // 同じ id が 2 つあれば、どちらを戻すか決められない。BTreeSet は、重ならない値の集まりで、insert は新しい値のときだけ true。
     let mut seen = BTreeSet::new();
-    // all は、全部が新しい id のときだけ true。! で反転して、重なりがあれば断る（has_duplicate_id と同じ考え方）。
     if !checkpoints
         .iter()
-        .all(|checkpoint| seen.insert(&checkpoint.id))
+        .all(|checkpoint| seen.insert(checkpoint_number(&checkpoint.id)))
     {
-        return Err(missing("checkpoints[].id（重ならない名前）"));
+        return Err(missing("checkpoints[].id（重ならない番号）"));
     }
 
     // 読めたチェックポイントを、成功として返す。
@@ -1223,5 +1221,44 @@ mod tests {
 
             assert!(matches!(result, Err(Error::Internal(_))), "{checkpoints}");
         }
+    }
+
+    #[test]
+    fn 番号が同じなら_id_の書き方が違っても重なりとして内部エラーになる() {
+        let good = checkpointed_json()["checkpoints"][0].clone();
+        let renamed = |id: &str| {
+            let mut item = good.clone();
+            item["id"] = json!(id);
+            item
+        };
+        let overlapping = [
+            json!([renamed("cp-0001"), renamed("cp-1")]),
+            json!([renamed("cp-1"), renamed("cp-00001")]),
+        ];
+
+        for checkpoints in overlapping {
+            let mut value = checkpointed_json();
+            value["checkpoints"] = checkpoints.clone();
+
+            let result = parse_project(value.to_string().as_bytes());
+
+            assert!(matches!(result, Err(Error::Internal(_))), "{checkpoints}");
+        }
+    }
+
+    #[test]
+    fn 番号が違えば_id_の桁数が違っても読める() {
+        let good = checkpointed_json()["checkpoints"][0].clone();
+        let renamed = |id: &str| {
+            let mut item = good.clone();
+            item["id"] = json!(id);
+            item
+        };
+        let mut value = checkpointed_json();
+        value["checkpoints"] = json!([renamed("cp-1"), renamed("cp-0002"), renamed("cp-10")]);
+
+        let project = parse_project(value.to_string().as_bytes()).expect("読める");
+
+        assert_eq!(project.checkpoints.len(), 3);
     }
 }
