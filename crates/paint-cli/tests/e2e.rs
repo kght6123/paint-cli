@@ -3740,7 +3740,6 @@ fn rollback_は何度でも行き来でき_そのたびに新しい_id_が増え
 }
 
 #[test]
-// --dry-run は、実ファイルを 1 バイトも変えない。出すのは、新しい id・戻し元・画像全体の bbox とタイルの数だけ。戻し先の blob は読まないので、無くても成功する。
 fn rollback_の_dry_run_は何も書かず新しい_id_と画像全体の範囲だけ出す() {
     let dir = Workdir::new("rb_dry");
     init_with_two_checkpoints(&dir);
@@ -3762,6 +3761,40 @@ fn rollback_の_dry_run_は何も書かず新しい_id_と画像全体の範囲�
     assert!(line.get("blob").is_none());
     assert!(line.get("project_revision").is_none());
     assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn rollback_の_dry_run_も戻し先の_blob_の欠けと破損を本番と同じに断る() {
+    let dir = Workdir::new("rb_dry_blob");
+    init_with_two_checkpoints(&dir);
+    let name = dir.read_json(".paint/project.json")["checkpoints"][0]["image"]["blob"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let blob = dir.file(".paint/blobs").join(name);
+    let original = fs::read(&blob).unwrap();
+    let mut broken = original.clone();
+    broken[0] ^= 1;
+    fs::write(&blob, &broken).unwrap();
+    let broken_before = snapshot(&dir.file(".paint"));
+
+    let corrupt_dry = dir.paint(&["rollback", "cp-0001", "--dry-run"]);
+    let corrupt_real = dir.paint(&["rollback", "cp-0001"]);
+
+    assert_eq!(corrupt_dry.status.code(), Some(5));
+    assert_eq!(corrupt_real.status.code(), Some(5));
+    assert_eq!(error_json(&corrupt_dry)["error"]["kind"], "hash_mismatch");
+    assert!(corrupt_dry.stdout.is_empty());
+    assert_eq!(snapshot(&dir.file(".paint")), broken_before);
+    fs::remove_file(&blob).unwrap();
+    let gone_before = snapshot(&dir.file(".paint"));
+
+    let gone_dry = dir.paint(&["rollback", "cp-0001", "--dry-run"]);
+    let gone_real = dir.paint(&["rollback", "cp-0001"]);
+
+    assert_eq!(gone_dry.status.code(), Some(3));
+    assert_eq!(gone_real.status.code(), Some(3));
+    assert_eq!(snapshot(&dir.file(".paint")), gone_before);
 }
 
 #[test]
