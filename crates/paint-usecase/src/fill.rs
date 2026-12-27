@@ -12,6 +12,8 @@ use paint_domain::hash::blake3_hex;
 use paint_domain::image::{Image, ImageError};
 // Mask は被覆率のマスク。
 use paint_domain::region::{Mask, region_bounds, region_mask, tile_count};
+// once は、値を 1 つだけ返す並び（chain でつなぐ）。
+use std::iter::once;
 
 // fill の頼み方。region は塗る範囲の id（r1 など）、color は塗る色、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
 // color は Copy の配列。region は、持ち主のある文字（String）で受け取る。
@@ -57,6 +59,8 @@ pub fn fill(store: &mut (impl Store + ProjectReader), request: &Fill) -> Result<
     apply_to_region(
         store,
         target,
+        // 書く blob は、塗った結果の 1 つだけ。
+        None,
         // 画像と範囲のマスクを受け取って、塗った新しい画像を返す関数。
         |image, mask| fill_image(image, mask, color).map_err(image_error),
         // 結果の画像の参照・範囲の id・通し番号を受け取って、ログの行を作る関数。
@@ -90,6 +94,8 @@ pub(crate) fn apply_to_region(
     store: &mut (impl Store + ProjectReader),
     // '_ は、ライフタイムの名前を省く書き方。
     target: Target<'_>,
+    // 結果の blob のほかに、いっしょに書く blob（patch external の、外部の画像）。無ければ None。結果の blob より先に書く。
+    extra: Option<NewBlob<'_>>,
     // FnOnce は、1 回だけ呼ぶ関数の約束。借りた画像とマスクから、新しい画像（か Error）を作る。
     paint: impl FnOnce(&Image, &Mask) -> Result<Image, Error>,
     // 結果の画像の参照・範囲の id・通し番号から、ログの行を作る。
@@ -131,15 +137,24 @@ pub(crate) fn apply_to_region(
     // region は、このあと使わないので、中の id を持ち主ごと取り出す（複製しない）。
     let id = region.id;
 
+    // 書く blob の並び。extra（あれば）→ 結果の順。into_iter は、Option を「0 個か 1 個の並び」にする。chain は、並びをつなぐ。once は、1 つだけの並び。
+    let blobs: Vec<NewBlob<'_>> = extra
+        // Option の into_iter は、Some なら 1 つ、None なら 0 個の並び。
+        .into_iter()
+        // chain は、並びのうしろに別の並びをつなぐ。結果の blob は、extra のあと。
+        .chain(once(NewBlob {
+            hash: &hash,
+            pixels: painted.pixels(),
+        }))
+        // collect は、並びを Vec に集める。型は左の Vec<NewBlob> で決まる。
+        .collect();
+
     // blob → ログ → project.json の順で書く。範囲の一覧は、record が、いまのまま引き継ぐ。
     let next = record(
         store,
         &project,
-        // &[ ... ] は、1 つだけの並びを借りる。
-        &[NewBlob {
-            hash: &hash,
-            pixels: painted.pixels(),
-        }],
+        // blobs は Vec。& で、スライスとして借りる。
+        &blobs,
         reference,
         // 通し番号を受け取って、ログの行を作るクロージャ。通し番号は、record が決める。
         |seq| make_line(line_image, id, seq),

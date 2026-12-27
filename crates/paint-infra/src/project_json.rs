@@ -4,7 +4,8 @@
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
 // format_color は、色を小文字の #rrggbbaa にする（paint-usecase が paint-domain から再公開したもの）。
-use paint_usecase::{MAX_FEATHER, Point, format_color};
+// Place は、paint-usecase が paint-domain から再公開したもの（infra は domain に直接つながらない）。MAX_FEATHER は、feather の上限（project.json を読むときの確かめに使う）。
+use paint_usecase::{MAX_FEATHER, Place, Point, format_color};
 // BTreeSet は、重ならない値の集まり（標準ライブラリ）。
 use std::collections::BTreeSet;
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
@@ -46,7 +47,14 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "op": "init",
             "image": image_json(image),
         }),
-        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
+        // patch_external の行は、長いので別の関数（patch_external_json）に分ける。image・region・source は借りた値（&）のまま渡す。place と seq は Copy なので、* で値を取り出す。
+        LogLine::PatchExternal {
+            image,
+            place,
+            region,
+            seq,
+            source,
+        } => patch_external_json(image, *place, region, *seq, source),
         LogLine::PatchSelf {
             image,
             offset,
@@ -62,6 +70,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "offset": [offset.0, offset.1],
             "image": image_json(image),
         }),
+        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
         LogLine::RegionAdd { region, seq } => json!({
             "type": "op",
             "seq": seq,
@@ -328,6 +337,28 @@ fn region_json(region: &Region) -> Value {
     })
 }
 
+// patch_external の行。source は、外部の画像の blob・幅・高さ（image と同じ形）。place は [x, y, w, h]。借りた値は、そのまま json! に渡せる。
+// match の中に json! を書くと log_line_json が長くなりすぎる（clippy の too_many_lines）ので、別の関数にした。
+fn patch_external_json(
+    image: &ImageRef,
+    place: Place,
+    // 借りた文字。String を借りた &String は、&str として渡せる。
+    region: &str,
+    seq: u64,
+    source: &ImageRef,
+) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "patch_external",
+        "region": region,
+        "source": image_json(source),
+        // 貼る長方形は [x, y, w, h] の配列。x, y は負の値もある。
+        "place": [place.x, place.y, place.w, place.h],
+        "image": image_json(image),
+    })
+}
+
 // 画像の参照（blob の名前・幅・高さ）の JSON。ログと project.json の両方で同じ形にする。
 fn image_json(image: &ImageRef) -> Value {
     json!({
@@ -350,6 +381,7 @@ mod tests {
     use super::{confirmed_log_len, log_line_json, parse_project, project_json};
     use paint_usecase::error::Error;
     // テストでも Region を使う。
+    use paint_usecase::Place;
     use paint_usecase::store::{ImageRef, LogLine, Project, Region};
     use serde_json::json;
 
@@ -668,6 +700,40 @@ mod tests {
             json!({
                 "type": "op", "seq": 6, "op": "fill",
                 "region": "r2", "color": "#ff00ab80",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
+    #[test]
+    // place に負の値を入れて、そのまま書かれることも確かめる。
+    fn patch_external_の行は外部の画像と_place_と結果の画像と通し番号を持つ() {
+        let line = LogLine::PatchExternal {
+            image: image(),
+            place: Place {
+                h: 20,
+                w: 30,
+                x: -4,
+                y: 7,
+            },
+            region: "r2".to_string(),
+            seq: 8,
+            source: ImageRef {
+                blob: "src".to_string(),
+                height: 5,
+                width: 4,
+            },
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 8, "op": "patch_external",
+                "region": "r2",
+                "source": {"blob": "src", "width": 4, "height": 5},
+                "place": [-4, 7, 30, 20],
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );

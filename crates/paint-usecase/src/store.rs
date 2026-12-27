@@ -1,5 +1,7 @@
 use crate::error::Error;
 use paint_domain::fill::Rgba;
+// Place は、外部の画像を貼る長方形。ログに残す。
+use paint_domain::patch::Place;
 use paint_domain::region::Point;
 
 // const は、変わらない値（定数）。保存するファイルの形式の版。形を変えたら上げる。
@@ -35,6 +37,17 @@ pub enum LogLine {
     Init {
         image: ImageRef,
         seq: u64,
+    },
+    // patch --from external の操作。範囲 region の窓に、外部の画像（source、blob に写してある）を place に拡大・縮小して重ねて、できた画像が image。元のファイルのパスは持たない（blob があれば、--blobs でリプレイできる）。
+    // 形は名前順（Fill, Header, Init, PatchExternal, PatchSelf, RegionAdd）。
+    PatchExternal {
+        image: ImageRef,
+        // Place は Clone と Debug と PartialEq を持つので、LogLine の derive にそのまま入る。
+        place: Place,
+        region: String,
+        seq: u64,
+        // 外部の画像の参照（blob の名前・幅・高さ）。元のファイルのパスは持たない。
+        source: ImageRef,
     },
     // patch --from self の操作。範囲 region の窓に、画像の中の別の場所（コピー先 + offset）の画素を重ねて、できた画像が image。あとで apply がリプレイできる形。
     PatchSelf {
