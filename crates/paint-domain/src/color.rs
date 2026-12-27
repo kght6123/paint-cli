@@ -5,16 +5,19 @@
 // 暗い部分は直線、明るい部分はべき乗で、sRGB は決められている。この境目と傾きは sRGB の規格の値。
 // const は、プログラムの間ずっと変わらない値。f32 は 32 ビットの小数。1_000 のような _ は、桁を読みやすくするための区切りで、値は変わらない。
 const ENCODED_KNEE: f64 = 0.04045;
-const LINEAR_KNEE: f64 = 0.003_130_8;
 const LINEAR_SLOPE: f64 = 12.92;
+// 画像を混ぜる f32 版の値。上の f64 と同じ値を、型の変換（as f32）を使わずに、別の定数として持つ（値を変えないので、view の固定値のテストは変わらない）。
+const ENCODED_KNEE_F32: f32 = 0.04045;
+const LINEAR_KNEE_F32: f32 = 0.003_130_8;
+const LINEAR_SLOPE_F32: f32 = 12.92;
 
 /// sRGB の 0〜255 を、線形の 0.0〜1.0 にする。
 #[must_use]
 pub fn srgb_to_linear(value: u8) -> f32 {
     // f32::from は、小さい整数（u8）を小数（f32）に広げる。255 で割って 0.0〜1.0 にする。
     let encoded = f32::from(value) / 255.0;
-    if encoded <= ENCODED_KNEE as f32 {
-        encoded / LINEAR_SLOPE as f32
+    if encoded <= ENCODED_KNEE_F32 {
+        encoded / LINEAR_SLOPE_F32
     } else {
         // libm::powf(底, 指数) は、べき乗（底の指数乗）を計算する。
         libm::powf((encoded + 0.055) / 1.055, 2.4)
@@ -38,8 +41,8 @@ pub fn srgb_to_linear_f64(value: u8) -> f64 {
 pub fn linear_to_srgb(linear: f32) -> u8 {
     // clamp(下限, 上限) は、範囲の外の値を端に寄せる。
     let linear = linear.clamp(0.0, 1.0);
-    let encoded = if linear <= LINEAR_KNEE as f32 {
-        linear * LINEAR_SLOPE as f32
+    let encoded = if linear <= LINEAR_KNEE_F32 {
+        linear * LINEAR_SLOPE_F32
     } else {
         1.055 * libm::powf(linear, 1.0 / 2.4) - 0.055
     };
