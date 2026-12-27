@@ -78,23 +78,24 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
 /// log.ndjson のうち、確定している先頭部分の長さ（バイト）。
 /// last_seq より後ろの通し番号の行と、改行で終わらない最後の行は、確定していないので含めない。確定している範囲の通し番号は 1 から1つずつ続き、最後が last_seq と同じでなければならない（欠けたり重なったりしたログには、追記しない）。
 /// # Errors
-/// 確定している範囲に、JSON として読めない行があるとき、通し番号が続いていないとき、最後の通し番号が last_seq と違うとき（`Error::Internal`）。
+/// 確定している範囲に、JSON として読めない行があるとき、1 行目のヘッダ以外に通し番号の無い（または数でない）行があるとき、通し番号が続いていないとき、最後の通し番号が last_seq と違うとき（`Error::Internal`）。
 pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
+    // index は、行の番号（0 から）。enumerate() は、要素に番号を付けて取り出す。1 行目（0）だけが、ヘッダでよい。
     // len は残すバイト数、last は確定済みの最後の通し番号（まだ無ければ 0）。split_inclusive は、区切り（改行）を行の末尾に含めたまま、バイト列を行ごとに分ける。|byte| *byte == b'\n' は、改行かどうかを調べるクロージャ。
     let mut len = 0;
     let mut last = 0;
-    for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
+    for (index, chunk) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
         // 改行で終わらない行（書き途中）で止める。
         if !chunk.ends_with(b"\n") {
             break;
         }
-        // seq は、この行の通し番号（ヘッダには無いので Option。無ければ None）。
-        let seq = line_seq(chunk)?;
+        // seq は、この行の通し番号（1 行目のヘッダには無いので Option。ヘッダなら None）。
+        let seq = line_seq(chunk, index == 0)?;
         // last_seq より後ろの行が最初に出たところで止める。それより後ろは、有効な行に見えても、全部捨てる。is_some_and は、Some のときだけ条件を調べる。
         if seq.is_some_and(|seq| seq > last_seq) {
             break;
         }
-        // 通し番号のある行は、前の番号の次でなければならない。通し番号の無い行（ヘッダ）は、確定済みとして残す。
+        // 通し番号のある行は、前の番号の次でなければならない。通し番号の無い行（1 行目のヘッダ）は、確定済みとして残す。
         if let Some(seq) = seq {
             ensure_next(last, seq)?;
             last = seq;
@@ -106,11 +107,17 @@ pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
     Ok(len)
 }
 
-// 1行の JSON から、通し番号（"seq"）を取り出す。JSON として読めなければ内部エラー。
-fn line_seq(line: &[u8]) -> Result<Option<u64>, Error> {
+// 1行の JSON から、通し番号（"seq"）を取り出す。JSON として読めなければ内部エラー。通し番号が無い（または数でない）のは、first（1 行目）で type が header のときだけ許して None を返す。それ以外は、壊れた行なので内部エラー（確定した範囲の行を、黙って残さない）。
+fn line_seq(line: &[u8], first: bool) -> Result<Option<u64>, Error> {
     let value: Value = serde_json::from_slice(line)
         .map_err(|error| Error::Internal(format!("log.ndjson の行を読めません: {error}")))?;
-    Ok(value["seq"].as_u64())
+    match value["seq"].as_u64() {
+        Some(seq) => Ok(Some(seq)),
+        None if first && value["type"] == "header" => Ok(None),
+        None => Err(Error::Internal(
+            "log.ndjson の行に通し番号がありません（1 行目のヘッダだけは、無くてよい）".to_string(),
+        )),
+    }
 }
 
 // seq が last の次（last + 1）か。checked_add は、あふれたら None を返す足し算。違えば、欠けているか重なっているので、内部エラー。
@@ -337,6 +344,44 @@ mod tests {
     #[test]
     fn 確定している範囲の壊れた行は内部エラーになる() {
         let result = confirmed_log_len(b"{\"seq\":1}\nnot json\n", 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 2 行目の {"x":1} には通し番号が無い。
+    fn 確定している範囲の2行目以降に通し番号が無ければ内部エラーになる() {
+        let log = b"{\"type\":\"header\"}\n{\"x\":1}\n{\"seq\":1}\n";
+
+        let result = confirmed_log_len(log, 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 文字の "2" は数ではない。通し番号 1 までが確定なので、末尾の行も読んで断る。
+    fn 通し番号が数でない行は内部エラーになる() {
+        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":\"2\"}\n";
+
+        let result = confirmed_log_len(log, 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 1 行目は、ヘッダか通し番号の行のどちらかでなければならない。
+    fn 先頭の行がヘッダでも通し番号の行でもなければ内部エラーになる() {
+        let result = confirmed_log_len(b"{\"x\":1}\n{\"seq\":1}\n", 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // type が header でも、許すのは 1 行目だけ。
+    fn ヘッダが2行目にあっても通し番号が無ければ内部エラーになる() {
+        let log = b"{\"seq\":1}\n{\"type\":\"header\"}\n";
+
+        let result = confirmed_log_len(log, 1);
 
         assert!(matches!(result, Err(Error::Internal(_))));
     }
