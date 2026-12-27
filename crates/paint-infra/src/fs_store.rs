@@ -364,10 +364,12 @@ fn remove_if_orphaned(dir: &Path) {
 // 作成から STALE_AFTER 以上たっているか。作った直後の持ち主が lock を取る前に、横取りしないため。
 // 最後に変えた時刻を作成時刻とみなす。lock には作ったあと何も書かない（書くと時刻が新しくなり、古さが分からなくなる）。
 // 時刻が未来のとき（時計が戻った、時刻を進めて作られた）は、経過時間を出せず Err になる。その場合は「古くない」として、消さない。
+// そのため、時計が戻ったまま、未来の時刻のものは、時計が追いつくまで掃除されずに残る（消し過ぎるより残るほうを選ぶ）。
 pub(crate) fn is_old(meta: &fs::Metadata) -> bool {
     is_older_than(meta, STALE_AFTER)
 }
 
+// 最後に変えた時刻から limit 以上たっているか。is_old の本体で、views の掃除（もっと長い時間）も使う。
 pub(crate) fn is_older_than(meta: &fs::Metadata, limit: Duration) -> bool {
     meta.modified()
         .ok()

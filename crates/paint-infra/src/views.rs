@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+// 記録の無い画像を「途中で落ちたもの」とみなす時間。1 時間。確保したあと書き始めるまで止まっている別の paint の画像を、掃除が消してしまわないよう、十分に長くしている（write_view も、消されていないかを最後に確かめる）。
 const UNFINISHED_AFTER: Duration = Duration::from_secs(3600);
 
 // viewport_id の番号を取り合ったとき、次の番号を試す回数の上限。これを超えるのは、普通ではない（番号の名前がリンクで埋められている、など）。
@@ -143,7 +144,7 @@ fn view_number(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-// 記録（vp-XXXX.json）が無いまま、STALE_AFTER 以上たった画像（vp-XXXX.png）を消す。途中で落ちた paint が残したもの。失敗しても気にしない（掃除は、できればやる程度）。
+// 記録（vp-XXXX.json）が無いまま、UNFINISHED_AFTER（1 時間）以上たった画像（vp-XXXX.png）を消す。途中で落ちた paint が残したもの。失敗しても気にしない（掃除は、できればやる程度）。
 // 通常のファイルだけを消す（リンクは触らない）。新しいものは、いま書いている最中の別の paint のものかもしれないので消さない。
 fn remove_unfinished(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -180,6 +181,7 @@ fn write_view(
         .and_then(|()| sync_parent(png_path))
         .map_err(|error| io_error(&context, &error))
         .and_then(|()| write_atomic(json_path, record))
+        // 記録を書いたあとに、画像が残っているかを確かめる。消されていたら、画像の無い記録を残さないために、書いた記録も消してエラーにする。
         .and_then(|()| ensure_png_remains(png_path));
 
     if result.is_err() {
@@ -190,6 +192,7 @@ fn write_view(
     result
 }
 
+// 確保した画像が、まだ通常のファイルとして残っているか。掃除などで消えていたら内部エラー（1）。
 fn ensure_png_remains(png_path: &Path) -> Result<(), Error> {
     match fs::symlink_metadata(png_path) {
         Ok(meta) if meta.file_type().is_file() => Ok(()),
@@ -422,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    // 記録が無く 1 時間たった画像は、途中で落ちたもの。次の記録のときに消える。番号は戻らない（次は vp-0004）。
+    // 記録が無く 2 時間たった画像は、途中で落ちたもの。次の記録のときに消える。番号は戻らない（次は vp-0004）。
     fn 記録の無い古い画像は次の記録のときに消える() {
         let dir = TestDir::new("views_sweep");
         let views = dir.path().join("views");
@@ -437,6 +440,7 @@ mod tests {
     }
 
     #[test]
+    // 掃除の境目は 1 時間。59 分たった画像は、まだ書いている最中かもしれないので残り、61 分たった画像は消える。
     fn 掃除の境目は1時間で59分は残り61分は消える() {
         let dir = TestDir::new("views_sweep_border");
         let views = dir.path().join("views");
@@ -453,6 +457,7 @@ mod tests {
     }
 
     #[test]
+    // 確保した画像が掃除などで消えていたら、消えたハンドルに書いても記録は作らない（画像の無い記録を残さない）。内部エラー（1）。
     fn 確保した画像が消えていたら記録を残さず内部エラーになる() {
         let dir = TestDir::new("views_png_vanished");
         let views = dir.path().join("views");
