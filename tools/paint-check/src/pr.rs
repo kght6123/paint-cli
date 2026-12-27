@@ -451,7 +451,7 @@ fn hunk_start(header: &str) -> usize {
         .unwrap_or(0)
 }
 
-// HEAD の .rs の中で、#[cfg(test)] が付いた項目の行の範囲（最初の行, 最後の行）。.rs でなければ、構文として読めなければ、空（すべて数える側に倒す）。
+// HEAD の .rs の中で、#[cfg(test)] が付いた項目の行の範囲（最初の行, 最後の行）。.rs でなければ、git で読めなければ、構文として読めなければ、空（すべて数える側に倒す。検査は止めない）。
 fn inline_test_ranges(git: &Git, path: &str) -> Vec<(usize, usize)> {
     if !path.ends_with(".rs") {
         return Vec::new();
