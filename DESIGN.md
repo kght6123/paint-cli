@@ -32,6 +32,7 @@
 
 ### 保存の順番・原子的更新・排他制御
 - 正本は `project.json` のみ。`log.ndjson` は追記専用の操作履歴であり、両方を正本にしない。
+- `project.json` はチェックポイントの一覧 `checkpoints` と、次の範囲番号 `next_region` を持つ。`next_region` は増える一方で、rollback で戻さない（戻して消えた範囲の ID を使い回さない）。
 - 書き込み手順（クラッシュ耐性）:
   1. 新しいタイル・取り込んだ外部画像を `.paint/blobs/<blake3>` に書く
   2. `log.ndjson` に、通し番号 `seq` 付きで 1 行足す
@@ -74,6 +75,7 @@
 - `init` 時は JPG 等の EXIF 回転を反映し、デコード後の画素をハッシュして `.paint/blobs/` へ確定する（デコーダ版差の影響を遮断）。
 - `log.ndjson` の先頭ヘッダに、形式バージョン・アプリバージョン・入力画像ハッシュ（BLAKE3）を記録する。
 - `checkpoint` および `rollback` も `log.ndjson` に 1 操作として追記する（別環境で `rollback cp-0001` を再生可能にするため）。既存のチェックポイントは消さず新 ID を振る。
+- ログの op の行は、`checkpoint` が `id`・`name`・`image`、`rollback` が `id`（新しい ID）・`restored_from`（戻し元）・`image` を持つ。
 
 ## 5. Phase 1 CLI サブコマンドとエージェント契約
 
@@ -99,7 +101,7 @@
 | コード | 意味 |
 |---|---|
 | 0 | 成功 |
-| 1 | 内部エラー |
+| 1 | 内部エラー（`diff` で `.paint/diffs` がリンクの場合を含む） |
 | 2 | 引数エラー（clap 既定と同じ） |
 | 3 | 対象なし（リプレイに必要な blob がない場合を含む） |
 | 4 | 競合（ロック取得失敗 / 任意の `--expected-revision` 不一致） |
@@ -108,6 +110,13 @@
 - エラーは JSON 形式で返す。
 - `--dry-run`: 実ファイル（`project.json` / `log.ndjson`）を変更せず、推定 bbox と対象タイル数のみ返す。
 - `--expected-revision`: 任意の引数として残し、指定時に現在の `project.json` と一致しなければ終了コード 4 で弾く。
+- `checkpoint --dry-run` は何も書かず、新しい ID と、画像全体の bbox・タイル数を返す。
+
+### diff の出力と扱い
+- `diff` は読み取り専用。`project.json`・`log.ndjson`・`blobs`・`project_revision` を変えない。
+- 比較画像 `before.png` / `after.png` / `absdiff.png` / `bbox.png` を `.paint/diffs/<from>_<to>/` に出し、JSON にはパスを返す。同じ組を比べ直すと、同じ場所に同じ中身を書く。
+- JSON の項目: 現在の `project_revision`、両側（`from` / `to`）の `checkpoint_id`・`project_revision`・`width`・`height`・`blob`、`size_changed`、`canvas`、`changed_pixels`、`bbox`（差が無ければ null）、`tiles`、`max_channel_diff`（r/g/b/a）、`regions`（added / removed / changed。ID で比べ、changed は多角形かぼかしが違うもの）、`images`。
+- 大きさが違うときは、幅も高さも大きいほうの台紙に左上を合わせ、画像の外は透明 (0,0,0,0) として比べる。台紙が 512MiB を超えるときは終了コード 2。
 
 ## 6. 拡大・認識（paint view）
 - 拡大上限（`--max-side`）: 既定 1092（Claude の画像縮小上限による座標ズレを防止）。上限を超える場合は自動的に倍率を下げる。
