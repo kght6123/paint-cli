@@ -1032,6 +1032,28 @@ mod tests {
     }
 
     #[test]
+    fn 手で作った出力が0の計画は確保せずに断る() {
+        let image = make(4, 4, |_, _| [1, 2, 3, 255]);
+        let good = plan_view(whole(&image), 1.0, 1092).unwrap_or_else(|e| panic!("{e:?}"));
+        let no_width = ViewPlan { out_w: 0, ..good };
+        let no_height = ViewPlan { out_h: 0, ..good };
+        let neither = ViewPlan {
+            out_h: 0,
+            out_w: 0,
+            ..good
+        };
+
+        for plan in [no_width, no_height, neither] {
+            for sampling in [Sampling::Nearest, Sampling::Lanczos] {
+                assert_eq!(
+                    resample(&image, &plan, sampling),
+                    Err(ViewError::Image(ImageError::Empty))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn 重みの合計が0に近いときは一番近い画素だけを使う() {
         let zero = normalize(vec![(2, 0.5), (3, -0.5)], 3);
         let normal = normalize(vec![(2, 1.0), (3, 3.0)], 3);
