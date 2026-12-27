@@ -185,6 +185,7 @@ fn replay_op(
     let warning = logged
         .image
         .as_ref()
+        // filter の引数は && の借用なので、** で 2 回たどって中身どうしを比べる。== は全部のフィールドを比べる。
         .filter(|image| **image != actual)
         .map(|image| Warning {
             actual,
@@ -360,6 +361,7 @@ mod tests {
         let replayed =
             replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
 
+        // Vec<_> の _ は、要素の型をコンパイラに推論させる書き方。警告を (行, 幅の差, 高さの差) の組にする。
         let lines: Vec<_> = replayed
             .warnings
             .iter()
