@@ -543,6 +543,28 @@ mod tests {
     }
 
     #[test]
+    fn 半分から許容差1e9の内側だけ当たりでそれより外は外れ() {
+        assert!(is_hit(0.5 - 5e-10));
+        assert!(!is_hit(0.5 - 2e-9));
+        assert!(is_hit(0.5));
+        let inside = vec![
+            (2.5 + 4e-10, 0.0),
+            (6.0, 0.0),
+            (6.0, 4.0),
+            (2.5 + 4e-10, 4.0),
+        ];
+        let outside = vec![(2.5 + 3e-9, 0.0), (6.0, 0.0), (6.0, 4.0), (2.5 + 3e-9, 4.0)];
+
+        let hit = coverage_mask(&inside, 8, 4).expect("作れる");
+        let miss = coverage_mask(&outside, 8, 4).expect("作れる");
+
+        assert!(hit.get(2, 1) < 0.5);
+        assert!(is_hit(hit.get(2, 1)));
+        assert!(miss.get(2, 1) < 0.5 - 1e-9);
+        assert!(!is_hit(miss.get(2, 1)));
+    }
+
+    #[test]
     fn 斜めの辺は重なった面積どおりの被覆率になる() {
         // 直角三角形（面積 8）。対角線が (0,0)〜(4,4) の画素を半分ずつ切る。
         let polygon = vec![(0.0, 0.0), (4.0, 0.0), (0.0, 4.0)];
