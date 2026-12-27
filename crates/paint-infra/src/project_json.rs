@@ -47,6 +47,21 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "image": image_json(image),
         }),
         // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
+        LogLine::PatchSelf {
+            image,
+            offset,
+            region,
+            seq,
+        } => json!({
+            "type": "op",
+            "seq": seq,
+            // ログの op の名前。リプレイ（apply）が、この名前で操作を見分ける。
+            "op": "patch_self",
+            "region": region,
+            // offset は組なので、JSON の配列 [dx, dy] にする。
+            "offset": [offset.0, offset.1],
+            "image": image_json(image),
+        }),
         LogLine::RegionAdd { region, seq } => json!({
             "type": "op",
             "seq": seq,
@@ -354,6 +369,7 @@ mod tests {
             input_blake3: "abc".to_string(),
         };
 
+        // value は、serde_json の Value（JSON の値）。
         let value = log_line_json(&line);
 
         assert_eq!(
@@ -652,6 +668,28 @@ mod tests {
             json!({
                 "type": "op", "seq": 6, "op": "fill",
                 "region": "r2", "color": "#ff00ab80",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
+    #[test]
+    fn patch_self_の行は範囲と_offset_と結果の画像と通し番号を持つ() {
+        // ログの行を作って、JSON に直す。
+        let line = LogLine::PatchSelf {
+            image: image(),
+            offset: (-3, 12),
+            region: "r2".to_string(),
+            seq: 7,
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 7, "op": "patch_self",
+                "region": "r2", "offset": [-3, 12],
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );
