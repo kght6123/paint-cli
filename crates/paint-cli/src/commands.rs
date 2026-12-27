@@ -4,6 +4,7 @@ use crate::failure::Failure;
 use paint_infra::fs_io::{is_inside, read_file_limited, write_atomic};
 use paint_infra::fs_store::{FsReader, FsStore};
 use paint_infra::png_codec::PngCodec;
+use paint_infra::views::view_json;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::codec::ImageCodec;
 // 出力先の誤りを、paint-usecase の Error（入力の誤り）にするために使う。
@@ -12,6 +13,8 @@ use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::init::init;
 use paint_usecase::store::Project;
+use paint_usecase::view::{ViewRequest, view};
+use paint_usecase::{Bbox, Sampling};
 // json! で標準出力に出す1行を作る。
 use serde_json::{Value, json};
 use std::path::Path;
@@ -97,11 +100,62 @@ pub fn run_export(out: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+/// --bbox の値 x,y,w,h（カンマで区切った 4 つの 0 以上の整数。空白や符号は許さない）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
+/// # Errors
+/// 4 つの整数でないとき。
+pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
+    // .split(',') は、カンマで区切る。map(parse_digits) で 1 つずつ整数にし、collect で Option の Vec にまとめる（1 つでも None なら全体が None）。空白は許さない。
+    let parts: Option<Vec<u32>> = text.split(',').map(parse_digits).collect();
+    // [x, y, w, h] は、長さがちょうど 4 の並びだけに合う形（スライスのパターン）。
+    match parts.as_deref() {
+        Some([x, y, w, h]) => Ok(Bbox {
+            h: *h,
+            w: *w,
+            x: *x,
+            y: *y,
+        }),
+        Some(_) | None => Err(format!(
+            "x,y,w,h の4つの0以上の整数をカンマで区切って指定してください（受け取った値: {text}）"
+        )),
+    }
+}
+
+// 数字だけの文字（空・符号・空白・小数点を含まない）を u32 にする。先頭の 0 は許す（007 は 7）。u32 に入りきらない大きさは None。
+fn parse_digits(part: &str) -> Option<u32> {
+    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
+}
+
+/// --sampling の値（lanczos か nearest）を読む。clap の value_parser として使う。
+/// # Errors
+/// 知らない名前のとき。
+pub fn parse_sampling(text: &str) -> Result<Sampling, String> {
+    Sampling::from_name(text)
+        .ok_or_else(|| format!("lanczos か nearest を指定してください（受け取った値: {text}）"))
+}
+
+/// paint view --bbox x,y,w,h --scale S: 画像の一部を切り出して拡大・縮小し、.paint/views/ に vp-XXXX.png と vp-XXXX.json を書く。
+/// プロジェクト（project.json・log.ndjson・blobs）は書き換えない（project_revision は上がらない）。
+/// # Errors
+/// .paint が無い・blob が無い（3）、bbox・倍率・上限の誤り（2）、blob の長さか中身が合わない（5）、ロックを取れない（4）、読めない・書けない（1）。
+// 読むだけなので、export と同じ読む側（FsReader）で開く。共有ロックを持ったまま、記録は views の中にだけ書く。同じ FsReader が、読む約束と記録の約束の両方を満たす。
+pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let saved = view(&store, &PngCodec, &store, request)?;
+
+    // 標準出力の 1 行は、記録（vp-XXXX.json）と同じ内容。
+    println!("{}", view_json(&saved.id, &saved.info));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
-    use super::{init_line, max_input_bytes};
+    use super::{init_line, max_input_bytes, parse_bbox, parse_sampling};
     use paint_usecase::store::{ImageRef, Project};
+    use paint_usecase::{Bbox, Sampling};
     use serde_json::json;
 
     #[test]
@@ -131,5 +185,60 @@ mod tests {
                 "project_revision": 1
             })
         );
+    }
+
+    #[test]
+    fn bbox_は4つの整数をカンマで区切って読む() {
+        assert_eq!(
+            parse_bbox("1,2,30,40"),
+            Ok(Bbox {
+                h: 40,
+                w: 30,
+                x: 1,
+                y: 2
+            })
+        );
+    }
+
+    #[test]
+    // 007 は 7 として読む（エラー文の「0以上の整数」に合わせる。桁数で断る理由は無い）。
+    fn 先頭の0があっても数として読める() {
+        assert_eq!(
+            parse_bbox("007,01,0,000"),
+            Ok(Bbox {
+                h: 0,
+                w: 0,
+                x: 7,
+                y: 1
+            })
+        );
+    }
+
+    #[test]
+    fn 整数が4つでない_bbox_は読めない() {
+        for text in [
+            "",
+            "1,2,3",
+            "1,2,3,4,5",
+            "1,2,3,x",
+            "1,2,3,-4",
+            "1,2,3,4.5",
+            "1;2;3;4",
+            " 1,2,3,4",
+            "1, 2,3,4",
+            "1,2,3,4 ",
+            "+1,2,3,4",
+            ",1,2,3",
+            "4294967296,0,1,1",
+        ] {
+            assert!(parse_bbox(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn サンプリングは名前で選び知らない名前は読めない() {
+        assert_eq!(parse_sampling("lanczos"), Ok(Sampling::Lanczos));
+        assert_eq!(parse_sampling("nearest"), Ok(Sampling::Nearest));
+        assert!(parse_sampling("bicubic").is_err());
     }
 }

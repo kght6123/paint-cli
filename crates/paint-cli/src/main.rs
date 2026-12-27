@@ -7,6 +7,9 @@ mod failure;
 // Subcommand は、paint init のような「サブコマンド」を enum から作る clap の trait。
 use clap::{Parser, Subcommand};
 use failure::Failure;
+// Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
+use paint_usecase::view::ViewRequest;
+use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Sampling};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
 // ExitCode は、プログラムの終了コードを表す型。
@@ -25,7 +28,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export と view。
 enum Command {
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
@@ -36,6 +39,20 @@ enum Command {
         // arg(long) は、--from のように「--名前」で受け取る引数にする。
         #[arg(long)]
         from: PathBuf,
+    },
+    // View は、画像の一部を切り出して拡大・縮小し、.paint/views/ に記録する。--bbox x,y,w,h と --scale は必須。
+    // value_parser = 関数 は、文字を自分の関数で値にする（失敗は引数エラーになる）。default_value_t は、値で決める既定値。default_value は、文字で決める既定値（value_parser を通る）。
+    View {
+        #[arg(long, value_parser = commands::parse_bbox)]
+        bbox: Bbox,
+        #[arg(long, default_value_t = 0)]
+        context_pad: u32,
+        #[arg(long, default_value_t = DEFAULT_MAX_SIDE)]
+        max_side: u32,
+        #[arg(long, default_value = "lanczos", value_parser = commands::parse_sampling)]
+        sampling: Sampling,
+        #[arg(long)]
+        scale: f64,
     },
 }
 
@@ -68,6 +85,19 @@ fn run() -> Result<(), Failure> {
         Ok(cli) => match cli.command {
             Command::Export { out } => commands::run_export(&out),
             Command::Init { from } => commands::run_init(&from),
+            Command::View {
+                bbox,
+                context_pad,
+                max_side,
+                sampling,
+                scale,
+            } => commands::run_view(&ViewRequest {
+                bbox,
+                context_pad,
+                max_side,
+                sampling,
+                scale,
+            }),
         },
         // if のついた腕（ガード）は、形が合って、さらに条件も true のときだけ選ばれる。
         // use_stderr() は、エラーなら true、--help や --version のような正常な表示なら false。
