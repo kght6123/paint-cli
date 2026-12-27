@@ -96,13 +96,13 @@ pub fn region_preview(
     plan(&project, request)
 }
 
-// 版を確かめてから、bbox とタイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
-// dry-run と本番の両方が、同じ確かめを通る。
 // 範囲の id の形（r の後ろに番号）。apply が、指定された id と比べるのにも使う。
 pub(crate) fn region_id(number: u64) -> String {
     format!("r{number}")
 }
 
+// 版を確かめてから、bbox とタイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
+// dry-run と本番の両方が、同じ確かめを通る。
 fn plan(project: &Project, request: &RegionAdd) -> Result<RegionPreview, Error> {
     ensure_expected_revision(project, request.expected_revision)?;
     // 宣言 → 実行 → 戻り値の順を守るため、let の並びは preview に分けた。
