@@ -344,7 +344,7 @@ fn remove_orphans(project_dir: &Path) {
 
 // lock が取れる（持ち主が終了している）、かつ古い一時フォルダだけを消す。lock がまだ無いものは、フォルダ自体が古いときだけ消す（作っている途中ではなく、lock を作る前に落ちたもの）。
 fn remove_if_orphaned(dir: &Path) {
-    // lock を読み取りで開く。無いとき（NotFound）は、フォルダ自体の古さで決める。ほかの理由で開けないときは触らない。
+    // lock を読み書きで開く（create しないので、無ければ作らない）。排他ロック（try_lock）は、読み取り専用で開いたファイルでは取れない環境があるため、write(true) も付ける。無いとき（NotFound）は、フォルダ自体の古さで決める。ほかの理由で開けないときは触らない。
     let file = match OpenOptions::new()
         .read(true)
         .write(true)
@@ -1013,6 +1013,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    // lock の権限を 0o444（読むだけ）にして、書き込みで開けなくする。開けないときは、持ち主の有無が分からないので触らない。
     fn 書き込みで開けない_lock_の一時フォルダは古くても触らない() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TestDir::new("fs_stale_readonly_lock");
