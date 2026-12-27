@@ -11,7 +11,7 @@ pub struct NewBlob<'a> {
 /// 操作を1つ記録する。保存の順番は、blob → ログ（次の通し番号つき）→ project.json。
 /// 通し番号は、いまの last_seq に 1 を足したもの。project_revision も 1 上がる。書く前に、渡された project が保存先の project.json と同じかを確かめる（読み込んだあとに他の paint が変えていないか。理由: 古い project から次の通し番号を決めると、番号が重なったり、他の変更を上書きしたりするため）。
 /// # Errors
-/// 渡された project が保存先の project.json と違うとき（`Error::Conflict`）、通し番号があふれるとき（`Error::Internal`）。どちらも何も書かない。保存に失敗したときは、そこから先は書かない。
+/// 渡された project が保存先の project.json と違うとき（`Error::Conflict`）、通し番号か project_revision があふれるとき（`Error::Internal`）。どちらも何も書かない。保存に失敗したときは、そこから先は書かない。
 // impl Store は「Store の約束を守る何か」。&mut は書き換える借り方。&[NewBlob<'_>] は、NewBlob の並び（スライス）を借りる。'_ は「借りる長さは推論に任せる」の意味。
 // impl FnOnce(u64) -> LogLine は「1回だけ呼べる、u64 を受け取って LogLine を返す関数」。通し番号を決めてから、ログの行を作らせるために渡す。
 pub fn record(
@@ -23,8 +23,9 @@ pub fn record(
 ) -> Result<Project, Error> {
     // 通し番号を先に決める。あふれるなら、ここで抜けて、何も書かない。
     let seq = next_seq(project)?;
+    // project_revision も同じ。止まるまで上げ続けると、同じ番号が 2 回出て、読み込み直しの確かめが効かなくなるので、最大値で止めずにエラーにする。
     let revision = next_revision(project)?;
-    // project.json の新しい中身。last_seq は、これから書くログの行の通し番号と同じ。saturating_add は、あふれたら最大値で止まる足し算（revision は実際にはあふれない）。
+    // project.json の新しい中身。last_seq は、これから書くログの行の通し番号と同じ。project_revision も、あふれるなら上で抜けている。
     let next = Project {
         image,
         last_seq: seq,
@@ -63,6 +64,7 @@ fn next_seq(project: &Project) -> Result<u64, Error> {
         .ok_or_else(|| Error::Internal("通し番号があふれました".to_string()))
 }
 
+// いまの project_revision に 1 を足す。next_seq と同じく、あふれたら内部エラー。
 fn next_revision(project: &Project) -> Result<u64, Error> {
     project
         .project_revision
@@ -292,6 +294,7 @@ mod tests {
     }
 
     #[test]
+    // next_seq のテストと同じ形。project_revision が最大値のときも、何も書かずに内部エラー。
     fn project_revision_があふれるときは何も書かず内部エラーになる() {
         let full = Project {
             project_revision: u64::MAX,
