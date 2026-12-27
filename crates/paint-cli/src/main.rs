@@ -30,7 +30,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export と pick と view。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region がある。
 enum Command {
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
