@@ -4,6 +4,7 @@
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
 // format_color は、色を小文字の #rrggbbaa にする（paint-usecase が paint-domain から再公開したもの）。
+// Place は、paint-usecase が paint-domain から再公開したもの（infra は domain に直接つながらない）。
 use paint_usecase::{Place, Point, format_color};
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
 use serde_json::{Value, json};
@@ -44,6 +45,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "op": "init",
             "image": image_json(image),
         }),
+        // patch_external の行は、長いので別の関数（patch_external_json）に分ける。image・region・source は借りた値（&）のまま渡す。place と seq は Copy なので、* で値を取り出す。
         LogLine::PatchExternal {
             image,
             place,
@@ -298,9 +300,12 @@ fn region_json(region: &Region) -> Value {
     })
 }
 
+// patch_external の行。source は、外部の画像の blob・幅・高さ（image と同じ形）。place は [x, y, w, h]。借りた値は、そのまま json! に渡せる。
+// match の中に json! を書くと log_line_json が長くなりすぎる（clippy の too_many_lines）ので、別の関数にした。
 fn patch_external_json(
     image: &ImageRef,
     place: Place,
+    // 借りた文字。String を借りた &String は、&str として渡せる。
     region: &str,
     seq: u64,
     source: &ImageRef,
@@ -311,6 +316,7 @@ fn patch_external_json(
         "op": "patch_external",
         "region": region,
         "source": image_json(source),
+        // 貼る長方形は [x, y, w, h] の配列。x, y は負の値もある。
         "place": [place.x, place.y, place.w, place.h],
         "image": image_json(image),
     })
@@ -663,6 +669,7 @@ mod tests {
     }
 
     #[test]
+    // place に負の値を入れて、そのまま書かれることも確かめる。
     fn patch_external_の行は外部の画像と_place_と結果の画像と通し番号を持つ() {
         let line = LogLine::PatchExternal {
             image: image(),
