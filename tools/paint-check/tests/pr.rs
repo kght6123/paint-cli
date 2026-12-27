@@ -252,6 +252,141 @@ fn コメントと空行とテストとドキュメントは大きさに数え�
     assert!(report.failed.is_empty());
 }
 
+fn size_labels(label: &str, head: &str) -> Vec<&'static str> {
+    let repo = TempRepo::new(label, &[("a.txt", "1\n")], &[("src/a.rs", head)]);
+
+    run(&repo, &[])
+        .failed
+        .iter()
+        .map(|finding| finding.label)
+        .collect()
+}
+
+#[test]
+fn インラインの_cfg_test_の追加行は大きさに数えない() {
+    let head = format!(
+        "fn a() {{}}\n\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        lines(400, "    fn f() {}")
+    );
+
+    assert!(size_labels("inline-test", &head).is_empty());
+}
+
+#[test]
+fn cfg_not_test_と_cfg_any_test_は大きさに数える() {
+    for attribute in [
+        "#[cfg(not(test))]",
+        "#[cfg(any(test, feature = \"x\"))]",
+        "#[cfg(all(not(test), unix))]",
+        "#[cfg(feature = \"test\")]",
+    ] {
+        let head = format!(
+            "{attribute}\nmod body {{\n{}}}\n",
+            lines(298, "    fn f() {}")
+        );
+
+        assert_eq!(
+            size_labels("not-test", &head),
+            ["allow-large-pr"],
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
+fn 本体の行は_インラインのテストと一緒でも数える() {
+    let head = format!(
+        "{}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        lines(301, "fn f() {}"),
+        lines(400, "    fn g() {}")
+    );
+
+    assert_eq!(size_labels("body-and-test", &head), ["allow-large-pr"]);
+}
+
+#[test]
+fn 本体が300行ちょうどなら_インラインのテストを足しても通る() {
+    let head = format!(
+        "{}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        lines(300, "fn f() {}"),
+        lines(400, "    fn g() {}")
+    );
+
+    assert!(size_labels("body-exact", &head).is_empty());
+}
+
+#[test]
+fn 入れ子や複数の属性でも_cfg_test_の追加行は数えない() {
+    let nested_fn = format!(
+        "mod body {{\n    #[cfg(test)]\n    fn helper() {{\n{}    }}\n}}\n",
+        lines(400, "        let x = 1;")
+    );
+    let nested_mod = format!(
+        "#[cfg(test)]\nmod tests {{\n    mod deep {{\n{}    }}\n}}\n",
+        lines(400, "        fn f() {}")
+    );
+    let attributes = format!(
+        "#[derive(Debug)]\n#[cfg(test)]\n#[doc = \"x\"]\nmod tests {{\n{}}}\n",
+        lines(400, "    fn f() {}")
+    );
+    let with_all = format!(
+        "#[cfg(all(test, feature = \"x\"))]\nmod tests {{\n{}}}\n",
+        lines(400, "    fn f() {}")
+    );
+    let in_impl = format!(
+        "struct S;\nimpl S {{\n    #[cfg(test)]\n    fn helper() {{\n{}    }}\n}}\n",
+        lines(400, "        let x = 1;")
+    );
+    let whole_file = format!("#![cfg(test)]\n{}", lines(400, "fn f() {}"));
+
+    for (name, head) in [
+        ("nested-fn", nested_fn),
+        ("nested-mod", nested_mod),
+        ("attributes", attributes),
+        ("all", with_all),
+        ("impl", in_impl),
+        ("whole-file", whole_file),
+    ] {
+        assert!(size_labels(name, &head).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn 既存のファイルの途中に足しても_本体とインラインのテストを分ける() {
+    let base = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+    let in_tests = format!(
+        "fn a() {{}}\n\n#[cfg(test)]\nmod tests {{\n    fn t() {{}}\n{}}}\n",
+        lines(400, "    fn f() {}")
+    );
+    let in_body = format!(
+        "fn a() {{}}\n{}\n#[cfg(test)]\nmod tests {{\n    fn t() {{}}\n}}\n",
+        lines(301, "fn f() {}")
+    );
+    let ok = TempRepo::new(
+        "insert-test",
+        &[("src/a.rs", base)],
+        &[("src/a.rs", &in_tests)],
+    );
+    let red = TempRepo::new(
+        "insert-body",
+        &[("src/a.rs", base)],
+        &[("src/a.rs", &in_body)],
+    );
+
+    assert!(run(&ok, &[]).failed.is_empty());
+    assert_eq!(labels_of(&run(&red, &[])), ["allow-large-pr"]);
+}
+
+#[test]
+fn 構文として読めない_rs_は全部数える() {
+    let head = format!(
+        "#[cfg(test)]\nmod tests {{\n{}",
+        lines(301, "    fn f() {}")
+    );
+
+    assert_eq!(size_labels("broken", &head), ["allow-large-pr"]);
+}
+
 #[test]
 // allow-large-pr があれば通る。
 fn 大きい_pr_はラベルで通る() {

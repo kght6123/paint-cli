@@ -5,8 +5,10 @@ use std::io;
 use std::path::Path;
 // Command は、外のプログラム（ここでは git）を動かす。paint-check は検査ツールなので、git を呼んでよい（domain ではない）。
 use std::process::Command;
-use syn::visit::Visit;
-use syn::{Attribute, parse_file};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{Attribute, File, ImplItemFn, Item, Meta, Token, TraitItemFn, parse_file};
 use toml::{Table, Value};
 
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
@@ -118,6 +120,83 @@ impl<'ast> Visit<'ast> for TestCounter {
     }
 }
 
+#[derive(Default)]
+struct TestRanges {
+    ranges: Vec<(usize, usize)>,
+}
+
+impl TestRanges {
+    fn add(&mut self, attrs: &[Attribute], span: proc_macro2::Span) {
+        if is_cfg_test(attrs) {
+            self.ranges.push((span.start().line, span.end().line));
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for TestRanges {
+    fn visit_file(&mut self, node: &'ast File) {
+        if is_cfg_test(&node.attrs) {
+            self.ranges.push((1, usize::MAX));
+        }
+        visit::visit_file(self, node);
+    }
+
+    fn visit_item(&mut self, node: &'ast Item) {
+        self.add(item_attrs(node), node.span());
+        visit::visit_item(self, node);
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        self.add(&node.attrs, node.span());
+        visit::visit_impl_item_fn(self, node);
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        self.add(&node.attrs, node.span());
+        visit::visit_trait_item_fn(self, node);
+    }
+}
+
+fn item_attrs(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(node) => &node.attrs,
+        Item::Enum(node) => &node.attrs,
+        Item::ExternCrate(node) => &node.attrs,
+        Item::Fn(node) => &node.attrs,
+        Item::ForeignMod(node) => &node.attrs,
+        Item::Impl(node) => &node.attrs,
+        Item::Macro(node) => &node.attrs,
+        Item::Mod(node) => &node.attrs,
+        Item::Static(node) => &node.attrs,
+        Item::Struct(node) => &node.attrs,
+        Item::Trait(node) => &node.attrs,
+        Item::TraitAlias(node) => &node.attrs,
+        Item::Type(node) => &node.attrs,
+        Item::Union(node) => &node.attrs,
+        Item::Use(node) => &node.attrs,
+        Item::Verbatim(_) | _ => &[],
+    }
+}
+
+fn is_cfg_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<Meta>()
+                .is_ok_and(|cond| is_test_cond(&cond))
+    })
+}
+
+fn is_test_cond(cond: &Meta) -> bool {
+    match cond {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|inner| inner.iter().any(is_test_cond)),
+        Meta::List(_) | Meta::NameValue(_) => false,
+    }
+}
+
 // PR の差分を検査する。base は比べる元の ref（ブランチ名など）、labels は人が付けたラベル。
 // 4つの検査を順に流し、ラベルがあるものは labeled、無いものは failed に分ける。
 /// # Errors
@@ -199,7 +278,7 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
 
 // PR が大きすぎないか。
 fn size_finding(git: &Git) -> io::Result<Option<Finding>> {
-    let added = count_added(&git.diff(&["-U0"])?);
+    let added = count_added(git, &git.diff(&["-U0"])?)?;
 
     Ok((added > MAX_ADDED_LINES).then(|| Finding {
         message: format!(
@@ -314,25 +393,58 @@ fn criteria_lines(text: &str) -> Vec<String> {
 }
 
 // -U0 の差分から、数える対象の追加行を数える。+++ b/パス の行でファイル名を覚え、+ で始まる行を数える。
-fn count_added(diff: &str) -> usize {
+fn count_added(git: &Git, diff: &str) -> io::Result<usize> {
     let mut path = "";
+    let mut inline_tests = Vec::new();
+    let mut number = 0;
     let mut added = 0;
 
     for line in diff.lines() {
         if let Some(name) = line.strip_prefix("+++ b/") {
             path = name;
+            inline_tests = inline_test_ranges(git, name)?;
         // " や制御文字を含む名前は、git が "b/..." の形で引用符に包む。読み解かず、パス不明（空）にして、追加行をすべて数える（見逃さない側に倒す）。
         } else if line.starts_with("+++ \"") {
             path = "";
-        } else if let Some(text) = line.strip_prefix('+')
-            && !line.starts_with("+++")
-            && is_counted(path, text)
-        {
-            added += 1;
+            inline_tests = Vec::new();
+        } else if line.starts_with("@@") {
+            number = hunk_start(line);
+        } else if let Some(text) = line.strip_prefix('+') {
+            let inline = inline_tests
+                .iter()
+                .any(|&(first, last)| (first..=last).contains(&number));
+
+            if !line.starts_with("+++") && is_counted(path, text) && !inline {
+                added += 1;
+            }
+            number += 1;
         }
     }
 
-    added
+    Ok(added)
+}
+
+fn hunk_start(header: &str) -> usize {
+    header
+        .split(' ')
+        .nth(2)
+        .and_then(|range| range.strip_prefix('+'))
+        .and_then(|range| range.split(',').next())
+        .and_then(|first| first.parse().ok())
+        .unwrap_or(0)
+}
+
+fn inline_test_ranges(git: &Git, path: &str) -> io::Result<Vec<(usize, usize)>> {
+    if !path.ends_with(".rs") {
+        return Ok(Vec::new());
+    }
+    let mut finder = TestRanges::default();
+
+    if let Ok(syntax) = parse_file(&git.show("HEAD", path)?) {
+        finder.visit_file(&syntax);
+    }
+
+    Ok(finder.ranges)
 }
 
 // 数える行か。tests/ と docs/・Cargo.lock・.md・.json のファイルは数えない。空行と、コメントだけの行（.rs は //、ほかは #）も数えない。
