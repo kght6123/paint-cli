@@ -1,10 +1,11 @@
-//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export と view と pick と region、操作の記録（record.rs）、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
+//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export と view と pick と region と fill、操作の記録（record.rs）、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
 
 // codec は画像の読み込みの trait、store は保存の trait と保存する中身の型、init は init コマンドのユースケース。
 pub mod codec;
 pub mod error;
 // export は export コマンドのユースケース。
 pub mod export;
+// fill は fill コマンドのユースケース（範囲を単色で塗って、新しい画像にする）。
 pub mod fill;
 pub mod init;
 // pick は pick コマンドのユースケース（読むだけで、1 画素の色を返す）。
@@ -19,6 +20,7 @@ pub mod view;
 
 // pub use は、別のクレートの名前を、ここから使えるように出し直す（再公開）。
 // paint-infra は paint-domain に直接つながらない（依存の向きの決まり）ので、画像の型は usecase を通して使う。
+// fill の色の型と、色の文字の読み書きも、同じ理由でここから出す。
 pub use paint_domain::fill::{ColorError, Rgba, format_color, parse_color};
 pub use paint_domain::image::{Image, ImageError, MAX_BYTES};
 // view の引数の型も、paint-cli が domain に直接つながらないように、ここから出す。

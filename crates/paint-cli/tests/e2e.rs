@@ -112,6 +112,7 @@ const BAD_REGION_ARGS: [(&[&str], &str); 15] = [
     ),
 ];
 
+// fill の引数の誤り。(引数, 期待する error.kind)。--region r1 の範囲は、見本の画像（4×3）に足してある前提。
 const BAD_FILL_ARGS: [(&[&str], &str); 9] = [
     (&["fill", "--region", "r1", "--color", "ff0000"], "usage"),
     (&["fill", "--region", "r1", "--color", "#ff"], "usage"),
@@ -190,6 +191,7 @@ fn write_png(path: &Path, pixels: &[u8]) {
     write_png_sized(path, WIDTH, HEIGHT, pixels);
 }
 
+// 大きさを指定して PNG を作る（write_png は、見本の 4×3 でこれを呼ぶ）。
 fn write_png_sized(path: &Path, width: u32, height: u32, pixels: &[u8]) {
     let file = fs::File::create(path).unwrap_or_else(|error| panic!("作れません: {error}"));
     let mut encoder = png::Encoder::new(file, width, height);
@@ -1785,6 +1787,9 @@ fn 書く側が排他ロックを持っていれば_region_add_は終了コー�
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
 
+// ここから fill の E2E。
+
+// 見本の画像（4×3）を init して、x 1〜2・y 0〜1 の 2×2 画素を覆う範囲 r1（ぼかしなし）を足す。
 fn init_with_region(dir: &Workdir) {
     init_sample(dir, &sample_pixels());
     let output = dir.paint(&[
@@ -1798,6 +1803,7 @@ fn init_with_region(dir: &Workdir) {
     assert_eq!(output.status.code(), Some(0));
 }
 
+// export して、書き出された PNG の画素を返す。
 fn exported_pixels(dir: &Workdir) -> Vec<u8> {
     let output = dir.paint(&["export", "out.png"]);
     assert_eq!(output.status.code(), Some(0));
@@ -1805,6 +1811,7 @@ fn exported_pixels(dir: &Workdir) -> Vec<u8> {
 }
 
 #[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。bbox はぼかしの分を含み、tiles は触れるタイルの数。project_revision は init の 1、region add の 2 から 3 に上がる。
 fn fill_は範囲を塗って_json_を1行だけ出す() {
     let dir = Workdir::new("fill_ok");
     init_with_region(&dir);
@@ -1828,6 +1835,7 @@ fn fill_は範囲を塗って_json_を1行だけ出す() {
 }
 
 #[test]
+// 新しい画像は、新しい blob（名前は出力の blob）に書かれ、元の blob は残る。ログには fill の行（範囲・色・結果の blob）が増え、project.json の image は新しい blob を指す。範囲の一覧は変わらない。
 fn fill_は新しい_blob_とログと_project_json_を書く() {
     let dir = Workdir::new("fill_files");
     init_with_region(&dir);
@@ -1868,6 +1876,7 @@ fn fill_は新しい_blob_とログと_project_json_を書く() {
 }
 
 #[test]
+// 範囲の中は不透明な色になり、範囲の外の画素は 8bit で 1 つも変わらない。
 fn fill_の範囲の外の画素は変わらない() {
     let dir = Workdir::new("fill_outside");
     init_with_region(&dir);
@@ -1890,6 +1899,7 @@ fn fill_の範囲の外の画素は変わらない() {
 }
 
 #[test]
+// 半透明の色は、下の画素と線形で混ざる。左上の画素は (0, 255, 200, 255)。赤（透明度 128）を重ねると (188, 187, 146, 255)。
 fn fill_の半透明の色は下の色と混ざる() {
     let dir = Workdir::new("fill_alpha");
     init_sample(&dir, &sample_pixels());
@@ -1914,6 +1924,7 @@ fn fill_の半透明の色は下の色と混ざる() {
 }
 
 #[test]
+// 大きい画像（40×30）で、ぼかしのある範囲を塗る。出力の bbox（ぼかしを含む）の外の画素は 8bit で 1 つも変わらず、中は塗られている。
 fn fill_のぼかしの外の画素も変わらない() {
     let dir = Workdir::new("fill_blur");
     let (width, height) = (40_u32, 30_u32);
@@ -1966,6 +1977,7 @@ fn fill_のぼかしの外の画素も変わらない() {
 }
 
 #[test]
+// 同じ範囲を続けて塗ると、2 回目は 1 回目の結果の上に塗る。blob は 1 つずつ増え、版も 1 ずつ上がる。
 fn fill_を重ねると2回目は1回目の結果に塗る() {
     let dir = Workdir::new("fill_twice");
     init_with_region(&dir);
@@ -1977,10 +1989,12 @@ fn fill_を重ねると2回目は1回目の結果に塗る() {
     assert_eq!(stdout_json(&output)["project_revision"], 4);
     assert_eq!(blob_names(&dir).len(), 3);
     let pixels = exported_pixels(&dir);
+    // 不透明な赤の上に、青（透明度 128）。赤は線形で (1 − 128/255) だけ残って 187、青は 188。
     assert_eq!(pixel_at(&pixels, WIDTH, 1, 0), &[187, 0, 188, 255]);
 }
 
 #[test]
+// --dry-run は本物のファイルを 1 バイトも変えない。出すのは bbox とタイルの数だけ。
 fn fill_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
     let dir = Workdir::new("fill_dry");
     init_with_region(&dir);
@@ -2003,6 +2017,7 @@ fn fill_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
 }
 
 #[test]
+// 知らない範囲は終了コード 3（not_found）。dry-run でも同じ。何も書かない。
 fn fill_は知らない範囲を終了コード3で何も書かない() {
     let dir = Workdir::new("fill_unknown");
     init_with_region(&dir);
@@ -2022,6 +2037,7 @@ fn fill_は知らない範囲を終了コード3で何も書かない() {
 }
 
 #[test]
+// プロジェクトが無いフォルダでは、終了コード 3。.paint は作らない。
 fn プロジェクトが無ければ_fill_は終了コード3() {
     let dir = Workdir::new("fill_no_project");
 
@@ -2033,6 +2049,7 @@ fn プロジェクトが無ければ_fill_は終了コード3() {
 }
 
 #[test]
+// --expected-revision が合えば成功し、違えば終了コード 4（conflict）で何も書かない。dry-run でも同じ。
 fn fill_は期待する版が違えば終了コード4で何も書かない() {
     let dir = Workdir::new("fill_revision");
     init_with_region(&dir);
@@ -2071,6 +2088,7 @@ fn fill_は期待する版が違えば終了コード4で何も書かない() {
 }
 
 #[test]
+// 色や引数の書き方の誤りは、終了コード 2（usage）。何も出さず、何も書かない。
 fn fill_の引数の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("fill_bad_args");
     init_with_region(&dir);
@@ -2087,6 +2105,7 @@ fn fill_の引数の誤りは終了コード2で何も書かない() {
 }
 
 #[test]
+// blob が壊れていれば、終了コード 5（hash_mismatch）で何も書かない。
 fn blob_が壊れていれば_fill_は終了コード5で何も書かない() {
     let dir = Workdir::new("fill_corrupt");
     let init = init_sample(&dir, &sample_pixels());
@@ -2111,6 +2130,7 @@ fn blob_が壊れていれば_fill_は終了コード5で何も書かない() {
 }
 
 #[test]
+// 書く側が排他ロックを持っていれば、fill は競合（4）で止まり、何も書かない。
 fn 書く側が排他ロックを持っていれば_fill_は終了コード4() {
     let dir = Workdir::new("fill_locked");
     init_with_region(&dir);

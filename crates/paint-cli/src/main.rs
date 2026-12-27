@@ -8,7 +8,9 @@ mod failure;
 use clap::{Parser, Subcommand};
 use failure::Failure;
 // RegionAdd は、region add のユースケースへ渡す頼み方の型。
+// Rgba は、色（赤・緑・青・透明度の 4 バイト）。--color を読んだ結果の型。
 use paint_usecase::Rgba;
+// Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
 use paint_usecase::region::RegionAdd;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
@@ -38,14 +40,17 @@ enum Command {
     Export {
         out: PathBuf,
     },
+    // Fill は、範囲を単色で塗って、新しい画像にする。--region r1 --color '#rrggbb' か '#rrggbbaa'。
     Fill {
         #[arg(long, value_parser = commands::parse_rgba)]
+        // value_parser に自分の関数 parse_rgba を渡して、文字を色にする。失敗は引数エラー（終了コード2）。
         color: Rgba,
         #[arg(long)]
         dry_run: bool,
         #[arg(long)]
         expected_revision: Option<u64>,
         #[arg(long)]
+        // String は、持ち主のある文字。r1 のような範囲の id。
         region: String,
     },
     // Init { from: ... } のように名前つきの値を持つ。from が、--from に渡すファイルのパス。
@@ -130,6 +135,7 @@ fn run() -> Result<(), Failure> {
         // match の中に match を入れて、サブコマンドごとの処理を呼ぶ。コマンドを足すときは、ここに腕を足す。
         Ok(cli) => match cli.command {
             Command::Export { out } => commands::run_export(&out),
+            // 取り出した値から Fill を作って渡す。dry_run は、Fill には入れず、run_fill の別の引数にする。
             Command::Fill {
                 color,
                 dry_run,

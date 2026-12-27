@@ -186,8 +186,11 @@ fn parse_pair(text: &str) -> Result<Point, String> {
 /// --color の値 `#rrggbb`（不透明）か `#rrggbbaa` を読む。16 進の数字は大文字でも小文字でもよい。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
 /// # Errors
 /// `#` が無いとき、桁の数が 6 でも 8 でもないとき、16 進の数字でない文字があるとき。
+// Rgba は [u8; 4] の別名。失敗の中身は、人が読む文（String）。clap が、これを引数エラーとして出す。
 pub fn parse_rgba(text: &str) -> Result<Rgba, String> {
+    // map_err は、Err の中身だけを変える。ColorError を、どこが悪いかを伝える文にする。
     parse_color(text).map_err(|error| {
+        // match は、形ごとに分ける。_ を使わず全部の形を書くので、ColorError に形が増えたらここでコンパイルが通らなくなる。
         let reason = match error {
             ColorError::BadDigit => "16 進の数字（0-9、a-f）だけを使ってください",
             ColorError::BadLength => "桁は 6 つ（#rrggbb）か 8 つ（#rrggbbaa）にしてください",
@@ -298,6 +301,7 @@ fn run_region_write(request: &RegionAdd) -> Result<(), Failure> {
 /// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
 /// # Errors
 /// .paint か範囲か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、読めない・書けない（1）。
+// dry-run は、読むだけの道（FsReader）と、書く道（FsStore）を分ける。run_region_add と同じ形。
 pub fn run_fill(request: &Fill, dry_run: bool) -> Result<(), Failure> {
     if dry_run {
         run_fill_preview(request)
@@ -306,13 +310,16 @@ pub fn run_fill(request: &Fill, dry_run: bool) -> Result<(), Failure> {
     }
 }
 
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
 fn run_fill_preview(request: &Fill) -> Result<(), Failure> {
     let store = FsReader::open(Path::new("."))?;
     let preview = fill_preview(&store, request)?;
+    // dry-run の 1 行は、region add と同じ形で、コマンド名だけ fill にする。
     println!("{}", region_preview_line(&preview, "fill"));
     Ok(())
 }
 
+// 塗る。書くので、排他ロックを取る書く側（FsStore）で開く。
 fn run_fill_write(request: &Fill) -> Result<(), Failure> {
     let mut store = FsStore::open(Path::new("."))?;
     let filled = fill(&mut store, request)?;
@@ -320,6 +327,8 @@ fn run_fill_write(request: &Fill) -> Result<(), Failure> {
     Ok(())
 }
 
+// 塗った結果の 1 行。blob は新しい画像の名前。
+// region_id と color は、頼んだ値（request）から。blob と bbox は、結果（filled）から。
 fn fill_line(filled: &Filled, request: &Fill) -> Value {
     json!({
         "command": "fill",
@@ -631,12 +640,14 @@ mod tests {
         );
     }
     #[test]
+    // assert_eq! で、Ok(配列) を、期待どおりの値と比べる。
     fn 色は_6桁と8桁で読み_8桁めが透明度() {
         assert_eq!(parse_rgba("#ff8000"), Ok([255, 128, 0, 255]));
         assert_eq!(parse_rgba("#FF800040"), Ok([255, 128, 0, 64]));
     }
 
     #[test]
+    // expect_err は、Err の中身を取り出す（Ok なら、テストを止める）。contains は、文字が含まれるか。
     fn 読めない色はどこが悪いかを伝えるメッセージになる() {
         let cases = [
             ("ff0000", "先頭に #"),

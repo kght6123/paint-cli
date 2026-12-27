@@ -1,10 +1,19 @@
+// paint fill の計算（DESIGN §4）。範囲の被覆率マスクを使って、画像に単色を塗る。ここは計算だけ。
+// 合成は f32 の線形・premultiplied で行い、結果は straight alpha の sRGB 8bit に丸めて確定する。マスクが 0 の画素（範囲の外、ぼかしの外）は、バイトをそのまま残す。
+
+// color.rs の、線形の値の表と、線形から sRGB への変換を使う（view と同じ部品）。
 use crate::color::{linear_table, linear_to_srgb};
 use crate::image::{Image, ImageError};
+// Mask は、region.rs の被覆率マスク（画素ごとの 0.0〜1.0）。
 use crate::region::Mask;
 
+// 色。赤・緑・青・透明度の順の 4 バイト（straight alpha の sRGB 8bit）。画像の 1 画素と同じ並び。
+// type は別名。[u8; 4] は、u8 を 4 つ並べた配列（長さが型に入っている）。
 pub type Rgba = [u8; 4];
 
+// 色の書き方の誤り。BadDigit は 16 進の数字でない文字、BadLength は桁の数が 6 でも 8 でもない、NoHash は先頭に # が無い。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// #[derive(Clone, Copy, Debug, Eq, PartialEq)] は、複製・コピー・デバッグ表示・== の比べ方を自動で作る。中身を持たない形だけの enum なので、全部付けられる。
 pub enum ColorError {
     BadDigit,
     BadLength,
@@ -15,22 +24,31 @@ pub enum ColorError {
 /// # Errors
 /// `#` が無いとき、桁の数が 6 でも 8 でもないとき、16 進の数字でない文字があるとき。
 pub fn parse_color(text: &str) -> Result<Rgba, ColorError> {
+    // strip_prefix は、先頭が # ならそれを外した残りを Some で返し、違えば None。ok_or は、None を指定した Err にする。? は、Err ならその場で関数を抜ける。
     let digits = text.strip_prefix('#').ok_or(ColorError::NoHash)?;
+    // len() は、文字ではなくバイトの数。16 進の数字は 1 文字 1 バイトなので、桁の数として数えられる（日本語などは 3 バイトで、桁が合わなくなる）。
     if digits.len() != 6 && digits.len() != 8 {
         return Err(ColorError::BadLength);
     }
+    // [255; 4] は、255 を 4 つ並べた配列。6 桁のときは、透明度（4 つめ）は、この 255（不透明）のまま残る。
     let mut color = [255; 4];
+    // 2 文字ずつ、赤・緑・青（・透明度）に入れる。6 桁なら、透明度は 255 のまま残る。
+    // iter_mut は、要素を書き換える借り方で順に取り出す。chunks(2) は、2 バイトずつに区切る。zip は、2 つの並びを組にして、短い方で止まる。
     for (slot, pair) in color.iter_mut().zip(digits.as_bytes().chunks(2)) {
+        // * は、借りている先の値に書き込む。数字でなければ、BadDigit で抜ける。
         *slot = hex_pair(pair).ok_or(ColorError::BadDigit)?;
     }
 
+    // 最後の式が、戻り値。
     Ok(color)
 }
 
 /// 色を、小文字の `#rrggbbaa` にする。ログには、いつもこの形で書く。
 #[must_use]
+// Rgba は Copy なので、借りずに値で受け取る。
 pub fn format_color(color: Rgba) -> String {
     format!(
+        // {:02x} は、16 進の小文字で、2 桁に満たなければ 0 を足す（1 → 01）。
         "#{:02x}{:02x}{:02x}{:02x}",
         color[0], color[1], color[2], color[3]
     )
@@ -40,54 +58,87 @@ pub fn format_color(color: Rgba) -> String {
 /// 計算は線形の f32（premultiplied）で、確定は sRGB 8bit の straight alpha。マスクが 0 の画素と、色の透明度が 0 の画素は、バイトを 1 つも変えない。
 /// # Errors
 /// 画像を作れないとき（元の画像と同じ大きさなので、ふつうは起きない）。
+// image は借りるだけで、元の画像は変えない。結果は、新しい Image。
 pub fn fill_image(image: &Image, mask: &Mask, color: Rgba) -> Result<Image, ImageError> {
+    // 0〜255 の線形の値の表を 1 回だけ作り、画素ごとに引く（powf を何度も呼ばない）。
     let table = linear_table();
+    // 塗る色の、赤・緑・青を線形にした値。透明度は、色ではなく強さとして別に使う。
     let paint = [
+        // usize::from(u8) は、配列の番号に使える整数に広げる（失敗しない）。
         table[usize::from(color[0])],
         table[usize::from(color[1])],
         table[usize::from(color[2])],
     ];
+    // 色の透明度を 0.0〜1.0 にする。f64::from は、整数を小数に広げる（失敗しない）。
     let strength = f64::from(color[3]) / 255.0;
     let width = image.width();
+    // to_vec() は、借りたスライスの複製（持ち主のある Vec）。mut は、あとで書き換える印。元の画像は変えない。
     let mut pixels = image.pixels().to_vec();
 
+    // 値を持つ範囲（窓）が無ければ、何も塗らない。
     if let Some(bounds) = mask.bounds() {
+        // saturating_add は、あふれたら上限で止まる足し算。min で、画像の幅を超えないように切る（マスクが画像より大きくても、画像の外は触らない）。
         let right = bounds.x.saturating_add(bounds.width).min(width);
         let bottom = bounds.y.saturating_add(bounds.height).min(image.height());
+        // a..b は、a から b の手前まで。窓の中だけを、上の行から順に回る。
         for y in bounds.y..bottom {
             for x in bounds.x..right {
+                // 重ねる強さ = マスクの値 × 色の透明度。f64 で掛けてから、as f32 で f32 に変える（合成は f32）。
                 let weight = (mask.get(x, y) * strength) as f32;
+                // 強さが 0 の画素（範囲の外・ぼかしの外・色が透明）は、バイトに触れない。
                 if weight > 0.0 {
+                    // 画素の先頭のバイトの番号。1 行ずつ左から右に並び、1 画素が 4 バイト。as usize は、番号に使える整数への型の変換。
                     let at = (y as usize * width as usize + x as usize) * 4;
+                    // pixels[a..b] は、a から b の手前までのスライス。& で借りて、blend に渡す。
                     let blended = blend(&pixels[at..at + 4], paint, weight, &table);
+                    // copy_from_slice は、同じ長さのスライスの中身を、まるごと書き込む。
                     pixels[at..at + 4].copy_from_slice(&blended);
                 }
             }
         }
     }
 
+    // 幅×高さ×4 と長さが合うかを確かめて、Image にする。失敗は ImageError。
     Image::new(width, image.height(), pixels)
 }
 
+// 16 進の 2 文字（2 バイト）を、0〜255 の数にする。数字でなければ None。
+// Option は、読めなければ None。
 fn hex_pair(pair: &[u8]) -> Option<u8> {
+    // first() は先頭の要素（無ければ None）。* で、借りた u8 を取り出す。char::from(u8) は、1 バイトの文字。to_digit(16) は、16 進の数字なら Some(0〜15)、そうでなければ None。? は、None ならその場で None を返す。
     let high = char::from(*pair.first()?).to_digit(16)?;
+    // get(1) は 2 つめの要素（無ければ None）。
     let low = char::from(*pair.get(1)?).to_digit(16)?;
+    // try_from は、入りきらなければ Err。ok() で Option にする。
     u8::try_from(high * 16 + low).ok()
 }
 
+// 1 画素に、線形の色 paint を強さ weight（0.0 より大きく 1.0 以下）で重ねる。
+// 重ねたあとの透明度 = weight + 元の透明度 × (1 − weight)。色は、premultiplied のまま足してから、透明度で割って straight に戻す。
+// dst は、下の画素の 4 バイト。table は、0〜255 の線形の値の表（&[f32; 256] は、長さ 256 の配列を借りる型）。
 fn blend(dst: &[u8], paint: [f32; 3], weight: f32, table: &[f32; 256]) -> [u8; 4] {
+    // 下の画素の透明度（0.0〜1.0）。
     let dst_alpha = f32::from(dst[3]) / 255.0;
+    // 下の色が残る割合。
     let keep = 1.0 - weight;
+    // 重ねたあとの透明度。clamp は、範囲の外の値を端に寄せる。
     let alpha = (weight + dst_alpha * keep).clamp(0.0, 1.0);
+    // round() は四捨五入。as u8 は、0〜255 の整数への型の変換。
     let alpha8 = (alpha * 255.0).round() as u8;
+    // 透明度が 0 の画素は、色に意味が無いので 0 にそろえる（view の encode と同じ）。
+    // 丸めて 0 になる画素は、色を割る相手（透明度）が 0 になるので、色も 0 にそろえる。
     if alpha8 == 0 {
         return [0, 0, 0, 0];
     }
+    // channel は、赤（0）・緑（1）・青（2）の 1 つを計算するクロージャ（その場で書く無名関数）。|index: usize| は引数。外の変数（paint・weight・table・dst・keep・alpha）をそのまま使える。
     let channel = |index: usize| {
+        // premultiplied（透明度を掛けた）の線形の値で足す。塗る色 × 強さ + 下の色 × 下の透明度 × 残る割合。
         let mixed = paint[index] * weight + table[usize::from(dst[index])] * dst_alpha * keep;
+        // 透明度で割って straight に戻し、収めてから sRGB の 0〜255 にする。
         linear_to_srgb((mixed / alpha).clamp(0.0, 1.0))
     };
 
+    // クロージャは、関数のように ( ) で呼ぶ。
     [channel(0), channel(1), channel(2), alpha8]
 }
 
@@ -97,16 +148,21 @@ mod tests {
     use crate::image::Image;
     use crate::region::{Mask, Point, region_mask};
 
+    // 一辺 w×h の画像。画素ごとに色と透明度が違う（不透明・半透明・ほぼ透明・透明が混ざる）。
+    // テスト用の画像。画素ごとに色と透明度が違う。
     fn patterned(width: u32, height: u32) -> Image {
         let mut pixels = Vec::new();
         for index in 0..(width * height) {
             let value = u8::try_from(index % 251).unwrap_or(0);
+            // [...] の配列に、番号を付けて 1 つ取り出す。値は 4 つの透明度の繰り返し。
             let alpha = [255, 128, 1, 0][usize::try_from(index % 4).unwrap_or(0)];
             pixels.extend_from_slice(&[value, 255 - value, 90, alpha]);
         }
         Image::new(width, height, pixels).expect("作れる")
     }
 
+    // 画像の 1 画素の 4 バイト。
+    // 画素 (x, y) の 4 バイトを、配列で返す。
     fn pixel(image: &Image, x: u32, y: u32) -> [u8; 4] {
         let at = ((y * image.width() + x) * 4) as usize;
         [
@@ -117,12 +173,16 @@ mod tests {
         ]
     }
 
+    // 左上 (x0, y0)、右下 (x1, y1) の四角形のマスク。
+    // 四角形のマスクを作る補助。
     fn square(x0: f64, y0: f64, x1: f64, y1: f64, feather: f64, width: u32, height: u32) -> Mask {
+        // vec![ ... ] は、Vec を値の並びから作るマクロ。
         let polygon: Vec<Point> = vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
         region_mask(&polygon, feather, width, height).expect("作れる")
     }
 
     #[test]
+    // assert_eq! の最後の引数は、失敗したときに出す文（{x}・{y} に値が入る）。
     fn 不透明な色で塗ると中の画素は下の色にかかわらずその色になる() {
         let image = patterned(6, 4);
         let mask = square(1.0, 1.0, 5.0, 3.0, 0.0, 6, 4);
@@ -144,6 +204,7 @@ mod tests {
 
         let filled = fill_image(&image, &mask, [250, 10, 10, 200]).expect("塗れる");
 
+        // mut は、あとで書き換える印。窓の中で、変わった画素を数える。
         let mut changed = 0;
         for y in 0..30 {
             for x in 0..40 {
@@ -164,6 +225,7 @@ mod tests {
     #[test]
     fn マスクが0の画素は範囲の窓の中でも変わらない() {
         let image = patterned(12, 12);
+        // 三角形なので、窓（外接する四角をぼかしの半径だけ広げたもの）の、斜辺から遠い角は 0 になる。
         let polygon: Vec<Point> = vec![(2.0, 2.0), (9.0, 2.0), (2.0, 9.0)];
         let mask = region_mask(&polygon, 1.0, 12, 12).expect("作れる");
         let bounds = mask.bounds().expect("範囲がある");
@@ -191,6 +253,7 @@ mod tests {
 
         let filled = fill_image(&image, &mask, [255, 0, 0, 128]).expect("塗れる");
 
+        // 白の上の半透明の赤: 赤は 255、緑と青は線形で (1 − 128/255) だけ残って 187。透明な画素の上は、色はそのままで透明度が 128。
         assert_eq!(pixel(&filled, 0, 0), [255, 187, 187, 255]);
         assert_eq!(pixel(&filled, 1, 0), [255, 0, 0, 128]);
     }
@@ -202,6 +265,7 @@ mod tests {
 
         let filled = fill_image(&image, &mask, [255, 255, 255, 128]).expect("塗れる");
 
+        // 強さ 128/255 で白を重ねる。透明度 = 0.502 + 0.502 × 0.498 = 0.752（192）。色は premultiplied で足して、透明度で割る。
         assert_eq!(pixel(&filled, 0, 0), [219, 219, 219, 192]);
     }
 
@@ -212,6 +276,7 @@ mod tests {
 
         let filled = fill_image(&image, &mask, [255, 255, 255, 255]).expect("塗れる");
 
+        // 1 画素めは被覆率 1（白）、2 画素めは 0.25。線形の 0.25 は sRGB で 136.96 → 137。
         assert_eq!(pixel(&filled, 0, 0), [255, 255, 255, 255]);
         assert_eq!(pixel(&filled, 1, 0), [137, 137, 137, 255]);
     }
@@ -219,6 +284,7 @@ mod tests {
     #[test]
     fn 重ねたあとの透明度が0に丸められる画素は色も0にそろう() {
         let image = Image::new(2, 1, vec![10, 20, 30, 0, 10, 20, 30, 0]).expect("作れる");
+        // 2 画素めの被覆率は 0.25。色の透明度 1 との積は 0.001 で、8bit の透明度は 0 に丸まる。
         let mask = square(0.0, 0.0, 1.25, 1.0, 0.0, 2, 1);
 
         let filled = fill_image(&image, &mask, [255, 255, 255, 1]).expect("塗れる");
@@ -244,6 +310,7 @@ mod tests {
             pixels.extend_from_slice(&[value, 255 - value, value, 255]);
         }
         let image = Image::new(256, 1, pixels).expect("作れる");
+        // 高さ 1 画素のうち、上の 1e-6 だけを覆う（被覆率 1e-6）。8bit では見えない量。
         let mask = square(0.0, 0.0, 256.0, 1e-6, 0.0, 256, 1);
 
         let filled = fill_image(&image, &mask, [255, 255, 255, 255]).expect("塗れる");
@@ -274,6 +341,7 @@ mod tests {
     }
 
     #[test]
+    // parse_color の結果は Result なので、期待する値も Ok(...) で書いて比べる。
     fn 色は_6桁と8桁の16進で読み大文字も小文字も使える() {
         assert_eq!(parse_color("#ff8000"), Ok([255, 128, 0, 255]));
         assert_eq!(parse_color("#FF800080"), Ok([255, 128, 0, 128]));
