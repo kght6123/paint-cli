@@ -1,6 +1,7 @@
 // use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
 // :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
 use paint_domain::image::ImageError;
+use paint_domain::region::{MAX_COORD, MAX_FEATHER, RegionError};
 use paint_domain::view::ViewError;
 use std::fmt;
 
@@ -95,12 +96,38 @@ impl From<ViewError> for Error {
     }
 }
 
+impl From<RegionError> for Error {
+    fn from(error: RegionError) -> Self {
+        match error {
+            RegionError::InvalidFeather => Self::InvalidInput(format!(
+                "--feather は 0 以上 {MAX_FEATHER} 以下の数にしてください"
+            )),
+            RegionError::NotFinite => {
+                Self::InvalidInput("多角形の座標は有限の数にしてください".to_string())
+            }
+            RegionError::OutOfRange => Self::InvalidInput(format!(
+                "多角形の座標は絶対値 {MAX_COORD} 以下にしてください"
+            )),
+            RegionError::TooFewPoints => {
+                Self::InvalidInput("多角形の点は 3 つ以上にしてください".to_string())
+            }
+            RegionError::TooLarge => {
+                Self::InvalidInput("範囲が大きすぎます（ぼかしの分も含めて数えます）".to_string())
+            }
+            RegionError::ZeroArea => {
+                Self::InvalidInput("多角形の面積が 0 です（点が一直線に並んでいます）".to_string())
+            }
+        }
+    }
+}
+
 // cfg(test) は「テストを動かすときだけ」の指示。mod は、まとまり（モジュール）を作る。
 #[cfg(test)]
 mod tests {
     // super は1つ上のモジュール。ここでは、上のファイルの Error を使う。
     use super::Error;
     use paint_domain::image::ImageError;
+    use paint_domain::region::RegionError;
     use paint_domain::view::ViewError;
 
     // test は、テスト関数の印。cargo test が動かす。
@@ -139,6 +166,22 @@ mod tests {
             ViewError::InvalidMaxSide,
             ViewError::InvalidScale,
             ViewError::OutsideImage,
+        ];
+
+        for error in errors {
+            assert!(matches!(Error::from(error), Error::InvalidInput(_)));
+        }
+    }
+
+    #[test]
+    fn regionの誤りはどれも入力の誤りになる() {
+        let errors = [
+            RegionError::InvalidFeather,
+            RegionError::NotFinite,
+            RegionError::OutOfRange,
+            RegionError::TooFewPoints,
+            RegionError::TooLarge,
+            RegionError::ZeroArea,
         ];
 
         for error in errors {

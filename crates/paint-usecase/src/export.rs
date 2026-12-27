@@ -124,6 +124,7 @@ mod tests {
             },
             last_seq: 1,
             project_revision: 1,
+            regions: Vec::new(),
         }
     }
 

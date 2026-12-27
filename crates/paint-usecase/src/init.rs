@@ -35,6 +35,7 @@ pub fn init(store: &mut impl Store, app_version: &str, image: &Image) -> Result<
         image: image_ref,
         last_seq: 1,
         project_revision: 1,
+        regions: Vec::new(),
     };
 
     // ここから先が、ファイルを変える実行。順番は 1) blob 2) ログのヘッダ 3) 操作の行 4) project.json。

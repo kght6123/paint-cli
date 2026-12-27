@@ -12,6 +12,7 @@ pub const MAX_FEATHER: f64 = 1000.0;
 // マスクの窓（値を持つ範囲）の画素数の上限。f64 で持つので 1 画素 8 バイト。2^25 画素なら 256 MiB。
 // i64 は、負の値も持てる 64 ビットの整数。1 << 25 は、1 を左に 25 ビットずらす（2 の 25 乗 = 33,554,432）。
 pub const MAX_MASK_PIXELS: i64 = 1 << 25;
+pub const TILE_SIZE: u32 = 256;
 
 // 被覆率がこの値以上なら「当たり」（設計書 §8-2）。
 // pub の無い const は、このファイルの中だけで使う。
@@ -195,6 +196,15 @@ pub fn is_hit(coverage: f64) -> bool {
 pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask, RegionError> {
     // ぼかし（feather）が 0.0 の region_mask と同じ。ぼかさない被覆率マスクを返す。
     region_mask(polygon, 0.0, width, height)
+}
+
+/// 範囲 bounds に触れるタイル（`TILE_SIZE` 四方の格子）の数。画像の左上を格子の原点にする。
+#[must_use]
+pub fn tile_count(bounds: Bounds) -> u64 {
+    let across =
+        |start: u32, len: u32| u64::from((start + len - 1) / TILE_SIZE - start / TILE_SIZE + 1);
+
+    across(bounds.x, bounds.width) * across(bounds.y, bounds.height)
 }
 
 /// 多角形とぼかしから、値を持ちうる範囲（多角形の外接する画素の範囲を、ぼかしの半径 `ceil(3σ)` だけ広げて、画像の中に切ったもの）を返す。マスクは作らない。画像の中に何も無ければ None。
@@ -623,6 +633,7 @@ mod tests {
     // use super::名前 は、1 つ上のモジュール（このファイルの本体）の名前を使う。
     use super::{
         Bounds, MAX_FEATHER, Mask, RegionError, coverage_mask, is_hit, region_bounds, region_mask,
+        tile_count,
     };
 
     // 一辺 10 の四角（左上 (2, 3)、右下 (12, 13)）。
@@ -1107,5 +1118,28 @@ mod tests {
         let result = region_mask(&polygon, 1000.0, 5792, 5792);
 
         assert_eq!(result, Err(RegionError::TooLarge));
+    }
+
+    #[test]
+    fn タイルの数は範囲が触れる256四方の格子の数になる() {
+        let cases = [
+            (0, 0, 1, 1, 1),
+            (0, 0, 256, 256, 1),
+            (0, 0, 257, 256, 2),
+            (255, 255, 2, 2, 4),
+            (256, 0, 256, 1, 1),
+            (100, 100, 700, 10, 4),
+        ];
+
+        for (x, y, width, height, expected) in cases {
+            let bounds = Bounds {
+                height,
+                width,
+                x,
+                y,
+            };
+
+            assert_eq!(tile_count(bounds), expected, "{bounds:?}");
+        }
     }
 }

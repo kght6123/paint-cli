@@ -1,4 +1,5 @@
 use crate::error::Error;
+use paint_domain::region::Point;
 
 // const は、変わらない値（定数）。保存するファイルの形式の版。形を変えたら上げる。
 pub const FORMAT_VERSION: u32 = 1;
@@ -12,7 +13,7 @@ pub struct ImageRef {
     pub width: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LogLine {
     // ログの1行。形ごとに持つ値が違う。名前つきの { } で持つ形も作れる。
     // Header は先頭の行（形式の版・アプリの版・入力画像のハッシュ）。Init は init の操作で、通し番号 seq を持つ。
@@ -26,15 +27,27 @@ pub enum LogLine {
         image: ImageRef,
         seq: u64,
     },
+    RegionAdd {
+        region: Region,
+        seq: u64,
+    },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub feather: f64,
+    pub id: String,
+    pub polygon: Vec<Point>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 // project.json の中身。これが「いまの状態」の正本。last_seq は、反映済みのログの最後の通し番号。
 // project_revision は、状態が変わるたびに上がる番号。
 pub struct Project {
     pub image: ImageRef,
     pub last_seq: u64,
     pub project_revision: u64,
+    pub regions: Vec<Region>,
 }
 
 // 保存の約束。中身は paint-infra が実装する。
