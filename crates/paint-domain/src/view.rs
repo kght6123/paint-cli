@@ -1032,6 +1032,7 @@ mod tests {
     }
 
     #[test]
+    // 幅だけ・高さだけ・両方が 0 の計画は、ensure_output が確保の前に Empty で断る。ensure_output を外しても、最後の Image::new が同じ Empty を返すので、結果は変わらない（この試験は、断る種類を固定するためのもの）。
     fn 手で作った出力が0の計画は確保せずに断る() {
         let image = make(4, 4, |_, _| [1, 2, 3, 255]);
         let good = plan_view(whole(&image), 1.0, 1092).unwrap_or_else(|e| panic!("{e:?}"));
