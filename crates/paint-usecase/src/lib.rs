@@ -5,6 +5,7 @@ pub mod codec;
 pub mod error;
 // export は export コマンドのユースケース。
 pub mod export;
+pub mod fill;
 pub mod init;
 // pick は pick コマンドのユースケース（読むだけで、1 画素の色を返す）。
 pub mod pick;
@@ -18,6 +19,7 @@ pub mod view;
 
 // pub use は、別のクレートの名前を、ここから使えるように出し直す（再公開）。
 // paint-infra は paint-domain に直接つながらない（依存の向きの決まり）ので、画像の型は usecase を通して使う。
+pub use paint_domain::fill::{ColorError, Rgba, format_color, parse_color};
 pub use paint_domain::image::{Image, ImageError, MAX_BYTES};
 // view の引数の型も、paint-cli が domain に直接つながらないように、ここから出す。
 pub use paint_domain::pick::Picked;

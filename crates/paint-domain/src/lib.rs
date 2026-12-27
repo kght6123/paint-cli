@@ -2,6 +2,7 @@
 
 // color は、sRGB と線形の色の変換。hash は、内容から決まる短い指紋（ハッシュ）を作る。image は、画像の型。pick は、1 画素の色を sRGB・線形・OKLab で返す。region は、多角形の被覆率マスクを作る。view は、切り出して拡大・縮小する計算。
 pub mod color;
+pub mod fill;
 pub mod hash;
 pub mod image;
 pub mod pick;

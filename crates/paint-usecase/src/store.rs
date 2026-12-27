@@ -1,4 +1,5 @@
 use crate::error::Error;
+use paint_domain::fill::Rgba;
 use paint_domain::region::Point;
 
 // const は、変わらない値（定数）。保存するファイルの形式の版。形を変えたら上げる。
@@ -15,6 +16,12 @@ pub struct ImageRef {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogLine {
+    Fill {
+        color: Rgba,
+        image: ImageRef,
+        region: String,
+        seq: u64,
+    },
     // ログの1行。形ごとに持つ値が違う。名前つきの { } で持つ形も作れる。
     // Header は先頭の行（形式の版・アプリの版・入力画像のハッシュ）。Init は init の操作で、通し番号 seq を持つ。
     // u64 は 64 ビットの符号なしの整数。

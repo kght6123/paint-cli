@@ -8,6 +8,8 @@ mod failure;
 use clap::{Parser, Subcommand};
 use failure::Failure;
 // RegionAdd は、region add のユースケースへ渡す頼み方の型。
+use paint_usecase::Rgba;
+use paint_usecase::fill::Fill;
 use paint_usecase::region::RegionAdd;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::view::ViewRequest;
@@ -35,6 +37,16 @@ enum Command {
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
         out: PathBuf,
+    },
+    Fill {
+        #[arg(long, value_parser = commands::parse_rgba)]
+        color: Rgba,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[arg(long)]
+        region: String,
     },
     // Init { from: ... } のように名前つきの値を持つ。from が、--from に渡すファイルのパス。
     Init {
@@ -118,6 +130,19 @@ fn run() -> Result<(), Failure> {
         // match の中に match を入れて、サブコマンドごとの処理を呼ぶ。コマンドを足すときは、ここに腕を足す。
         Ok(cli) => match cli.command {
             Command::Export { out } => commands::run_export(&out),
+            Command::Fill {
+                color,
+                dry_run,
+                expected_revision,
+                region,
+            } => commands::run_fill(
+                &Fill {
+                    color,
+                    expected_revision,
+                    region,
+                },
+                dry_run,
+            ),
             Command::Init { from } => commands::run_init(&from),
             Command::Pick { point } => commands::run_pick(point.0, point.1),
             Command::Region {

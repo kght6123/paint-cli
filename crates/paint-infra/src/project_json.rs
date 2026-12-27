@@ -1,9 +1,9 @@
 // 保存する JSON の形を決める。ここだけが、ファイルの中の名前（"seq" など）を知っている。
 // project.json を読むとき、壊れていれば paint の Error にして返す。
 // Point は (f64, f64) の別名（座標の組）。paint-usecase が paint-domain から再公開したものを使う。
-use paint_usecase::Point;
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
+use paint_usecase::{Point, format_color};
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
 use serde_json::{Value, json};
 
@@ -12,6 +12,19 @@ use serde_json::{Value, json};
 pub fn log_line_json(line: &LogLine) -> Value {
     match line {
         // Header { 名前, ... } のように、名前つきの値を取り出す。名前は、そのまま変数になる。
+        LogLine::Fill {
+            color,
+            image,
+            region,
+            seq,
+        } => json!({
+            "type": "op",
+            "seq": seq,
+            "op": "fill",
+            "region": region,
+            "color": format_color(*color),
+            "image": image_json(image),
+        }),
         LogLine::Header {
             app_version,
             format,
@@ -571,6 +584,27 @@ mod tests {
                     "id": "r1", "feather": 1.5,
                     "polygon": [[1.0, 2.0], [30.5, 2.0], [30.5, 9.25]]
                 }
+            })
+        );
+    }
+
+    #[test]
+    fn fill_の行は範囲と小文字8桁の色と結果の画像と通し番号を持つ() {
+        let line = LogLine::Fill {
+            color: [255, 0, 171, 128],
+            image: image(),
+            region: "r2".to_string(),
+            seq: 6,
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 6, "op": "fill",
+                "region": "r2", "color": "#ff00ab80",
+                "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );
     }
