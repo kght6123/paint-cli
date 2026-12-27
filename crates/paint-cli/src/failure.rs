@@ -1,4 +1,5 @@
 // :: の説明は crates/paint-usecase/src/error.rs。ここでは paint_usecase の error モジュールの Error を使う。
+use paint_usecase::apply::ApplyError;
 use paint_usecase::error::Error;
 // json は JSON を組み立てるマクロ。
 use serde_json::json;
@@ -6,6 +7,7 @@ use serde_json::json;
 // 失敗を2つに分ける。Usage は引数のまちがい（clap が見つける）、Usecase は paint-usecase のエラー。
 // 終了コードへの対応は、ここ（paint-cli）にだけ置く。
 pub enum Failure {
+    AtLine(usize, Error),
     Usage(String),
     // cfg_attr(条件, 属性) は、条件が合うときだけ属性を付ける。ここは「テストでないときだけ」。
     // expect(dead_code, reason) は、「使われていない」警告が出るはずだと宣言する。出なくなったらエラーになるので、消し忘れに気づける。
@@ -23,7 +25,7 @@ impl Failure {
             // _ は「中身は使わない」。=> の右が、その形のときの値。引数エラーは 2（clap 既定と同じ）。
             Self::Usage(_) => 2,
             // Usecase の中のエラーは、下の別の関数で終了コードに変える。match を1段ずつに分けると、_ => で逃げても clippy が止める。
-            Self::Usecase(error) => usecase_exit_code(error),
+            Self::AtLine(_, error) | Self::Usecase(error) => usecase_exit_code(error),
         }
     }
 
@@ -32,7 +34,7 @@ impl Failure {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Usage(_) => "usage",
-            Self::Usecase(error) => usecase_kind(error),
+            Self::AtLine(_, error) | Self::Usecase(error) => usecase_kind(error),
         }
     }
 
@@ -40,7 +42,7 @@ impl Failure {
     pub fn message(&self) -> &str {
         match self {
             Self::Usage(message) => message,
-            Self::Usecase(error) => error.message(),
+            Self::AtLine(_, error) | Self::Usecase(error) => error.message(),
         }
     }
 
@@ -48,14 +50,17 @@ impl Failure {
     // String は持ち主のある文字列。
     pub fn to_json(&self) -> String {
         // json!({ ... }) は JSON を作る。.to_string() で1行の文字にする。引用符や改行は自動で逃がしてくれる。
-        json!({
-            "error": {
-                "code": self.exit_code(),
-                "kind": self.kind(),
-                "message": self.message(),
-            }
-        })
-        .to_string()
+        let mut error = json!({
+            "code": self.exit_code(),
+            "kind": self.kind(),
+            "message": self.message(),
+        });
+        if let Self::AtLine(line, _) = self {
+            error["line"] = json!(line);
+            error["message"] = json!(format!("{line} 行目: {}", self.message()));
+        }
+
+        json!({ "error": error }).to_string()
     }
 }
 
@@ -63,6 +68,15 @@ impl Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         Self::Usecase(error)
+    }
+}
+
+impl From<ApplyError> for Failure {
+    fn from(failed: ApplyError) -> Self {
+        match failed.line {
+            Some(line) => Self::AtLine(line, failed.error),
+            None => Self::Usecase(failed.error),
+        }
     }
 }
 
@@ -148,6 +162,25 @@ mod tests {
             value,
             serde_json::json!({
                 "error": { "code": 3, "kind": "not_found", "message": "blob がありません" }
+            })
+        );
+    }
+
+    #[test]
+    fn 行のあるエラーは行番号を_line_とメッセージの両方に入れる() {
+        let failure = Failure::AtLine(3, Error::NotFound("範囲 r9 がありません".to_string()));
+
+        let value: Value = serde_json::from_str(&failure.to_json()).expect("JSON として読める");
+
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "error": {
+                    "code": 3,
+                    "kind": "not_found",
+                    "message": "3 行目: 範囲 r9 がありません",
+                    "line": 3
+                }
             })
         );
     }

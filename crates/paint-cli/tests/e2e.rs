@@ -334,6 +334,17 @@ const BAD_PATCH_EXTERNAL_ARGS: [(&[&str], &str); 17] = [
     ),
 ];
 
+const APPLY_OPS: &str = r##"{"op":"region_add","region":{"id":"r1","polygon":[[0.5,0.5],[3.5,0.5],[3.5,2.5],[0.5,2.5]],"feather":0.5}}
+{"op":"checkpoint","name":"前"}
+{"op":"fill","region":"r1","color":"#ff000080"}
+{"op":"patch_self","region":"r1","offset":[1,0]}
+{"op":"patch_external","region":"r1","source":{"blob":"SOURCE","width":4,"height":3},"place":[0,0,2,2]}
+
+{"op":"region_add","region":{"polygon":[[0,0],[2,0],[2,2]],"feather":0}}
+{"op":"rollback","restored_from":"cp-0001","id":"cp-0002"}
+{"op":"region_add","region":{"polygon":[[0,0],[2,0],[2,2]],"feather":0}}
+"##;
+
 // テスト用の空の一時フォルダ。paint はこのフォルダを「いまのフォルダ」として動かす。Drop で片付ける（paint-infra の test_dir.rs と同じ形）。
 struct Workdir {
     path: PathBuf,
@@ -4203,4 +4214,171 @@ fn diff_の引数の誤りは終了コード2で何も書かない() {
         assert_eq!(error_json(&output)["error"]["kind"], "usage");
     }
     assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+fn ran(dir: &Workdir, args: &[&str]) -> Value {
+    let output = dir.paint(args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout_json(&output)
+}
+
+fn init_with_source(dir: &Workdir) -> String {
+    let pixels = [0, 200, 40, 255].repeat(12);
+    write_png(&dir.file("src.png"), &pixels);
+    let name = dir.path.file_name().unwrap_or_default().to_string_lossy();
+    let other = Workdir::new(&format!("source-of-{name}"));
+    let blob = blob_name(&init_sample(&other, &pixels));
+    assert!(init_sample(dir, &sample_pixels()).status.success());
+    fs::copy(
+        other.file(".paint/blobs").join(&blob),
+        dir.file(".paint/blobs").join(&blob),
+    )
+    .unwrap_or_else(|error| panic!("複製できません: {error}"));
+    blob
+}
+
+fn write_ops(dir: &Workdir, text: &str) {
+    fs::write(dir.file("ops.ndjson"), text).unwrap_or_else(|error| panic!("書けません: {error}"));
+}
+
+fn run_apply_ops_as_commands(dir: &Workdir) {
+    let square = "0.5,0.5 3.5,0.5 3.5,2.5 0.5,2.5";
+    let corner = "0,0 2,0 2,2";
+    let steps: [&[&str]; 8] = [
+        &["region", "add", "--polygon", square, "--feather", "0.5"],
+        &["checkpoint", "前"],
+        &["fill", "--region", "r1", "--color", "#ff000080"],
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1,0",
+        ],
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "src.png", "--place",
+            "0,0,2,2",
+        ],
+        &["region", "add", "--polygon", corner, "--feather", "0"],
+        &["rollback", "cp-0001"],
+        &["region", "add", "--polygon", corner, "--feather", "0"],
+    ];
+    for args in steps {
+        ran(dir, args);
+    }
+}
+
+#[test]
+fn apply_はコマンドを順に動かしたのと同じ_project_json_とログと_blob_を作る() {
+    let together = Workdir::new("apply_same_a");
+    let one_by_one = Workdir::new("apply_same_b");
+    let source = init_with_source(&together);
+    init_with_source(&one_by_one);
+    write_ops(&together, &APPLY_OPS.replace("SOURCE", &source));
+
+    let line = ran(&together, &["apply", "ops.ndjson"]);
+    run_apply_ops_as_commands(&one_by_one);
+
+    assert_eq!(project_snapshot(&together), project_snapshot(&one_by_one));
+    assert_eq!(line["command"], "apply");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["ops"], 8);
+    assert_eq!(line["project_revision"], 9);
+    assert_eq!(line["steps"][7]["line"], 9);
+    assert_eq!(line["steps"][7]["id"], "r3");
+    assert_eq!(line["steps"][6]["id"], "cp-0002");
+}
+
+#[test]
+fn apply_は途中の行で失敗したら何も変えず行番号を返す() {
+    let dir = Workdir::new("apply_atomic");
+    let source = init_with_source(&dir);
+    let ops = APPLY_OPS.replace("SOURCE", &source);
+    let cases = [
+        (r##"{"op":"fill","region":"r99","color":"#ff0000"}"##, 3),
+        (r#"{"op":"patch_self","region":"r1","offset":[100,0]}"#, 2),
+        (r#"{"op":"checkpoint","id":"cp-0009"}"#, 2),
+        (r#"{"op":"smudge"}"#, 2),
+        (r#"{"op":"checkpoint","extra":1}"#, 2),
+    ];
+
+    for (last, code) in cases {
+        write_ops(&dir, &format!("{ops}{last}\n"));
+        let before = snapshot(&dir.path);
+
+        let output = dir.paint(&["apply", "ops.ndjson"]);
+
+        assert_eq!(output.status.code(), Some(code), "{last}");
+        assert_eq!(error_json(&output)["error"]["line"], 10, "{last}");
+        assert_eq!(snapshot(&dir.path), before, "{last}");
+    }
+}
+
+#[test]
+fn apply_の_dry_run_は何も書かず全部の操作を含む範囲とタイル数を出す() {
+    let dir = Workdir::new("apply_dry_run");
+    let source = init_with_source(&dir);
+    write_ops(&dir, &APPLY_OPS.replace("SOURCE", &source));
+    let before = snapshot(&dir.path);
+
+    let line = ran(&dir, &["apply", "ops.ndjson", "--dry-run"]);
+
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(line["ops"], 8);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 0, "y": 0, "w": 4, "h": 3})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(snapshot(&dir.path), before);
+}
+
+#[test]
+fn apply_は版の違いとロックと無いファイルと無いプロジェクトを断り何も書かない() {
+    let dir = Workdir::new("apply_refused");
+    assert!(init_sample(&dir, &sample_pixels()).status.success());
+    write_ops(&dir, "{\"op\":\"checkpoint\"}\n");
+    let before = snapshot(&dir.path);
+    let cases: [(&[&str], i32); 3] = [
+        (&["apply", "ops.ndjson", "--expected-revision", "9"], 4),
+        (&["apply", "none.ndjson"], 3),
+        (&["apply"], 2),
+    ];
+
+    for (args, code) in cases {
+        assert_eq!(dir.paint(args).status.code(), Some(code), "{args:?}");
+    }
+    assert_eq!(snapshot(&dir.path), before);
+
+    let lock = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    lock.try_lock().expect("ロックできる");
+    let locked = dir.paint(&["apply", "ops.ndjson"]);
+    assert_eq!(locked.status.code(), Some(4));
+    drop(lock);
+
+    let empty = Workdir::new("apply_no_project");
+    write_ops(&empty, "{\"op\":\"checkpoint\"}\n");
+    assert_eq!(empty.paint(&["apply", "ops.ndjson"]).status.code(), Some(3));
+}
+
+#[test]
+fn apply_がログを足して_project_json_を書く前に止まっても次の書き込みで切り詰める() {
+    let dir = Workdir::new("apply_crash");
+    let clean = Workdir::new("apply_crash_clean");
+    let ops = "{\"op\":\"checkpoint\"}\n{\"op\":\"checkpoint\"}\n";
+    for each in [&dir, &clean] {
+        assert!(init_sample(each, &sample_pixels()).status.success());
+        write_ops(each, ops);
+    }
+    let old_project = fs::read(dir.file(".paint/project.json")).expect("読める");
+
+    ran(&dir, &["apply", "ops.ndjson"]);
+    fs::write(dir.file(".paint/project.json"), old_project).expect("書ける");
+    let mut log = fs::read(dir.file(".paint/log.ndjson")).expect("読める");
+    log.extend_from_slice(b"{\"type\":\"op\",\"se");
+    fs::write(dir.file(".paint/log.ndjson"), log).expect("書ける");
+    ran(&dir, &["apply", "ops.ndjson"]);
+    ran(&clean, &["apply", "ops.ndjson"]);
+
+    assert_eq!(project_snapshot(&dir), project_snapshot(&clean));
 }

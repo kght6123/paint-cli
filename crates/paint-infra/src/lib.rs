@@ -5,6 +5,7 @@
 pub mod diffs;
 pub mod fs_io;
 pub mod fs_store;
+pub mod ops_json;
 pub mod png_codec;
 pub mod project_json;
 // views は、view の画像と記録を .paint/views/ に書く。
