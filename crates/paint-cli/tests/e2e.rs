@@ -4388,3 +4388,175 @@ fn apply_がログを足して_project_json_を書く前に止まっても次の
 
     assert_eq!(project_snapshot(&dir), project_snapshot(&clean));
 }
+
+fn original_and_empty(label: &str) -> (Workdir, Workdir) {
+    let original = Workdir::new(&format!("{label}_original"));
+    let empty = Workdir::new(&format!("{label}_empty"));
+    init_with_source(&original);
+    run_apply_ops_as_commands(&original);
+    fs::copy(original.file(".paint/log.ndjson"), empty.file("log.ndjson"))
+        .unwrap_or_else(|error| panic!("複製できません: {error}"));
+    (original, empty)
+}
+
+fn relative_blobs(original: &Workdir) -> String {
+    let name = original.path.file_name().unwrap_or_default();
+    format!("../{}/.paint/blobs", name.to_string_lossy())
+}
+
+fn replay_args(blobs: &str) -> [&str; 4] {
+    ["apply", "log.ndjson", "--blobs", blobs]
+}
+
+fn logged_blob(dir: &Workdir, op: &str, field: &str) -> String {
+    log_lines(dir)
+        .iter()
+        .find(|line| line["op"] == op)
+        .and_then(|line| line[field]["blob"].as_str())
+        .unwrap_or_else(|| panic!("{op} の行がありません"))
+        .to_string()
+}
+
+#[test]
+fn 空のフォルダでログを再生すると_project_json_とログと_blob_と画素が元と同じになる() {
+    let (original, empty) = original_and_empty("replay_same");
+    let blobs = relative_blobs(&original);
+    let source_before = snapshot(&original.path);
+
+    let line = ran(&empty, &replay_args(&blobs));
+    ran(&original, &["export", "out.png"]);
+    ran(&empty, &["export", "out.png"]);
+
+    assert_eq!(project_snapshot(&empty), project_snapshot(&original));
+    assert_eq!(
+        read_png(&empty.file("out.png")),
+        read_png(&original.file("out.png"))
+    );
+    assert_eq!(line["replay"], true);
+    assert_eq!(line["ops"], 9);
+    assert_eq!(line["warnings"], serde_json::json!([]));
+    assert_eq!(line["skipped_line"], Value::Null);
+    assert_eq!(line["steps"][8]["id"], "r3");
+    fs::remove_file(original.file("out.png")).expect("消せる");
+    assert_eq!(snapshot(&original.path), source_before);
+}
+
+#[test]
+fn 再生は入力と外部の画像の_blob_の欠けを終了コード3_改変を5で断り何も残さない() {
+    let (original, empty) = original_and_empty("replay_bad_blob");
+    let copied = empty.file("source");
+    fs::create_dir(&copied).expect("作れる");
+    let blobs = [
+        logged_blob(&original, "init", "image"),
+        logged_blob(&original, "patch_external", "source"),
+    ];
+
+    for bad in blobs {
+        for code in [3, 5] {
+            for entry in fs::read_dir(original.file(".paint/blobs")).expect("読める") {
+                let entry = entry.expect("読める");
+                fs::copy(entry.path(), copied.join(entry.file_name())).expect("複製できる");
+            }
+            if code == 3 {
+                fs::remove_file(copied.join(&bad)).expect("消せる");
+            } else {
+                let mut bytes = fs::read(copied.join(&bad)).expect("読める");
+                bytes[0] ^= 1;
+                fs::write(copied.join(&bad), bytes).expect("書ける");
+            }
+            let before = snapshot(&empty.path);
+
+            let output = empty.paint(&replay_args("source"));
+
+            assert_eq!(output.status.code(), Some(code), "{bad}");
+            assert!(error_json(&output)["error"]["line"].is_number());
+            assert_eq!(snapshot(&empty.path), before, "{bad}");
+        }
+    }
+}
+
+#[test]
+fn 再生の_dry_run_は何も書かず画像全体の範囲を出す() {
+    let (original, empty) = original_and_empty("replay_dry_run");
+    let blobs = relative_blobs(&original);
+    let before = snapshot(&empty.path);
+
+    let line = ran(
+        &empty,
+        &["apply", "log.ndjson", "--blobs", &blobs, "--dry-run"],
+    );
+
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(line["ops"], 9);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 0, "y": 0, "w": 4, "h": 3})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(line["warnings"], serde_json::json!([]));
+    assert_eq!(snapshot(&empty.path), before);
+}
+
+#[test]
+fn 再生は画素のハッシュが違えば警告し_書きかけの最後の行は飛ばす() {
+    let (original, empty) = original_and_empty("replay_warning");
+    let blobs = relative_blobs(&original);
+    let actual = logged_blob(&original, "fill", "image");
+    let text = fs::read_to_string(empty.file("log.ndjson")).expect("読める");
+    let changed: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if line.contains("\"op\":\"fill\"") {
+                line.replace(&actual, &"0".repeat(64))
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    let partial = format!("{}\n{{\"type\":\"op\"", changed.join("\n"));
+    fs::write(empty.file("log.ndjson"), partial).expect("書ける");
+
+    let line = ran(&empty, &replay_args(&blobs));
+
+    assert_eq!(line["warnings"][0]["expected"], "0".repeat(64));
+    assert_eq!(line["warnings"][0]["actual"], actual);
+    assert_eq!(line["warnings"][0]["line"], 5);
+    assert_eq!(line["warnings"].as_array().map(Vec::len), Some(1));
+    assert_eq!(line["skipped_line"], 11);
+    assert_eq!(project_snapshot(&empty), project_snapshot(&original));
+}
+
+#[test]
+fn 再生は作成済みの場所と版の指定と無い_blobs_と_blobs_の付け忘れを断る() {
+    let (original, empty) = original_and_empty("replay_refused");
+    let blobs = relative_blobs(&original);
+    let before = snapshot(&empty.path);
+    let cases: [(&[&str], i32); 3] = [
+        (
+            &[
+                "apply",
+                "log.ndjson",
+                "--blobs",
+                &blobs,
+                "--expected-revision",
+                "1",
+            ],
+            2,
+        ),
+        (&["apply", "log.ndjson", "--blobs", "none"], 3),
+        (&["apply", "log.ndjson"], 2),
+    ];
+
+    for (args, code) in cases {
+        assert_eq!(empty.paint(args).status.code(), Some(code), "{args:?}");
+        assert_eq!(snapshot(&empty.path), before, "{args:?}");
+    }
+
+    ran(&empty, &replay_args(&blobs));
+    let done = snapshot(&empty.path);
+    for extra in [&[][..], &["--dry-run"]] {
+        let args = [&replay_args(&blobs)[..], extra].concat();
+        assert_eq!(empty.paint(&args).status.code(), Some(4), "{args:?}");
+    }
+    assert_eq!(snapshot(&empty.path), done);
+}

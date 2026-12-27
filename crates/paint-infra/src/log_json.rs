@@ -1,0 +1,178 @@
+use crate::ops_json::{Fields, known, line_error, member, object, object_line, parse_op, text};
+use paint_usecase::apply::ApplyError;
+use paint_usecase::op::Op;
+use paint_usecase::replay::{LoggedInit, LoggedOp, ReplayLog};
+use paint_usecase::store::{FORMAT_VERSION, ImageRef};
+use serde_json::Value;
+
+pub fn parse_log(bytes: &[u8]) -> Result<ReplayLog, ApplyError> {
+    let mut lines: Vec<&[u8]> = bytes.split_inclusive(|byte| *byte == b'\n').collect();
+    let partial = lines.pop_if(|line| !line.ends_with(b"\n"));
+    let skipped_line = partial.map(|_| lines.len() + 1);
+    let input_blake3 = header_line(lines.first()).map_err(|reason| line_error(1, reason))?;
+    let init = init_line(lines.get(1)).map_err(|reason| line_error(2, reason))?;
+    let ops = lines
+        .iter()
+        .enumerate()
+        .skip(2)
+        .map(|(index, line)| op_line(index, line).map_err(|reason| line_error(index + 1, reason)))
+        .collect::<Result<_, _>>()?;
+
+    Ok(ReplayLog {
+        init,
+        input_blake3,
+        ops,
+        skipped_line,
+    })
+}
+
+fn header_line(line: Option<&&[u8]>) -> Result<String, String> {
+    let line = line.ok_or_else(|| "ログにヘッダの行がありません".to_string())?;
+    let all = object_line(line)?;
+    let fields = known(&all, &["type", "format", "app_version", "input_blake3"])?;
+    if fields.get("type").is_none_or(|kind| kind != "header") {
+        return Err("1 行目はヘッダ（type が header）にしてください".to_string());
+    }
+    let format: u32 = member(fields, "format")?;
+    if format != FORMAT_VERSION {
+        return Err(format!(
+            "ログの形式 {format} には対応していません（対応は {FORMAT_VERSION}）"
+        ));
+    }
+
+    text(fields, "input_blake3")
+}
+
+fn init_line(line: Option<&&[u8]>) -> Result<LoggedInit, String> {
+    let line = line.ok_or_else(|| "ログに init の行がありません".to_string())?;
+    let all = numbered_fields(line, 1)?;
+    let fields = known(&all, &["type", "seq", "op", "image"])?;
+    if text(fields, "op")? != "init" {
+        return Err("2 行目は init の行にしてください".to_string());
+    }
+
+    Ok(LoggedInit {
+        image: image(fields)?,
+        line: 2,
+    })
+}
+
+fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
+    let seq = u64::try_from(index).map_err(|error| error.to_string())?;
+    let all = numbered_fields(line, seq)?;
+    let rest: Fields = all
+        .iter()
+        .filter(|(name, _)| *name != "seq" && *name != "image")
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let op = parse_op(&rest)?;
+    let logged = logged_image(&all, &op)?;
+
+    Ok(LoggedOp {
+        image: logged,
+        line: index + 1,
+        op,
+        seq,
+    })
+}
+
+fn numbered_fields(line: &[u8], seq: u64) -> Result<Fields, String> {
+    let fields = object_line(line)?;
+    if fields.get("type").is_none_or(|kind| kind != "op") {
+        return Err("操作の行は type を op にしてください".to_string());
+    }
+    if fields.get("seq").and_then(Value::as_u64) != Some(seq) {
+        return Err(format!(
+            "通し番号が続いていません（この行は {seq} のはずです）"
+        ));
+    }
+
+    Ok(fields)
+}
+
+fn logged_image(fields: &Fields, op: &Op) -> Result<Option<ImageRef>, String> {
+    if matches!(op, Op::RegionAdd { .. }) {
+        return known(fields, &["type", "seq", "op", "region"]).map(|_| None);
+    }
+
+    image(fields).map(Some)
+}
+
+fn image(fields: &Fields) -> Result<ImageRef, String> {
+    let image = known(object(fields, "image")?, &["blob", "width", "height"])?;
+
+    Ok(ImageRef {
+        blob: text(image, "blob")?,
+        height: member(image, "height")?,
+        width: member(image, "width")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_log;
+    use paint_usecase::error::Error;
+    use paint_usecase::op::Op;
+
+    const HEADER: &str = r#"{"type":"header","format":1,"app_version":"0.1.0","input_blake3":"a"}"#;
+    const INIT: &str =
+        r#"{"type":"op","seq":1,"op":"init","image":{"blob":"a","width":4,"height":3}}"#;
+    const MARK: &str = r#"{"type":"op","seq":2,"op":"checkpoint","id":"cp-0001","name":null,"image":{"blob":"a","width":4,"height":3}}"#;
+    const ADD: &str = r#"{"type":"op","seq":3,"op":"region_add","region":{"id":"r1","polygon":[[0,0],[1,0],[1,1]],"feather":0}}"#;
+
+    #[test]
+    fn ヘッダと_init_と操作の行を読んで行番号と通し番号を持つ() {
+        let text = format!("{HEADER}\n{INIT}\n{MARK}\n{ADD}\n");
+
+        let log = parse_log(text.as_bytes()).expect("読める");
+
+        assert_eq!(log.input_blake3, "a");
+        assert_eq!((log.init.line, log.init.image.width), (2, 4));
+        assert_eq!((log.ops[0].line, log.ops[0].seq), (3, 2));
+        assert!(log.ops[0].image.is_some());
+        assert!(matches!(log.ops[1].op, Op::RegionAdd { .. }));
+        assert_eq!(log.ops[1].image, None);
+        assert_eq!(log.skipped_line, None);
+    }
+
+    #[test]
+    fn 改行で終わらない最後の行は飛ばしてその行番号を持つ() {
+        let text = format!("{HEADER}\n{INIT}\n{MARK}\n{{\"type\":\"op\",\"se");
+
+        let log = parse_log(text.as_bytes()).expect("読める");
+
+        assert_eq!(log.ops.len(), 1);
+        assert_eq!(log.skipped_line, Some(4));
+    }
+
+    #[test]
+    fn 壊れたログは行番号つきの引数エラーになる() {
+        let no_image = r#"{"type":"op","seq":2,"op":"checkpoint","id":"cp-0001","name":null}"#;
+        let extra = ADD.replace("\"seq\":3", "\"seq\":2,\"image\":{}");
+        let cases: [(String, usize); 10] = [
+            (String::new(), 1),
+            (format!("{INIT}\n"), 1),
+            (format!("{}\n", HEADER.replace(":1,", ":2,")), 1),
+            (format!("{HEADER}\n"), 2),
+            (
+                format!("{HEADER}\n{}\n", MARK.replace("\"seq\":2", "\"seq\":1")),
+                2,
+            ),
+            (format!("{HEADER}\n{INIT}\n{ADD}\n"), 3),
+            (format!("{HEADER}\n{INIT}\n{no_image}\n"), 3),
+            (format!("{HEADER}\n{INIT}\n{extra}\n"), 3),
+            (format!("{HEADER}\n{INIT}\n\n"), 3),
+            (
+                format!("{HEADER}\n{INIT}\n{}\n", MARK.replace("checkpoint", "init")),
+                3,
+            ),
+        ];
+
+        for (text, line) in cases {
+            let failed = parse_log(text.as_bytes()).expect_err(&text);
+
+            assert_eq!(failed.line, Some(line), "{text}");
+            assert!(matches!(failed.error, Error::InvalidInput(_)), "{text}");
+        }
+    }
+}

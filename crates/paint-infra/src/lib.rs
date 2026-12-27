@@ -5,6 +5,7 @@
 pub mod diffs;
 pub mod fs_io;
 pub mod fs_store;
+pub mod log_json;
 pub mod ops_json;
 pub mod png_codec;
 pub mod project_json;

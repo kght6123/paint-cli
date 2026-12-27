@@ -1,9 +1,11 @@
 // paint apply の組み立て。ファイルを読み、本物の保存先を開いて、usecase を呼び、JSON を 1 行出す。
 use crate::failure::Failure;
 use paint_infra::fs_io::read_file_limited;
-use paint_infra::fs_store::{FsReader, FsStore};
+use paint_infra::fs_store::{FsBlobs, FsReader, FsStore, ensure_new_project};
+use paint_infra::log_json::parse_log;
 use paint_infra::ops_json::parse_ops;
 use paint_usecase::apply::{Applied, ApplyRequest, Step, apply, apply_preview};
+use paint_usecase::replay::{ReplayRequest, Replayed, replay, replay_preview};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +14,7 @@ const MAX_OPS_BYTES: u64 = 64 * 1024 * 1024;
 
 // main.rs が読んだ引数。
 pub struct ApplyCommand {
+    pub blobs: Option<PathBuf>,
     pub dry_run: bool,
     pub expected_revision: Option<u64>,
     pub file: PathBuf,
@@ -19,10 +22,18 @@ pub struct ApplyCommand {
 
 pub fn run_apply(command: &ApplyCommand) -> Result<(), Failure> {
     let bytes = read_file_limited(&command.file, MAX_OPS_BYTES)?;
+
+    match &command.blobs {
+        Some(blobs) => run_replay(command, &bytes, blobs),
+        None => run_ops(command, &bytes),
+    }
+}
+
+fn run_ops(command: &ApplyCommand, bytes: &[u8]) -> Result<(), Failure> {
     let request = ApplyRequest {
         expected_revision: command.expected_revision,
         // 全部の行を読み切ってから保存先を開くので、書き方の誤りは何も計算せずに断る。
-        ops: parse_ops(&bytes)?,
+        ops: parse_ops(bytes)?,
     };
 
     if command.dry_run {
@@ -45,6 +56,62 @@ fn run_write(request: &ApplyRequest) -> Result<(), Failure> {
     let applied = apply(&mut store, request)?;
     println!("{}", applied_line(&applied));
     Ok(())
+}
+
+fn run_replay(command: &ApplyCommand, bytes: &[u8], blobs: &Path) -> Result<(), Failure> {
+    if command.expected_revision.is_some() {
+        return Err(Failure::Usage(
+            "--blobs（空の場所での再生）には、--expected-revision を使えません".to_string(),
+        ));
+    }
+    let log = parse_log(bytes)?;
+    let source = FsBlobs::open(blobs)?;
+    let request = ReplayRequest {
+        app_version: env!("CARGO_PKG_VERSION"),
+        log: &log,
+    };
+
+    if command.dry_run {
+        ensure_new_project(Path::new("."))?;
+        run_replay_preview(&source, &request)
+    } else {
+        run_replay_write(&source, &request)
+    }
+}
+
+fn run_replay_preview(source: &FsBlobs, request: &ReplayRequest<'_>) -> Result<(), Failure> {
+    let replayed = replay_preview(source, request)?;
+    let line = preview_line(&replayed.applied);
+    println!("{}", replay_line(line, &replayed, request));
+    Ok(())
+}
+
+fn run_replay_write(source: &FsBlobs, request: &ReplayRequest<'_>) -> Result<(), Failure> {
+    let mut store = FsStore::create(Path::new("."))?;
+    let replayed = replay(&mut store, source, request)?;
+    let line = applied_line(&replayed.applied);
+    println!("{}", replay_line(line, &replayed, request));
+    Ok(())
+}
+
+fn replay_line(mut line: Value, replayed: &Replayed, request: &ReplayRequest<'_>) -> Value {
+    let warnings: Vec<Value> = replayed
+        .warnings
+        .iter()
+        .map(|warning| {
+            json!({
+                "line": warning.line,
+                "seq": warning.seq,
+                "expected": warning.expected,
+                "actual": warning.actual,
+            })
+        })
+        .collect();
+
+    line["replay"] = json!(true);
+    line["warnings"] = json!(warnings);
+    line["skipped_line"] = json!(request.log.skipped_line);
+    line
 }
 
 // 操作ごとの行番号・名前・採番した id。&[Step] は、並びを借りたもの。

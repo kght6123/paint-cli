@@ -6,7 +6,7 @@ use crate::project_json::{confirmed_log_len, log_line_json, parse_project, proje
 use crate::views::save_view_in;
 use paint_usecase::diff::{DiffInfo, DiffPngs, DiffSink};
 use paint_usecase::error::Error;
-use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
+use paint_usecase::store::{BlobSource, LogLine, Project, ProjectReader, Store};
 use paint_usecase::view::{ViewInfo, ViewSink};
 // OpenOptions は、ファイルを開くときの細かい指定（追記・新規作成など）。TryLockError は、ロックを試して失敗したときの理由（std 1.89 から）。
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -21,6 +21,10 @@ const STALE_AFTER: Duration = Duration::from_secs(60);
 pub struct FsReader {
     dir: PathBuf,
     _lock: File,
+}
+
+pub struct FsBlobs {
+    dir: PathBuf,
 }
 
 // ロックの種類。Exclusive は排他（書く側。1つだけ）、Shared は共有（読む側。何人でも）。
@@ -70,6 +74,38 @@ impl FsStore {
             pending: None,
             _lock: lock,
         })
+    }
+}
+
+impl FsBlobs {
+    pub fn open(dir: &Path) -> Result<Self, Error> {
+        if !dir.is_dir() {
+            return Err(Error::NotFound(format!(
+                "--blobs のフォルダ {} がありません",
+                dir.display()
+            )));
+        }
+
+        Ok(Self {
+            dir: dir.to_path_buf(),
+        })
+    }
+}
+
+impl BlobSource for FsBlobs {
+    fn read_source(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
+        let path = self.dir.join(hash_name(hash)?);
+        let limit = u64::try_from(expected_len).unwrap_or(u64::MAX);
+        let bytes = read_blob_file(&path, limit)?;
+        if bytes.len() != expected_len {
+            return Err(Error::HashMismatch(format!(
+                "blob {} の長さがログの画像の大きさと合いません（期待 {expected_len} バイト、実際 {} バイト）",
+                path.display(),
+                bytes.len()
+            )));
+        }
+
+        Ok(bytes)
     }
 }
 
@@ -193,6 +229,10 @@ impl Store for FsStore {
     }
 }
 
+pub fn ensure_new_project(project_dir: &Path) -> Result<(), Error> {
+    ensure_absent(&project_dir.join(".paint"))
+}
+
 // リカバリ。last_seq より後ろのログ行（未確定）と、半端な最後の行を切り詰める。Store::discard_unconfirmed から呼ばれ、record が書く前に動く。
 fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     let path = dir.join("log.ndjson");
@@ -280,6 +320,10 @@ fn read_project_in(dir: &Path) -> Result<Project, Error> {
 
 // blob の置き場所を作る。ハッシュは小文字の 16 進（0-9 a-f）の64文字だけ許す。大文字は同じ blob の別名になってしまうので断る。../ などを含む名前で、.paint の外に書かれないようにする。
 fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
+    Ok(dir.join("blobs").join(hash_name(hash)?))
+}
+
+fn hash_name(hash: &str) -> Result<&str, Error> {
     // && は「かつ」。bytes() は文字をバイトにして並べ、all(条件) は全部が条件を満たすか。is_ascii_hexdigit は 0-9 a-f A-F か。
     // matches!(値, 形) は、値がその形かを返す。b'0'..=b'9' は、文字 0 から 9 までの範囲（バイトで書く）。| は「または」。大文字の A-F は入れない。
     let is_hash = hash.len() == 64
@@ -290,7 +334,7 @@ fn blob_path(dir: &Path, hash: &str) -> Result<PathBuf, Error> {
     if !is_hash {
         return Err(Error::Internal(format!("blob の名前が不正です: {hash}")));
     }
-    Ok(dir.join("blobs").join(hash))
+    Ok(hash)
 }
 
 // 読んだ blob の長さが、あるべき長さと同じかを確かめる。違えば HashMismatch（終了コード5）。途中で切れたファイルを断る（長すぎるものは、読む前に read_file_limited が断っている）。
