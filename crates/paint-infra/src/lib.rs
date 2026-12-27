@@ -5,6 +5,8 @@ pub mod fs_io;
 pub mod fs_store;
 pub mod png_codec;
 pub mod project_json;
+// views は、view の画像と記録を .paint/views/ に書く。
+pub mod views;
 
 // テストのときだけ読み込む。テスト用の一時フォルダ（Drop で片付ける）。
 #[cfg(test)]
