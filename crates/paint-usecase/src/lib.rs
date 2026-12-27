@@ -23,6 +23,7 @@ pub mod pick;
 pub mod record;
 // region は region add コマンドのユースケース（範囲を project.json に足す）。
 pub mod region;
+pub mod replay;
 // rollback は rollback コマンドのユースケース（チェックポイントの状態へ戻して、新しい id で残す）。
 pub mod rollback;
 mod staging;

@@ -263,8 +263,8 @@ pub(crate) mod tests {
     #[derive(Clone, Default, PartialEq, Debug)]
     // MemoryStore は、ファイルの代わりにメモリに持つ偽物の保存先。
     pub(crate) struct MemoryStore {
-        blobs: BTreeMap<String, Vec<u8>>,
-        lines: Vec<LogLine>,
+        pub(crate) blobs: BTreeMap<String, Vec<u8>>,
+        pub(crate) lines: Vec<LogLine>,
         project: Option<Project>,
     }
 

@@ -120,6 +120,10 @@ pub struct Project {
     pub regions: Vec<Region>,
 }
 
+pub trait BlobSource {
+    fn read_source(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error>;
+}
+
 // 保存の約束。中身は paint-infra が実装する。
 // &mut self は、呼んだ値を書き換える借り方。保存の順番（blob → ログ → project.json）は、使う側の init が決める。
 // 読むだけの約束。Store（書く約束）とは別の trait にして、読むだけのユースケース（export）が、書く道具を受け取らないようにする。
