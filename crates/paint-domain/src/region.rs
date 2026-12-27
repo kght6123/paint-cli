@@ -570,6 +570,10 @@ fn feather_radius(feather: f64) -> Result<i64, RegionError> {
         return Err(RegionError::InvalidFeather);
     }
 
+    // 2σ² が 0 に潰れる（アンダーフロー）ほど小さい feather は、重みが 0÷0 で NaN になる。ぼかしの極限は「ぼかさない」なので、半径 0 にする。
+    if 2.0 * feather * feather == 0.0 {
+        return Ok(0);
+    }
     // σ の 3 倍を切り上げた画素数が、半径。
     Ok((3.0 * feather).ceil() as i64)
 }
@@ -709,6 +713,31 @@ mod tests {
         assert!(!is_hit(under.get(2, 1)));
         assert!((over.get(2, 1) - 0.51).abs() < 1e-12);
         assert!(is_hit(over.get(2, 1)));
+    }
+
+    #[test]
+    fn 半分から許容差1e9の内側だけ当たりでそれより外は外れ() {
+        // 許容差は 1e-9。ちょうど 0.5 より 5e-10 少ないのは当たり、2e-9 少ないのは外れ。
+        assert!(is_hit(0.5 - 5e-10));
+        assert!(!is_hit(0.5 - 2e-9));
+        assert!(is_hit(0.5));
+        // 多角形の辺を、画素の真ん中（2.5）から 4e-10 だけ右にずらす。被覆率は 0.5 より 4e-10 少ない（許容差の内側）。
+        let inside = vec![
+            (2.5 + 4e-10, 0.0),
+            (6.0, 0.0),
+            (6.0, 4.0),
+            (2.5 + 4e-10, 4.0),
+        ];
+        // 3e-9 ずらすと、0.5 より 3e-9 少なく、許容差の外。
+        let outside = vec![(2.5 + 3e-9, 0.0), (6.0, 0.0), (6.0, 4.0), (2.5 + 3e-9, 4.0)];
+
+        let hit = coverage_mask(&inside, 8, 4).expect("作れる");
+        let miss = coverage_mask(&outside, 8, 4).expect("作れる");
+
+        assert!(hit.get(2, 1) < 0.5);
+        assert!(is_hit(hit.get(2, 1)));
+        assert!(miss.get(2, 1) < 0.5 - 1e-9);
+        assert!(!is_hit(miss.get(2, 1)));
     }
 
     #[test]
@@ -1151,5 +1180,29 @@ mod tests {
             // 最後の引数は、失敗したときに出す文。{bounds:?} は、値をデバッグ用の形で入れる。
             assert_eq!(tile_count(bounds), expected, "{bounds:?}");
         }
+    }
+
+    #[test]
+    fn 極小の_feather_は_nan_にならずぼかさないのと同じになる() {
+        let polygon = vec![(2.5, 1.5), (9.0, 1.5), (9.0, 7.25), (2.5, 7.25)];
+        let sharp = region_mask(&polygon, 0.0, 12, 10).expect("作れる");
+
+        // 1e-200 は 2σ² が 0 に潰れる。1e-160 などは潰れず、半径 1 でも端の重みが 0 になる。どちらも値はぼかさないのと同じ。
+        for feather in [1e-200, 1e-160, 1e-154, f64::MIN_POSITIVE] {
+            let mask = region_mask(&polygon, feather, 12, 10).expect("作れる");
+
+            for y in 0..10 {
+                for x in 0..12 {
+                    let value = mask.get(x, y);
+                    assert!(value.is_finite(), "{feather} ({x}, {y})");
+                    assert_eq!(value, sharp.get(x, y), "{feather} ({x}, {y})");
+                }
+            }
+        }
+        // 潰れる feather は、範囲（bbox）も、ぼかさないのと同じ（半径 0）。
+        assert_eq!(
+            region_bounds(&polygon, 1e-200, 12, 10),
+            region_bounds(&polygon, 0.0, 12, 10)
+        );
     }
 }
