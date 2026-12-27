@@ -553,6 +553,9 @@ fn feather_radius(feather: f64) -> Result<i64, RegionError> {
         return Err(RegionError::InvalidFeather);
     }
 
+    if 2.0 * feather * feather == 0.0 {
+        return Ok(0);
+    }
     // σ の 3 倍を切り上げた画素数が、半径。
     Ok((3.0 * feather).ceil() as i64)
 }
@@ -1132,5 +1135,26 @@ mod tests {
         let result = region_mask(&polygon, 1000.0, 5792, 5792);
 
         assert_eq!(result, Err(RegionError::TooLarge));
+    }
+    #[test]
+    fn 極小の_feather_は_nan_にならずぼかさないのと同じになる() {
+        let polygon = vec![(2.5, 1.5), (9.0, 1.5), (9.0, 7.25), (2.5, 7.25)];
+        let sharp = region_mask(&polygon, 0.0, 12, 10).expect("作れる");
+
+        for feather in [1e-200, 1e-160, 1e-154, f64::MIN_POSITIVE] {
+            let mask = region_mask(&polygon, feather, 12, 10).expect("作れる");
+
+            for y in 0..10 {
+                for x in 0..12 {
+                    let value = mask.get(x, y);
+                    assert!(value.is_finite(), "{feather} ({x}, {y})");
+                    assert_eq!(value, sharp.get(x, y), "{feather} ({x}, {y})");
+                }
+            }
+        }
+        assert_eq!(
+            region_bounds(&polygon, 1e-200, 12, 10),
+            region_bounds(&polygon, 0.0, 12, 10)
+        );
     }
 }
