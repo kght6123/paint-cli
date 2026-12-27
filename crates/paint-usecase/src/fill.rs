@@ -159,10 +159,21 @@ pub(crate) fn preview_for_region(
     target: Target<'_>,
 ) -> Result<RegionPreview, Error> {
     let project = source.read_project()?;
-    // dry-run も、本番と同じ確かめ（版と範囲）を通る。
-    let region = find_region(&project, target)?;
 
-    preview_of(&project, &region)
+    // project を読んだあとの確かめは、preview_in_project に分けた（patch external が、place も確かめるときに使う）。
+    preview_in_project(&project, target)
+}
+
+// 読んだ project に対して、版と範囲を確かめ、bbox とタイルの数を返す。patch external は、これのあとで place も確かめる。
+pub(crate) fn preview_in_project(
+    // 読んだ project を借りる。
+    project: &Project,
+    target: Target<'_>,
+) -> Result<RegionPreview, Error> {
+    // dry-run も、本番と同じ確かめ（版と範囲）を通る。
+    let region = find_region(project, target)?;
+
+    preview_of(project, &region)
 }
 
 // 画像を作れなかったときの内部エラー（元の画像と同じ大きさなので、ふつうは起きない）。

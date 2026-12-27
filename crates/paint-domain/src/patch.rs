@@ -6,22 +6,52 @@ use crate::fill::{Rgba, composite};
 // 画像の型と、画像を作れないときの誤りの型。
 use crate::image::{Image, ImageError};
 // 範囲の被覆率マスク。
-use crate::region::Mask;
+use crate::region::{Bounds, Mask};
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum PatchError {
+    Image(ImageError),
+    OutsideSource,
+}
 
 /// 画像のほかの場所の画素を、範囲のコピー先に重ねる。コピー元 = コピー先 + offset（整数）。
 /// コピー元は、いつも重ねる前の画像から読む（コピー元とコピー先が重なっても、先に書いた画素は読まない）。
-/// コピー元が画像の外の画素は、透明として扱う（強さ 0 で、触れない）。offset が (0, 0) のときは、何も変えない。
+/// コピー元が画像の外の画素は、透明として扱う（強さ 0 で、触れない）。ただし、窓を offset だけずらした長方形が、画像と 1 画素も重ならないときは、コピー元が無いので Err。offset が (0, 0) のときは、何も変えない。
 /// # Errors
-/// 画像を作れないとき（元の画像と同じ大きさなので、ふつうは起きない）。
-pub fn patch_self(image: &Image, mask: &Mask, offset: (i32, i32)) -> Result<Image, ImageError> {
+/// コピー元が画像とまったく重ならないとき、画像を作れないとき（元の画像と同じ大きさなので、ふつうは起きない）。
+pub fn patch_self(image: &Image, mask: &Mask, offset: (i32, i32)) -> Result<Image, PatchError> {
     // 自分自身を自分に重ねても、不透明な画素は変わらないが、半透明な画素は透明度が上がってしまう。何も変えない約束にするため、offset (0, 0) は、そのまま複製する。
     if offset == (0, 0) {
         // return は、関数をここで終える。clone() は、画像の複製。Ok(...) は、成功の値。
         return Ok(image.clone());
     }
 
-    // |x, y| ... はクロージャ（その場で書く無名関数）。外の image と offset をそのまま使える。最後の式に ; が無いので、これが関数の戻り値。
-    composite(image, mask, |x, y| source_pixel(image, x, y, offset))
+    if let Some(window) = mask.bounds() {
+        check_source(window, image.width(), image.height(), offset)?;
+    }
+
+    // |x, y| ... はクロージャ（その場で書く無名関数）。外の image と offset をそのまま使える。最後の式に ; が無いので、これが関数の戻り値。map_err(PatchError::Image) は、ImageError を PatchError::Image に包む（形の名前を関数として渡せる）。
+    composite(image, mask, |x, y| source_pixel(image, x, y, offset)).map_err(PatchError::Image)
+}
+
+/// # Errors
+/// 窓を offset だけずらした長方形が、画像と 1 画素も重ならないとき。
+pub fn check_source(
+    window: Bounds,
+    width: u32,
+    height: u32,
+    offset: (i32, i32),
+) -> Result<(), PatchError> {
+    let left = i64::from(window.x) + i64::from(offset.0);
+    let top = i64::from(window.y) + i64::from(offset.1);
+    let across = left + i64::from(window.width) > 0 && left < i64::from(width);
+    let down = top + i64::from(window.height) > 0 && top < i64::from(height);
+
+    if !(across && down) {
+        return Err(PatchError::OutsideSource);
+    }
+
+    Ok(())
 }
 
 // コピー先の画素 (x, y) に重ねる、コピー元の画素。画像の外なら None。
@@ -49,9 +79,9 @@ fn source_pixel(image: &Image, x: u32, y: u32, offset: (i32, i32)) -> Option<Rgb
 // tests は、テストをまとめる中のモジュール。
 mod tests {
     // super は、ひとつ上（このファイル）のモジュール。
-    use super::patch_self;
+    use super::{PatchError, check_source, patch_self};
     use crate::image::Image;
-    use crate::region::{Mask, Point, region_mask};
+    use crate::region::{Bounds, Mask, Point, region_mask};
 
     // 幅 w・高さ h の画像。画素ごとに色が違い、透明度は 4 つ（不透明・半透明・ほぼ透明・透明）の繰り返し。
     // [u8; 4] は、u8 が 4 つの配列。
@@ -167,9 +197,10 @@ mod tests {
                 assert_eq!(pixel(&patched, x, y), expected, "({x}, {y})");
             }
         }
-        let outside = patch_self(&image, &mask, (-9, 0)).expect("貼れる");
-        // Image は PartialEq を持つので、まるごと == で比べられる。
-        assert_eq!(outside, image);
+        assert_eq!(
+            patch_self(&image, &mask, (-9, 0)),
+            Err(PatchError::OutsideSource)
+        );
         // 右端のちょうど外（コピー元の x が幅と同じ）は、次の行の左端に回り込まず、触らない。offset (4, 1) では、コピー先 x が 2 と 3 のコピー元が幅の外になる。
         let edge = patch_self(&image, &mask, (4, 1)).expect("貼れる");
         assert_eq!(pixel(&edge, 2, 0), pixel(&image, 2, 0));
@@ -261,5 +292,56 @@ mod tests {
         assert_ne!(edge, pixel(&image, 15, 12));
         // 範囲からぼかしの半径（6）より遠い画素は、元のまま。
         assert_eq!(pixel(&patched, 2, 12), pixel(&image, 2, 12));
+    }
+
+    #[test]
+    fn 窓をずらした先が画像と1画素も重ならなければ断り_1画素でも重なれば通る() {
+        let image = opaque(10, 8);
+        let mask = square(2.0, 1.0, 5.0, 3.0, 0.0, 10, 8);
+        let outside = Err(PatchError::OutsideSource);
+
+        assert_eq!(patch_self(&image, &mask, (-5, 0)), outside);
+        assert!(patch_self(&image, &mask, (-4, 0)).is_ok());
+        assert_eq!(patch_self(&image, &mask, (8, 0)), outside);
+        assert!(patch_self(&image, &mask, (7, 0)).is_ok());
+        assert_eq!(patch_self(&image, &mask, (0, -3)), outside);
+        assert!(patch_self(&image, &mask, (0, -2)).is_ok());
+        assert_eq!(patch_self(&image, &mask, (0, 7)), outside);
+        assert!(patch_self(&image, &mask, (0, 6)).is_ok());
+        assert_eq!(patch_self(&image, &mask, (0, 20)), outside);
+        assert_eq!(patch_self(&image, &mask, (20, 0)), outside);
+        let partial = patch_self(&image, &mask, (-4, 0)).expect("貼れる");
+        assert_eq!(pixel(&partial, 4, 1), pixel(&image, 0, 1));
+        assert_eq!(pixel(&partial, 3, 1), pixel(&image, 3, 1));
+    }
+
+    #[test]
+    fn コピー元の確かめは窓と画像の大きさだけで決まり_offset_が極端でもあふれない() {
+        let window = Bounds {
+            height: 4,
+            width: 4,
+            x: 3,
+            y: 3,
+        };
+
+        assert_eq!(check_source(window, 10, 10, (0, 0)), Ok(()));
+        assert_eq!(
+            check_source(window, 10, 10, (i32::MAX, 0)),
+            Err(PatchError::OutsideSource)
+        );
+        assert_eq!(
+            check_source(window, 10, 10, (0, i32::MIN)),
+            Err(PatchError::OutsideSource)
+        );
+    }
+
+    #[test]
+    fn 値を持つ範囲が無いマスクは_offset_がどこでも何も変えず成功する() {
+        let image = opaque(6, 4);
+        let mask = square(100.0, 100.0, 105.0, 105.0, 0.0, 6, 4);
+
+        let patched = patch_self(&image, &mask, (-50, 0)).expect("貼れる");
+
+        assert_eq!(patched, image);
     }
 }

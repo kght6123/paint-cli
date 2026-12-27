@@ -2433,17 +2433,50 @@ fn patch_self_の_offset_0_0_は画素を変えず版とログは進む() {
 }
 
 #[test]
-// コピー元が全部画像の外なら、何も貼られない（透明として扱う）。画素は変わらない。
-fn patch_self_はコピー元が画像の外なら何も貼らない() {
+fn patch_self_はコピー元が画像とまったく重ならないと断り何も書かない() {
     let dir = Workdir::new("patch_self_outside");
-    let before = init_opaque_with_region(&dir, "0");
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
 
-    let output = dir.paint(&[
-        "patch", "--region", "r1", "--from", "self", "--offset", "100,0",
-    ]);
+    let offsets = ["30,0", "-20,0", "0,22", "0,-16", "100,0", "-100,-100"];
+    for extra in [&[][..], &["--dry-run"][..]] {
+        for offset in offsets {
+            let mut args = vec![
+                "patch", "--region", "r1", "--from", "self", "--offset", offset,
+            ];
+            args.extend_from_slice(extra);
 
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(exported_pixels(&dir), before);
+            let output = dir.paint(&args);
+
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(
+                error_json(&output)["error"]["kind"],
+                "invalid_input",
+                "{args:?}"
+            );
+            assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn patch_self_はコピー元が一部だけ画像に重なれば貼れる() {
+    let dir = Workdir::new("patch_self_partial");
+    init_opaque_with_region(&dir, "0");
+
+    for extra in [&["--dry-run"][..], &[][..]] {
+        for offset in ["29,0", "-19,0", "0,21", "0,-15"] {
+            let mut args = vec![
+                "patch", "--region", "r1", "--from", "self", "--offset", offset,
+            ];
+            args.extend_from_slice(extra);
+
+            let output = dir.paint(&args);
+
+            assert_eq!(output.status.code(), Some(0), "{args:?}");
+        }
+    }
 }
 
 #[test]

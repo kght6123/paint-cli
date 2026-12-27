@@ -1,13 +1,13 @@
 // このクレートのエラーの型。
 use crate::error::Error;
 // fill.rs の共通の流れと、結果の型を使い回す。
-use crate::fill::{Filled, Target, apply_to_region, image_error, preview_for_region};
+use crate::fill::{Filled, Target, apply_to_region, image_error, preview_in_project};
 // dry-run の結果（bbox とタイルの数）。
 use crate::region::RegionPreview;
 // ログの行と、読む・書く約束。
 use crate::store::{LogLine, ProjectReader, Store};
 // as は、名前を付け替える。このファイルの patch_self と、名前がぶつからないようにする。
-use paint_domain::patch::patch_self as patch_self_image;
+use paint_domain::patch::{PatchError, check_source, patch_self as patch_self_image};
 
 // patch --from self の頼み方。region は貼る先の範囲の id、offset は (dx, dy)（コピー元 = コピー先 + offset、整数）、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
 pub struct PatchSelf {
@@ -36,8 +36,8 @@ pub fn patch_self(
     apply_to_region(
         store,
         target,
-        // map_err は、Err の中身だけを別の型に変える。domain の ImageError を、このクレートの Error にする。
-        |image, mask| patch_self_image(image, mask, offset).map_err(image_error),
+        // map_err は、Err の中身だけを別の型に変える。domain の PatchError を、このクレートの Error にする。
+        |image, mask| patch_self_image(image, mask, offset).map_err(patch_error),
         // ログの行は、パッチの内容（範囲・offset）と、結果の画像・通し番号を持つ。
         |image, region, seq| LogLine::PatchSelf {
             image,
@@ -50,17 +50,36 @@ pub fn patch_self(
 
 /// 貼ったときの bbox（ぼかしを含む）と触れるタイルの数だけを返す。blob は読まず、何も書かない。
 /// # Errors
-/// `patch_self` と同じ（blob と書き込みの失敗を除く）。
+/// `patch_self` と同じ（blob と書き込みの失敗を除く）。コピー元が画像とまったく重ならないときも、本番と同じく入力の誤り（2）。
 pub fn patch_self_preview(
     source: &impl ProjectReader,
     request: &PatchSelf,
 ) -> Result<RegionPreview, Error> {
+    let project = source.read_project()?;
     let target = Target {
         expected_revision: request.expected_revision,
         region: &request.region,
     };
+    let preview = preview_in_project(&project, target)?;
 
-    preview_for_region(source, target)
+    check_source(
+        preview.bbox,
+        project.image.width,
+        project.image.height,
+        request.offset,
+    )
+    .map_err(patch_error)?;
+
+    Ok(preview)
+}
+
+fn patch_error(error: PatchError) -> Error {
+    match error {
+        PatchError::Image(inner) => image_error(inner),
+        PatchError::OutsideSource => Error::InvalidInput(
+            "コピー元が画像と重なりません（--offset でずらした先が、画像の外です）".to_string(),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -314,5 +333,47 @@ mod tests {
 
         assert!(matches!(result, Err(Error::HashMismatch(_))));
         assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    fn コピー元が画像とまったく重ならなければ入力の誤りで何も書かない() {
+        let outside = [(7, 0), (-4, 0), (0, 5), (0, -4), (100, 100)];
+
+        for offset in outside {
+            let mut store = stored();
+            let mine = PatchSelf {
+                offset,
+                ..request("r1")
+            };
+
+            let real = patch_self(&mut store, &mine);
+            let preview = patch_self_preview(&store, &mine);
+
+            assert!(matches!(real, Err(Error::InvalidInput(_))), "{offset:?}");
+            assert!(matches!(preview, Err(Error::InvalidInput(_))), "{offset:?}");
+            assert!(store.calls.is_empty(), "{offset:?}");
+        }
+    }
+
+    #[test]
+    fn コピー元が一部でも画像に重なれば通る() {
+        for offset in [(6, 0), (-3, 0), (0, 4), (0, -3)] {
+            let mut store = stored();
+            let mine = PatchSelf {
+                offset,
+                ..request("r1")
+            };
+
+            let preview = patch_self_preview(&store, &mine);
+            let real = patch_self(&mut store, &mine);
+
+            assert!(preview.is_ok(), "{offset:?}");
+            assert!(real.is_ok(), "{offset:?}");
+            assert_eq!(
+                store.calls,
+                ["truncate", "blob", "log", "project"],
+                "{offset:?}"
+            );
+        }
     }
 }
