@@ -2,9 +2,11 @@
 use crate::error::Error;
 use crate::op::{Op, run_op};
 use crate::record::ensure_expected_revision;
-use crate::staging::{Changes, Staging};
+use crate::staging::{Changes, MAX_STAGED_BYTES, Staging};
 use crate::store::{Project, ProjectReader, Store};
 use paint_domain::region::Bounds;
+
+const MAX_OPS: usize = 10_000;
 
 #[derive(Clone, Debug, PartialEq)]
 // 操作と、ファイルの何行目かの組。エラーに行番号を付けるために持つ。
@@ -61,7 +63,7 @@ pub fn apply(
     store: &mut (impl Store + ProjectReader),
     request: &ApplyRequest,
 ) -> Result<Applied, ApplyError> {
-    let plan = run_all(store, request)?;
+    let plan = run_all(store, request, MAX_STAGED_BYTES)?;
 
     plan.changes.write(store, &plan.before)?;
 
@@ -75,18 +77,22 @@ pub fn apply_preview(
     source: &impl ProjectReader,
     request: &ApplyRequest,
 ) -> Result<Applied, ApplyError> {
-    let plan = run_all(source, request)?;
+    let plan = run_all(source, request, MAX_STAGED_BYTES)?;
 
     Ok(plan.applied)
 }
 
 // 全部の操作を、メモリにためる層の上で実行する。
-fn run_all(source: &impl ProjectReader, request: &ApplyRequest) -> Result<Planned, ApplyError> {
+fn run_all(
+    source: &impl ProjectReader,
+    request: &ApplyRequest,
+    staged_limit: usize,
+) -> Result<Planned, ApplyError> {
     let before = read_expected(source, request.expected_revision)?;
     // let mut は、あとで書き換える変数。
-    let mut staging = Staging::new(source);
+    let mut staging = Staging::new(source).limited(staged_limit);
     let mut steps = Vec::new();
-    for numbered in &request.ops {
+    for numbered in within_limit(&request.ops)? {
         // map_err は、Err の中身だけを変える。ここで行番号を付ける。失敗したら ? で抜けるので、staging は捨てられて何も書かれない。
         let step = run_step(&mut staging, numbered).map_err(|error| ApplyError {
             error,
@@ -101,6 +107,16 @@ fn run_all(source: &impl ProjectReader, request: &ApplyRequest) -> Result<Planne
         before,
         changes: staging.into_changes(),
     })
+}
+
+fn within_limit(ops: &[NumberedOp]) -> Result<&[NumberedOp], ApplyError> {
+    match ops.get(MAX_OPS) {
+        Some(over) => Err(ApplyError {
+            error: Error::InvalidInput(format!("操作は {MAX_OPS} 個までです")),
+            line: Some(over.line),
+        }),
+        None => Ok(ops),
+    }
 }
 
 fn read_expected(source: &impl ProjectReader, expected: Option<u64>) -> Result<Project, Error> {
@@ -126,11 +142,54 @@ fn run_step(
 
 #[cfg(test)]
 mod tests {
-    use super::{ApplyRequest, NumberedOp, apply, apply_preview};
+    use super::{ApplyRequest, NumberedOp, apply, apply_preview, run_all, within_limit};
     use crate::error::Error;
     use crate::op::tests::{MemoryStore, RED, all_ops, stored};
     use crate::op::{Op, run_op};
+    use crate::staging::Staging;
     use crate::store::{LogLine, Project, ProjectReader, Store};
+    use std::cell::Cell;
+
+    struct Moving {
+        inner: Crashing,
+        reads: Cell<usize>,
+    }
+
+    impl ProjectReader for Moving {
+        fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
+            self.inner.read_blob(hash, expected_len)
+        }
+
+        fn read_project(&self) -> Result<Project, Error> {
+            let mut project = self.inner.read_project()?;
+            if self.reads.replace(self.reads.get() + 1) > 0 {
+                project.project_revision += 1;
+            }
+            Ok(project)
+        }
+    }
+
+    impl Store for Moving {
+        fn discard_unconfirmed(&mut self, last_seq: u64) -> Result<(), Error> {
+            self.inner.discard_unconfirmed(last_seq)
+        }
+
+        fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
+            self.inner.append_log(line)
+        }
+
+        fn commit(&mut self) -> Result<(), Error> {
+            self.inner.commit()
+        }
+
+        fn put_blob(&mut self, hash: &str, pixels: &[u8]) -> Result<(), Error> {
+            self.inner.put_blob(hash, pixels)
+        }
+
+        fn write_project(&mut self, project: &Project) -> Result<(), Error> {
+            self.inner.write_project(project)
+        }
+    }
 
     struct Crashing {
         calls: Vec<&'static str>,
@@ -239,6 +298,67 @@ mod tests {
         assert_eq!(store.calls.iter().filter(|call| **call == "log").count(), 8);
         assert_eq!(store.calls.last(), Some(&"project"));
         assert_eq!(store.inner, stored());
+    }
+
+    #[test]
+    fn 実行の途中で_project_json_が変わったら競合で何も書かない() {
+        let mut store = Moving {
+            inner: Crashing {
+                calls: Vec::new(),
+                inner: stored(),
+            },
+            reads: Cell::new(0),
+        };
+
+        let failed = apply(&mut store, &request(all_ops())).expect_err("失敗する");
+
+        assert!(matches!(failed.error, Error::Conflict(_)));
+        assert_eq!(failed.line, None);
+        assert!(store.inner.calls.is_empty());
+    }
+
+    #[test]
+    fn ためる画像が上限を超える操作の行で引数エラーになる() {
+        let store = stored();
+        let ops = request(all_ops());
+
+        let failed = run_all(&store, &ops, 47).err().expect("失敗する");
+        let fits = run_all(&store, &ops, 1024);
+
+        assert!(matches!(failed.error, Error::InvalidInput(_)));
+        assert_eq!(failed.line, Some(3));
+        assert!(fits.is_ok());
+    }
+
+    #[test]
+    fn 同じ_blob_は_1_回だけ数える() {
+        let store = stored();
+        let mut staging = Staging::new(&store).limited(4);
+
+        let first = staging.put_blob("a", &[0; 4]);
+        let again = staging.put_blob("a", &[0; 4]);
+        let other = staging.put_blob("b", &[0; 1]);
+
+        assert_eq!((first, again), (Ok(()), Ok(())));
+        assert!(matches!(other, Err(Error::InvalidInput(_))));
+    }
+
+    #[test]
+    fn 操作は_1_万個までで_超えた行を返す() {
+        let mark = Op::Checkpoint {
+            id: None,
+            name: None,
+        };
+        let marks = request(vec![mark; 10_001]);
+        let mut store = stored();
+
+        let failed = apply(&mut store, &marks).expect_err("失敗する");
+        let fits = within_limit(&marks.ops[..10_000]).map(<[NumberedOp]>::len);
+
+        assert!(matches!(failed.error, Error::InvalidInput(_)));
+        assert_eq!(failed.line, Some(10_001));
+        assert_eq!(fits, Ok(10_000));
+        assert_eq!(store, stored());
     }
 
     #[test]
