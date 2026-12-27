@@ -231,6 +231,7 @@ pub fn region_mask(
     };
     // 変数 coverage と関数 coverage は同じ名前。関数は ( ) を付けた呼び出しで見分ける。
     let coverage = coverage(polygon, &plan);
+    // ぼかす（半径 0 なら、ぼかさずに被覆率をそのまま使う）。
     let values = smooth(coverage, &plan, feather);
 
     Ok(Mask {
@@ -459,12 +460,16 @@ fn tap_sum(kernel: &[f64], start: i64, len: i64, value: impl Fn(usize) -> f64) -
         .sum()
 }
 
+// 被覆率を、ぼかして範囲 out の値にする。半径が 0 なら、ぼかしの計算（横と縦の掛け算と足し算）をせず、被覆率をそのまま返す（重みが [1.0] だけのぼかしは、値を変えないので、結果は同じ）。範囲 cover と out も、半径 0 では同じ。
 // coverage は、持ち主ごと受け取る（そのまま返すとき、複製しない）。
 fn smooth(coverage: Vec<f64>, plan: &Plan, feather: f64) -> Vec<f64> {
+    // 半径が 0 のときは、ぼかさない。
     if plan.radius == 0 {
+        // 被覆率の Vec を、そのまま返す（持ち主ごと渡されたので、複製しない）。
         return coverage;
     }
 
+    // &kernel(...) は、関数が返した値を、一時的に借りて渡す。
     blur(&coverage, plan, &kernel(feather, plan.radius))
 }
 
@@ -1260,35 +1265,47 @@ mod tests {
 
     #[test]
     fn 半径が_0_ならぼかしの計算をせず被覆率をそのまま返す() {
+        // 半径 0 の段取り。ふつうは、被覆率の範囲（cover）と値の範囲（out）は同じ。ここでは、ぼかしの計算をしたかを見分けるために、あえて out を 1 画素にする（ぼかせば 1 画素分の値になるが、ぼかさなければ 4 画素分のまま）。
+        // 手で作った段取り（半径 0）。cover は 2×2 画素、out は 1 画素。
         let plan = Plan {
+            // 被覆率を数える範囲（横 0〜2・縦 0〜2）。
             cover: Rect {
                 x0: 0,
                 x1: 2,
                 y0: 0,
                 y1: 2,
             },
+            // 値を持つ範囲（横 0〜1・縦 0〜1）。
             out: Rect {
                 x0: 0,
                 x1: 1,
                 y0: 0,
                 y1: 1,
             },
+            // ぼかしの半径は 0。
             radius: 0,
         };
+        // 2×2 の被覆率。
         let coverage = vec![0.25, 0.5, 0.75, 1.0];
 
+        // ぼかす。clone は複製（あとで比べるために残す）。
         let values = smooth(coverage.clone(), &plan, 0.0);
 
+        // ぼかしの計算をしていれば 1 画素分の値になる。そのままなら 4 つとも同じ。
         assert_eq!(values, coverage);
     }
 
     #[test]
     fn feather_が_0_のマスクは被覆率だけのマスクと同じになる() {
+        // 斜めの辺のある四角形。
         let polygon = vec![(1.3, 1.1), (9.7, 2.2), (8.1, 8.8), (2.4, 7.5)];
 
+        // feather 0 のマスク（半径 0）。
         let feathered = region_mask(&polygon, 0.0, 12, 12).expect("作れる");
+        // ぼかしを持たない、被覆率だけのマスク。
         let plain = coverage_mask(&polygon, 12, 12).expect("作れる");
 
+        // Mask どうしを == で比べる。同じ。
         assert_eq!(feathered, plain);
     }
 }
