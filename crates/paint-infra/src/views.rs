@@ -185,6 +185,8 @@ fn write_view(
         // 記録を書いたあとに、画像が残っているかを確かめる。消されていたら、画像の無い記録を残さないために、書いた記録も消してエラーにする。
         .and_then(|()| ensure_png_remains(png_path));
 
+    // drop(file) は、ファイルを今ここで閉じる（持ち主の file を手放す）。開いたままだと消せない環境（Windows など）があるので、消す前に閉じる。
+    drop(file);
     if result.is_err() {
         for path in [png_path, json_path] {
             let _ = fs::remove_file(path);
