@@ -67,7 +67,7 @@
 | 拡大縮小の計算 | リニア・premultiplied（`--place` / `view` 共通） | 結果を [0.0, 1.0] に収めて（clamp）から straight に戻す |
 | 描画マスク生成 | tiny-skia（被覆率アルファのみ） | 8bit RGBA Pixmap を直接の最終色バッファにしない |
 | 演算と確定の丸め | 合成は f32 リニア、結果確定は sRGB 8bit | 各操作の結果は straight alpha の sRGB 8bit RGBA に丸めて確定する。`apply` の中でも 1 操作ごとに丸める。次の操作は確定した 8bit のみを入力にする |
-| 色調整・スポイト | OKLab / OKLCH（`pick` で取得） | 非 sRGB（Display P3 等）の入力は警告を出す |
+| 色調整・スポイト | OKLab（`pick` で取得） | 非 sRGB（Display P3 等）の入力は警告を出す |
 | 数学・乱数 | libm 固定、乱数は ChaCha8 | 入力画像・外部PNGは `.paint/blobs/` へ複製し、再生はパスではなく BLAKE3 ハッシュで参照（空のディレクトリでは `--blobs` の場所から取り込む） |
 | リプレイ合格基準 | 同環境: 完全一致 / 別環境: ゴールデンテストの操作列で各ch ±1 以内 | `--region` 外（+半径 `ceil(3σ)` 外）のピクセル差分は 8bit 出力後 0 |
 
