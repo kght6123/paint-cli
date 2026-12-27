@@ -1,4 +1,5 @@
 use crate::error::Error;
+// Region は、範囲 1 つ分の型。
 use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
 
 // 新しく書く blob。名前（ハッシュ）と画素。
@@ -21,11 +22,13 @@ pub fn record(
     image: ImageRef,
     make_line: impl FnOnce(u64) -> LogLine,
 ) -> Result<Project, Error> {
+    // record は、いまの範囲の一覧をそのまま引き継いで、record_with_regions に任せる。
     record_with_regions(
         store,
         project,
         blobs,
         image,
+        // clone() は、一覧の複製。借りている project の持ち物は、そのままでは渡せない。
         project.regions.clone(),
         make_line,
     )
@@ -39,6 +42,7 @@ pub fn record_with_regions(
     project: &Project,
     blobs: &[NewBlob<'_>],
     image: ImageRef,
+    // 操作のあとの範囲の一覧（持ち主ごと渡す）。
     regions: Vec<Region>,
     make_line: impl FnOnce(u64) -> LogLine,
 ) -> Result<Project, Error> {
@@ -51,6 +55,7 @@ pub fn record_with_regions(
         image,
         last_seq: seq,
         project_revision: revision,
+        // フィールドと同じ名前の変数は、名前だけで書ける。
         regions,
     };
 
@@ -70,17 +75,22 @@ pub fn record_with_regions(
     Ok(next)
 }
 
+/// --expected-revision が指定されていて、いまの project_revision と違えば、競合（終了コード4）。何も書く前に呼ぶ。
 /// # Errors
 /// 指定された版が、project の project_revision と違うとき（`Error::Conflict`）。
 pub fn ensure_expected_revision(project: &Project, expected: Option<u64>) -> Result<(), Error> {
+    // Option の中身を取り出す。指定が無い（None）なら、確かめない。
     if let Some(expected) = expected
+        // if let の条件に && で続ける（let チェーン）。指定があって、かつ版が違うときだけ中に入る。
         && expected != project.project_revision
     {
+        // 早期 return。何も書く前に、競合として終わる。
         return Err(Error::Conflict(format!(
             "project_revision が違います（指定 {expected}、現在 {}）。読み直してください",
             project.project_revision
         )));
     }
+    // () は「値なし」。確かめ終わっただけで、返す値は無い。
     Ok(())
 }
 

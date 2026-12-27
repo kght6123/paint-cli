@@ -27,13 +27,17 @@ pub enum LogLine {
         image: ImageRef,
         seq: u64,
     },
+    // region add の操作。範囲（id・多角形・ぼかし）をそのまま持つ。あとで apply がリプレイできる形。
+    // 名前つきの { } で持つ形。region は範囲そのもの、seq は通し番号。
     RegionAdd {
         region: Region,
         seq: u64,
     },
 }
 
+// 範囲（region）。id は r1、r2… の順。polygon は閉じた多角形の頂点（画像の座標、f64）、feather はぼかしの σ（画素）。画像は変わらないので、blob は持たない。
 #[derive(Clone, Debug, PartialEq)]
+// derive から Eq を外している。f64（小数）は、NaN があるので Eq（全部の値が自分と等しい）を名乗れない。PartialEq だけ付ける。
 pub struct Region {
     pub feather: f64,
     pub id: String,
@@ -47,6 +51,8 @@ pub struct Project {
     pub image: ImageRef,
     pub last_seq: u64,
     pub project_revision: u64,
+    // 範囲の一覧（正本は project.json のここだけ）。
+    // Vec<Region> は、Region を並べて持つ可変長の並び。
     pub regions: Vec<Region>,
 }
 

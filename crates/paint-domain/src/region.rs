@@ -12,6 +12,8 @@ pub const MAX_FEATHER: f64 = 1000.0;
 // マスクの窓（値を持つ範囲）の画素数の上限。f64 で持つので 1 画素 8 バイト。2^25 画素なら 256 MiB。
 // i64 は、負の値も持てる 64 ビットの整数。1 << 25 は、1 を左に 25 ビットずらす（2 の 25 乗 = 33,554,432）。
 pub const MAX_MASK_PIXELS: i64 = 1 << 25;
+// タイルの一辺（画素）。DESIGN §3 のタイル（256×256）。dry-run が「何枚のタイルに触れるか」を数えるのに使う。
+// u32 は、0 以上の 32 ビットの整数。画像の座標（x, y, 幅, 高さ）と同じ型にそろえている。
 pub const TILE_SIZE: u32 = 256;
 
 // 被覆率がこの値以上なら「当たり」（設計書 §8-2）。
@@ -200,10 +202,15 @@ pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask,
 
 /// 範囲 bounds に触れるタイル（`TILE_SIZE` 四方の格子）の数。画像の左上を格子の原点にする。
 #[must_use]
+// Bounds は Copy（コピーできる）ので、借りずに値で受け取る。#[must_use] は、返す値を使わずに捨てると警告が出る指定。
 pub fn tile_count(bounds: Bounds) -> u64 {
+    // 1 つの軸で、start から len 画素の範囲が触れるタイルの数。最初のタイルの番号は start / TILE_SIZE、最後は (start + len - 1) / TILE_SIZE。
+    // |start, len| ... は、名前のない小さな関数（クロージャ）。変数 across に入れて、横と縦で同じ計算を使い回す。
     let across =
+        // u64::from(u32 の値) は、桁の広い整数に、失敗なしで直す。整数の割り算は、小数点以下を切り捨てる。
         |start: u32, len: u32| u64::from((start + len - 1) / TILE_SIZE - start / TILE_SIZE + 1);
 
+    // 横のタイルの数 × 縦のタイルの数。
     across(bounds.x, bounds.width) * across(bounds.y, bounds.height)
 }
 
@@ -1121,6 +1128,7 @@ mod tests {
     }
 
     #[test]
+    // (x, y, 幅, 高さ, 期待するタイルの数) の組を並べて、1 つずつ確かめる。
     fn タイルの数は範囲が触れる256四方の格子の数になる() {
         let cases = [
             (0, 0, 1, 1, 1),
@@ -1131,6 +1139,7 @@ mod tests {
             (100, 100, 700, 10, 4),
         ];
 
+        // for の ( ) は、組を分けて受け取る。
         for (x, y, width, height, expected) in cases {
             let bounds = Bounds {
                 height,
@@ -1139,6 +1148,7 @@ mod tests {
                 y,
             };
 
+            // 最後の引数は、失敗したときに出す文。{bounds:?} は、値をデバッグ用の形で入れる。
             assert_eq!(tile_count(bounds), expected, "{bounds:?}");
         }
     }

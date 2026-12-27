@@ -1,5 +1,6 @@
 // 保存する JSON の形を決める。ここだけが、ファイルの中の名前（"seq" など）を知っている。
 // project.json を読むとき、壊れていれば paint の Error にして返す。
+// Point は (f64, f64) の別名（座標の組）。paint-usecase が paint-domain から再公開したものを使う。
 use paint_usecase::Point;
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
@@ -28,10 +29,12 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "op": "init",
             "image": image_json(image),
         }),
+        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
         LogLine::RegionAdd { region, seq } => json!({
             "type": "op",
             "seq": seq,
             "op": "region_add",
+            // 範囲の JSON は、project.json と同じ形（region_json）にする。
             "region": region_json(region),
         }),
     }
@@ -45,6 +48,7 @@ pub fn project_json(project: &Project) -> Value {
         "project_revision": project.project_revision,
         "last_seq": project.last_seq,
         "image": image_json(&project.image),
+        // iter().map(関数).collect() は、1 つずつ関数で変えて、新しい Vec に集める。::<Vec<_>> は、集める先の型の指定（_ は中身の型を推論に任せる）。
         "regions": project.regions.iter().map(region_json).collect::<Vec<_>>(),
     })
 }
@@ -80,6 +84,7 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
         },
         last_seq: field_u64(value, "last_seq")?,
         project_revision: field_u64(value, "project_revision")?,
+        // ? は、失敗なら、その場で呼び出し元へ Err を返す。
         regions: parse_regions(value)?,
     })
 }
@@ -175,30 +180,43 @@ fn field_u64(value: &Value, name: &str) -> Result<u64, Error> {
     value[name].as_u64().ok_or_else(|| missing(name))
 }
 
+// regions の項目。無ければ空（範囲を持たない project.json）。あるのに配列でなければ壊れている。
+// 古い project.json（regions が無い）も読めるように、無いときは空にする。
 fn parse_regions(value: &Value) -> Result<Vec<Region>, Error> {
+    // value["名前"] は、無ければ null の値になる（落ちない）。& で借りる。
     let list = &value["regions"];
+    // null は、JSON の「値が無い」。
     if list.is_null() {
         return Ok(Vec::new());
     }
+    // as_array は、配列なら Some、そうでなければ None。ok_or_else は、None を、関数が作る Err に変える。|| は、引数の無いクロージャ。
     let items = list.as_array().ok_or_else(|| missing("regions"))?;
+    // collect は、Result の並びを、Result<Vec<_>, _> にまとめる（途中で Err があれば、最初の Err を返す）。
     items.iter().map(parse_region).collect()
 }
 
+// 範囲 1 つ分（id・feather・polygon）。
+// 1 つの項目から、id・feather・polygon を取り出す。1 つでも欠ければ、壊れた project.json として Err。
 fn parse_region(region: &Value) -> Result<Region, Error> {
+    // as_str は、文字なら Some(&str)。to_string() で、持ち主のある String にする。
     let id = region["id"]
         .as_str()
         .ok_or_else(|| missing("regions[].id"))?
         .to_string();
+    // as_f64 は、数なら Some(f64)。整数で書かれていても読める。
     let feather = region["feather"]
         .as_f64()
         .ok_or_else(|| missing("regions[].feather"))?;
+    // 配列の各要素を parse_point で点にして、Vec<Point> に集める。
     let polygon = region["polygon"]
         .as_array()
         .ok_or_else(|| missing("regions[].polygon"))?
         .iter()
         .map(parse_point)
+        // ::<Result<Vec<Point>, Error>> は、集める先の型の指定。点が 1 つでも壊れていれば、Err。
         .collect::<Result<Vec<Point>, Error>>()?;
 
+    // フィールドと同じ名前の変数があるときは、feather, と名前だけで書ける（省略記法）。
     Ok(Region {
         feather,
         id,
@@ -206,19 +224,29 @@ fn parse_region(region: &Value) -> Result<Region, Error> {
     })
 }
 
+// 点 [x, y]。数が 2 つの並びだけ受け付ける。
+// [x, y] の 2 つの数だけを点として読む。
 fn parse_point(point: &Value) -> Result<Point, Error> {
+    // Option の map は、Some のときだけ中身を変える。Vec::as_slice は、Vec を借りたスライス（&[Value]）にする関数。
     let coords = point.as_array().map(Vec::as_slice);
+    // [x, y] は、ちょうど 2 つの要素のスライスにだけ合うパターン。数が違えば合わない。
     if let Some([x, y]) = coords
+        // if let を && でつなぐ（let チェーン）。両方が数のときだけ中に入る。
         && let (Some(x), Some(y)) = (x.as_f64(), y.as_f64())
     {
+        // (x, y) は 2 つの値の組（タプル）。Point と同じ形。
         return Ok((x, y));
     }
+    // ここまで来たら、点の形が違う。
     Err(missing("regions[].polygon の点"))
 }
 
+// 範囲 1 つ分の JSON。多角形は [x, y] の並び。ログと project.json の両方で同じ形にする。
+// ログ（region_add の行）と project.json の両方で、同じ関数を使う。
 fn region_json(region: &Region) -> Value {
     json!({
         "id": region.id,
+        // point.0 と point.1 は、組（タプル）の 1 つめと 2 つめ。json!([ ... ]) は、JSON の配列を作る。
         "polygon": region.polygon.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
         "feather": region.feather,
     })
@@ -245,6 +273,7 @@ mod tests {
     // テストでは、作った JSON と、書いたとおりの json! を比べる。
     use super::{confirmed_log_len, log_line_json, parse_project, project_json};
     use paint_usecase::error::Error;
+    // テストでも Region を使う。
     use paint_usecase::store::{ImageRef, LogLine, Project, Region};
     use serde_json::json;
 
@@ -584,6 +613,7 @@ mod tests {
 
     #[test]
     fn 小数の座標は何桁でも1ビットも変わらず戻る() {
+        // 2 進数で割り切れない値（0.1 や 1/3 など）と、17 桁の値。serde_json の float_roundtrip を外すと、最後の桁がずれる値がある。
         let points = vec![
             (0.1, 1.0 / 3.0),
             (3_942.702_096_257_863_6, 906.936_731_525_110_3),
