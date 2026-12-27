@@ -112,6 +112,25 @@ const BAD_REGION_ARGS: [(&[&str], &str); 15] = [
     ),
 ];
 
+// fill の引数の誤り。(引数, 期待する error.kind)。--region r1 の範囲は、見本の画像（4×3）に足してある前提。
+const BAD_FILL_ARGS: [(&[&str], &str); 9] = [
+    (&["fill", "--region", "r1", "--color", "ff0000"], "usage"),
+    (&["fill", "--region", "r1", "--color", "#ff"], "usage"),
+    (&["fill", "--region", "r1", "--color", "#gg0000"], "usage"),
+    (&["fill", "--region", "r1", "--color", "#ff00000"], "usage"),
+    (
+        &["fill", "--region", "r1", "--color", "#ff0000001"],
+        "usage",
+    ),
+    (&["fill", "--region", "r1", "--color", ""], "usage"),
+    (&["fill", "--region", "r1"], "usage"),
+    (&["fill", "--color", "#ff0000"], "usage"),
+    (
+        &["fill", "--region", "r1", "--color", "#ff0000", "extra"],
+        "usage",
+    ),
+];
+
 // テスト用の空の一時フォルダ。paint はこのフォルダを「いまのフォルダ」として動かす。Drop で片付ける（paint-infra の test_dir.rs と同じ形）。
 struct Workdir {
     path: PathBuf,
@@ -169,8 +188,13 @@ fn sample_pixels() -> Vec<u8> {
 
 // 画素から PNG のファイルを作る。png クレートは、テストのために paint-cli の dev 依存にしている。
 fn write_png(path: &Path, pixels: &[u8]) {
+    write_png_sized(path, WIDTH, HEIGHT, pixels);
+}
+
+// 大きさを指定して PNG を作る（write_png は、見本の 4×3 でこれを呼ぶ）。
+fn write_png_sized(path: &Path, width: u32, height: u32, pixels: &[u8]) {
     let file = fs::File::create(path).unwrap_or_else(|error| panic!("作れません: {error}"));
-    let mut encoder = png::Encoder::new(file, WIDTH, HEIGHT);
+    let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder
@@ -1760,5 +1784,401 @@ fn 書く側が排他ロックを持っていれば_region_add_は終了コー�
 
     assert_eq!(output.status.code(), Some(4));
     assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+// ここから fill の E2E。
+
+// 見本の画像（4×3）を init して、x 1〜2・y 0〜1 の 2×2 画素を覆う範囲 r1（ぼかしなし）を足す。
+fn init_with_region(dir: &Workdir) {
+    init_sample(dir, &sample_pixels());
+    let output = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "1,0 3,0 3,2 1,2",
+        "--feather",
+        "0",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+}
+
+// export して、書き出された PNG の画素を返す。
+fn exported_pixels(dir: &Workdir) -> Vec<u8> {
+    let output = dir.paint(&["export", "out.png"]);
+    assert_eq!(output.status.code(), Some(0));
+    read_png(&dir.file("out.png")).2
+}
+
+#[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。bbox はぼかしの分を含み、tiles は触れるタイルの数。project_revision は init の 1、region add の 2 から 3 に上がる。
+fn fill_は範囲を塗って_json_を1行だけ出す() {
+    let dir = Workdir::new("fill_ok");
+    init_with_region(&dir);
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#FF0000"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "fill");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["region_id"], "r1");
+    assert_eq!(line["color"], "#ff0000ff");
+    assert_eq!(line["project_revision"], 3);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 1, "y": 0, "w": 2, "h": 2})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(line["blob"].as_str().map(str::len), Some(64));
+}
+
+#[test]
+// 新しい画像は、新しい blob（名前は出力の blob）に書かれ、元の blob は残る。ログには fill の行（範囲・色・結果の blob）が増え、project.json の image は新しい blob を指す。範囲の一覧は変わらない。
+fn fill_は新しい_blob_とログと_project_json_を書く() {
+    let dir = Workdir::new("fill_files");
+    init_with_region(&dir);
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#ff000080"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let blob = stdout_json(&output)["blob"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 3);
+    assert_eq!(project["last_seq"], 3);
+    assert_eq!(project["image"]["blob"], blob.as_str());
+    assert_ne!(project["image"]["blob"], before["image"]["blob"]);
+    assert_eq!(
+        (
+            project["image"]["width"].as_u64(),
+            project["image"]["height"].as_u64()
+        ),
+        (Some(4), Some(3))
+    );
+    assert_eq!(project["regions"], before["regions"]);
+    let blobs_after = blob_names(&dir);
+    assert_eq!(blobs_after.len(), blobs_before.len() + 1);
+    assert!(blobs_after.contains(&blob));
+    assert!(blobs_before.iter().all(|name| blobs_after.contains(name)));
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[3]["seq"], 3);
+    assert_eq!(lines[3]["op"], "fill");
+    assert_eq!(lines[3]["region"], "r1");
+    assert_eq!(lines[3]["color"], "#ff000080");
+    assert_eq!(lines[3]["image"], project["image"]);
+}
+
+#[test]
+// 範囲の中は不透明な色になり、範囲の外の画素は 8bit で 1 つも変わらない。
+fn fill_の範囲の外の画素は変わらない() {
+    let dir = Workdir::new("fill_outside");
+    init_with_region(&dir);
+    let before = exported_pixels(&dir);
+
+    dir.paint(&["fill", "--region", "r1", "--color", "#00ff00"]);
+
+    let after = exported_pixels(&dir);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let inside = (1..3).contains(&x) && (0..2).contains(&y);
+            let expected: &[u8] = if inside {
+                &[0, 255, 0, 255]
+            } else {
+                pixel_at(&before, WIDTH, x, y)
+            };
+            assert_eq!(pixel_at(&after, WIDTH, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+// 半透明の色は、下の画素と線形で混ざる。左上の画素は (0, 255, 200, 255)。赤（透明度 128）を重ねると (188, 187, 146, 255)。
+fn fill_の半透明の色は下の色と混ざる() {
+    let dir = Workdir::new("fill_alpha");
+    init_sample(&dir, &sample_pixels());
+    dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "0,0 1,0 1,1 0,1",
+        "--feather",
+        "0",
+    ]);
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#ff000080"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let pixels = exported_pixels(&dir);
+    assert_eq!(pixel_at(&pixels, WIDTH, 0, 0), &[188, 187, 146, 255]);
+    assert_eq!(
+        pixel_at(&pixels, WIDTH, 1, 0),
+        pixel_at(&sample_pixels(), WIDTH, 1, 0)
+    );
+}
+
+#[test]
+// 大きい画像（40×30）で、ぼかしのある範囲を塗る。出力の bbox（ぼかしを含む）の外の画素は 8bit で 1 つも変わらず、中は塗られている。
+fn fill_のぼかしの外の画素も変わらない() {
+    let dir = Workdir::new("fill_blur");
+    let (width, height) = (40_u32, 30_u32);
+    let mut pixels = Vec::new();
+    for index in 0..(width * height) {
+        let value = u8::try_from(index % 251).unwrap_or(0);
+        let alpha = [255, 128, 1, 0][usize::try_from(index % 4).unwrap_or(0)];
+        pixels.extend_from_slice(&[value, 255 - value, 90, alpha]);
+    }
+    write_png_sized(&dir.file("in.png"), width, height, &pixels);
+    dir.paint(&["init", "--from", "in.png"]);
+    let region = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "10,8 22.5,8 22.5,19.5 10,19.5",
+        "--feather",
+        "2",
+    ]);
+    assert_eq!(region.status.code(), Some(0));
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#fa0a0ac8"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let bbox = stdout_json(&output)["bbox"].clone();
+    let (bx, by) = (
+        bbox["x"].as_u64().unwrap_or(0),
+        bbox["y"].as_u64().unwrap_or(0),
+    );
+    let (bw, bh) = (
+        bbox["w"].as_u64().unwrap_or(0),
+        bbox["h"].as_u64().unwrap_or(0),
+    );
+    assert_eq!((bx, by, bw, bh), (4, 2, 25, 24));
+    let after = exported_pixels(&dir);
+    let mut changed = 0;
+    for y in 0..height {
+        for x in 0..width {
+            let (px, py) = (u64::from(x), u64::from(y));
+            let inside = px >= bx && px < bx + bw && py >= by && py < by + bh;
+            let same = pixel_at(&after, width, x, y) == pixel_at(&pixels, width, x, y);
+            if !inside {
+                assert!(same, "bbox の外が変わった: ({x}, {y})");
+            } else if !same {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 200, "bbox の中は塗られている: {changed}");
+}
+
+#[test]
+// 同じ範囲を続けて塗ると、2 回目は 1 回目の結果の上に塗る。blob は 1 つずつ増え、版も 1 ずつ上がる。
+fn fill_を重ねると2回目は1回目の結果に塗る() {
+    let dir = Workdir::new("fill_twice");
+    init_with_region(&dir);
+
+    dir.paint(&["fill", "--region", "r1", "--color", "#ff0000"]);
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#0000ff80"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)["project_revision"], 4);
+    assert_eq!(blob_names(&dir).len(), 3);
+    let pixels = exported_pixels(&dir);
+    // 不透明な赤の上に、青（透明度 128）。赤は線形で (1 − 128/255) だけ残って 187、青は 188。
+    assert_eq!(pixel_at(&pixels, WIDTH, 1, 0), &[187, 0, 188, 255]);
+}
+
+#[test]
+// --dry-run は本物のファイルを 1 バイトも変えない。出すのは bbox とタイルの数だけ。
+fn fill_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("fill_dry");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#ff0000", "--dry-run"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "fill");
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 1, "y": 0, "w": 2, "h": 2})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert!(line.get("blob").is_none());
+    assert!(line.get("project_revision").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 知らない範囲は終了コード 3（not_found）。dry-run でも同じ。何も書かない。
+fn fill_は知らない範囲を終了コード3で何も書かない() {
+    let dir = Workdir::new("fill_unknown");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec!["fill", "--region", "r9", "--color", "#ff0000"];
+        args.extend_from_slice(extra);
+
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(3), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+}
+
+#[test]
+// プロジェクトが無いフォルダでは、終了コード 3。.paint は作らない。
+fn プロジェクトが無ければ_fill_は終了コード3() {
+    let dir = Workdir::new("fill_no_project");
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#ff0000"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+    assert!(!dir.file(".paint").exists());
+}
+
+#[test]
+// --expected-revision が合えば成功し、違えば終了コード 4（conflict）で何も書かない。dry-run でも同じ。
+fn fill_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("fill_revision");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec![
+            "fill",
+            "--region",
+            "r1",
+            "--color",
+            "#ff0000",
+            "--expected-revision",
+            "1",
+        ];
+        args.extend_from_slice(extra);
+
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(4), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let ok = dir.paint(&[
+        "fill",
+        "--region",
+        "r1",
+        "--color",
+        "#ff0000",
+        "--expected-revision",
+        "2",
+    ]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert_eq!(dir.read_json(".paint/project.json")["project_revision"], 3);
+}
+
+#[test]
+// 色や引数の書き方の誤りは、終了コード 2（usage）。何も出さず、何も書かない。
+fn fill_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("fill_bad_args");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for (args, kind) in BAD_FILL_ARGS {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// blob が壊れていれば、終了コード 5（hash_mismatch）で何も書かない。
+fn blob_が壊れていれば_fill_は終了コード5で何も書かない() {
+    let dir = Workdir::new("fill_corrupt");
+    let init = init_sample(&dir, &sample_pixels());
+    dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "1,0 3,0 3,2 1,2",
+        "--feather",
+        "0",
+    ]);
+    let path = blob_path(&dir, &init);
+    let mut bytes = fs::read(&path).expect("読める");
+    bytes[0] ^= 1;
+    fs::write(&path, &bytes).expect("書ける");
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#ff0000"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 書く側が排他ロックを持っていれば、fill は競合（4）で止まり、何も書かない。
+fn 書く側が排他ロックを持っていれば_fill_は終了コード4() {
+    let dir = Workdir::new("fill_locked");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#ff0000"]);
+
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// --dry-run と --expected-revision の組み合わせ。版が合えば bbox とタイルの数を返し、違えば終了コード 4 で何も書かず何も出さない。
+fn fill_の_dry_run_は期待する版が合えば通り違えば終了コード4() {
+    let dir = Workdir::new("fill_dry_revision");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    let stale = dir.paint(&[
+        "fill",
+        "--region",
+        "r1",
+        "--color",
+        "#ff0000",
+        "--dry-run",
+        "--expected-revision",
+        "1",
+    ]);
+    let current = dir.paint(&[
+        "fill",
+        "--region",
+        "r1",
+        "--color",
+        "#ff0000",
+        "--expected-revision",
+        "2",
+        "--dry-run",
+    ]);
+
+    assert_eq!(stale.status.code(), Some(4));
+    assert!(stale.stdout.is_empty());
+    assert_eq!(error_json(&stale)["error"]["kind"], "conflict");
+    assert_eq!(current.status.code(), Some(0));
+    let line = stdout_json(&current);
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(line["tiles"], 1);
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }

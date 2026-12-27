@@ -11,12 +11,13 @@ use paint_usecase::codec::ImageCodec;
 use paint_usecase::MAX_BYTES;
 use paint_usecase::error::Error;
 use paint_usecase::export::export;
+use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
 use paint_usecase::init::init;
 use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
 use paint_usecase::store::Project;
 use paint_usecase::view::{ViewRequest, view};
-use paint_usecase::{Bbox, Bounds, Point, Sampling};
+use paint_usecase::{Bbox, Bounds, ColorError, Point, Rgba, Sampling, format_color, parse_color};
 // json! で標準出力に出す1行を作る。
 use serde_json::{Value, json};
 use std::path::Path;
@@ -182,6 +183,25 @@ fn parse_pair(text: &str) -> Result<Point, String> {
     }
 }
 
+/// --color の値 `#rrggbb`（不透明）か `#rrggbbaa` を読む。16 進の数字は大文字でも小文字でもよい。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
+/// # Errors
+/// `#` が無いとき、桁の数が 6 でも 8 でもないとき、16 進の数字でない文字があるとき。
+// Rgba は [u8; 4] の別名。失敗の中身は、人が読む文（String）。clap が、これを引数エラーとして出す。
+pub fn parse_rgba(text: &str) -> Result<Rgba, String> {
+    // map_err は、Err の中身だけを変える。ColorError を、どこが悪いかを伝える文にする。
+    parse_color(text).map_err(|error| {
+        // match は、形ごとに分ける。_ を使わず全部の形を書くので、ColorError に形が増えたらここでコンパイルが通らなくなる。
+        let reason = match error {
+            ColorError::BadDigit => "16 進の数字（0-9、a-f）だけを使ってください",
+            ColorError::BadLength => "桁は 6 つ（#rrggbb）か 8 つ（#rrggbbaa）にしてください",
+            ColorError::NoHash => "先頭に # を付けてください",
+        };
+        format!(
+            "色は #rrggbb か #rrggbbaa の形で指定してください: {reason}（受け取った値: {text}）"
+        )
+    })
+}
+
 /// --sampling の値（lanczos か nearest）を読む。clap の value_parser として使う。
 /// # Errors
 /// 知らない名前のとき。
@@ -261,7 +281,7 @@ fn run_region_preview(request: &RegionAdd) -> Result<(), Failure> {
     // &store は、読む約束（ProjectReader）として借りて渡す。
     let preview = region_preview(&store, request)?;
     // println! は、標準出力に 1 行出す。{} は、値（Value）を JSON の文字にして入れる。
-    println!("{}", region_preview_line(&preview));
+    println!("{}", region_preview_line(&preview, "region_add"));
     Ok(())
 }
 
@@ -277,6 +297,51 @@ fn run_region_write(request: &RegionAdd) -> Result<(), Failure> {
     Ok(())
 }
 
+/// paint fill --region r1 --color '#rrggbb' [--dry-run] [--expected-revision N]: 範囲を単色で塗って、新しい画像（blob）にする。
+/// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
+/// # Errors
+/// .paint か範囲か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、読めない・書けない（1）。
+// dry-run は、読むだけの道（FsReader）と、書く道（FsStore）を分ける。run_region_add と同じ形。
+pub fn run_fill(request: &Fill, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_fill_preview(request)
+    } else {
+        run_fill_write(request)
+    }
+}
+
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+fn run_fill_preview(request: &Fill) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let preview = fill_preview(&store, request)?;
+    // dry-run の 1 行は、region add と同じ形で、コマンド名だけ fill にする。
+    println!("{}", region_preview_line(&preview, "fill"));
+    Ok(())
+}
+
+// 塗る。書くので、排他ロックを取る書く側（FsStore）で開く。
+fn run_fill_write(request: &Fill) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let filled = fill(&mut store, request)?;
+    println!("{}", fill_line(&filled, request));
+    Ok(())
+}
+
+// 塗った結果の 1 行。blob は新しい画像の名前。
+// region_id と color は、頼んだ値（request）から。blob と bbox は、結果（filled）から。
+fn fill_line(filled: &Filled, request: &Fill) -> Value {
+    json!({
+        "command": "fill",
+        "dry_run": false,
+        "region_id": request.region,
+        "color": format_color(request.color),
+        "blob": filled.blob,
+        "bbox": bbox_json(&filled.preview.bbox),
+        "tiles": filled.preview.tiles,
+        "project_revision": filled.project_revision,
+    })
+}
+
 // bbox の JSON。x, y は左上、w, h は幅と高さ（view の --bbox と同じ並び）。
 // Value は serde_json の JSON の値。
 fn bbox_json(bbox: &Bounds) -> Value {
@@ -286,9 +351,9 @@ fn bbox_json(bbox: &Bounds) -> Value {
 
 // --dry-run の結果の 1 行。
 // dry-run では、書いていないので、region_id と project_revision は出さない。
-fn region_preview_line(preview: &RegionPreview) -> Value {
+fn region_preview_line(preview: &RegionPreview, command: &str) -> Value {
     json!({
-        "command": "region_add",
+        "command": command,
         "dry_run": true,
         // json! の中に、別の json! の値を入れられる。
         "bbox": bbox_json(&preview.bbox),
@@ -315,10 +380,11 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::{
-        Polygon, init_line, max_input_bytes, parse_bbox, parse_point, parse_polygon,
-        parse_sampling, pick_line, region_added_line, region_preview_line, round6,
+        Polygon, fill_line, init_line, max_input_bytes, parse_bbox, parse_point, parse_polygon,
+        parse_rgba, parse_sampling, pick_line, region_added_line, region_preview_line, round6,
     };
     use paint_usecase::Picked;
+    use paint_usecase::fill::{Fill, Filled};
     use paint_usecase::pick::PickResult;
     use paint_usecase::region::{RegionAdded, RegionPreview};
     use paint_usecase::store::{ImageRef, Project};
@@ -538,7 +604,7 @@ mod tests {
             tiles: 3,
         };
 
-        let line = region_preview_line(&preview);
+        let line = region_preview_line(&preview, "region_add");
 
         assert_eq!(
             line,
@@ -570,6 +636,76 @@ mod tests {
                 "region_id": "r4", "feather": 1.5,
                 "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
                 "tiles": 3, "project_revision": 8
+            })
+        );
+    }
+    #[test]
+    // assert_eq! で、Ok(配列) を、期待どおりの値と比べる。
+    fn 色は_6桁と8桁で読み_8桁めが透明度() {
+        assert_eq!(parse_rgba("#ff8000"), Ok([255, 128, 0, 255]));
+        assert_eq!(parse_rgba("#FF800040"), Ok([255, 128, 0, 64]));
+    }
+
+    #[test]
+    // expect_err は、Err の中身を取り出す（Ok なら、テストを止める）。contains は、文字が含まれるか。
+    fn 読めない色はどこが悪いかを伝えるメッセージになる() {
+        let cases = [
+            ("ff0000", "先頭に #"),
+            ("#ff00", "6 つ"),
+            ("#gg0000", "16 進の数字"),
+        ];
+        for (text, hint) in cases {
+            let message = parse_rgba(text).expect_err("読めない");
+
+            assert!(message.contains(hint), "{message}");
+            assert!(message.contains(text), "{message}");
+        }
+    }
+
+    #[test]
+    fn dry_run_の行は_fill_でも_bbox_とタイルの数だけを持つ() {
+        let preview = RegionPreview {
+            bbox: bounds(),
+            tiles: 3,
+        };
+
+        let line = region_preview_line(&preview, "fill");
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "fill", "dry_run": true,
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3
+            })
+        );
+    }
+
+    #[test]
+    fn 塗った結果の行は範囲と色と新しい_blob_と版を持つ() {
+        let filled = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        let request = Fill {
+            color: [1, 171, 255, 0],
+            expected_revision: None,
+            region: "r2".to_string(),
+        };
+
+        let line = fill_line(&filled, &request);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "fill", "dry_run": false,
+                "region_id": "r2", "color": "#01abff00", "blob": "abc",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 9
             })
         );
     }

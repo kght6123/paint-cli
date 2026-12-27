@@ -3,7 +3,8 @@
 // Point は (f64, f64) の別名（座標の組）。paint-usecase が paint-domain から再公開したものを使う。
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
-use paint_usecase::{MAX_FEATHER, Point};
+// format_color は、色を小文字の #rrggbbaa にする（paint-usecase が paint-domain から再公開したもの）。
+use paint_usecase::{MAX_FEATHER, Point, format_color};
 // BTreeSet は、重ならない値の集まり（標準ライブラリ）。
 use std::collections::BTreeSet;
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
@@ -13,7 +14,21 @@ use serde_json::{Value, json};
 /// ログの1行を JSON にする。先頭の "type" は、ヘッダ（header）か操作（op）かの印。
 pub fn log_line_json(line: &LogLine) -> Value {
     match line {
-        // Header { 名前, ... } のように、名前つきの値を取り出す。名前は、そのまま変数になる。
+        // Fill { 名前, ... } のように、名前つきの値を取り出す。名前は、そのまま変数になる（Header も同じ）。
+        LogLine::Fill {
+            color,
+            image,
+            region,
+            seq,
+        } => json!({
+            "type": "op",
+            "seq": seq,
+            "op": "fill",
+            "region": region,
+            // color は借りた値（&[u8; 4]）なので、* で値を取り出して渡す。format_color は、小文字の #rrggbbaa の文字にする。
+            "color": format_color(*color),
+            "image": image_json(image),
+        }),
         LogLine::Header {
             app_version,
             format,
@@ -617,6 +632,27 @@ mod tests {
                     "id": "r1", "feather": 1.5,
                     "polygon": [[1.0, 2.0], [30.5, 2.0], [30.5, 9.25]]
                 }
+            })
+        );
+    }
+
+    #[test]
+    fn fill_の行は範囲と小文字8桁の色と結果の画像と通し番号を持つ() {
+        let line = LogLine::Fill {
+            color: [255, 0, 171, 128],
+            image: image(),
+            region: "r2".to_string(),
+            seq: 6,
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 6, "op": "fill",
+                "region": "r2", "color": "#ff00ab80",
+                "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );
     }
