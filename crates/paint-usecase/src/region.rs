@@ -1,7 +1,7 @@
 // crate:: は、このクレートの一番上から数えた場所。
 use crate::error::Error;
 // 保存の順番（blob → ログ → project.json）と、版の確かめは、record.rs の部品を使う。
-use crate::record::{ensure_expected_revision, record_with_regions};
+use crate::record::{ensure_expected_revision, record_with};
 use crate::store::{LogLine, Project, ProjectReader, Region, Store};
 use paint_domain::region::{Bounds, Point, region_bounds, tile_count};
 
@@ -30,7 +30,7 @@ pub struct RegionAdded {
     pub region_id: String,
 }
 
-/// 範囲を足す。保存の順番は `record_with_regions` のとおり（画像は変わらないので blob は書かない）。project_revision と last_seq は上がる。
+/// 範囲を足す。保存の順番は `record_with` のとおり（画像は変わらないので blob は書かない）。project_revision と last_seq は上がる。
 /// # Errors
 /// プロジェクトが無いとき（3）、`expected_revision` が違うとき（4）、多角形か feather が不正・画像の外・大きすぎるとき（2）、保存に失敗したとき。
 pub fn region_add(
@@ -42,27 +42,27 @@ pub fn region_add(
     let project = store.read_project()?;
     // 書く前に、版・多角形・ぼかし・範囲を全部確かめる。ここで失敗すれば、何も書かない。
     let preview = plan(&project, request)?;
-    // 新しい範囲。id は、いまある一覧から決める。
+    let following = project
+        .next_region
+        .checked_add(1)
+        .ok_or_else(|| Error::Internal("範囲の番号があふれました".to_string()))?;
     let region = Region {
         feather: request.feather,
-        id: next_region_id(&project.regions)?,
+        id: format!("r{}", project.next_region),
         polygon: request.polygon.clone(),
     };
-    // 一覧を複製して、末尾に足す（mut は、あとで書き換える印）。project 自体は、借りたまま変えない。
-    let mut regions = project.regions.clone();
-    // push は、並びの末尾に足す。clone() で複製を足し、region はあとで id を使うために残す。
-    regions.push(region.clone());
-    // ログの行に渡す複製。クロージャが、これを持ち去って使う。
+    let id = region.id.clone();
     let line = region.clone();
 
-    // blob → ログ → project.json の順で書く。画像は変わらないので、blob は空（&[]）、image は元のまま。
-    let next = record_with_regions(
+    let next = record_with(
         store,
         &project,
         // &[] は、空のスライス（書く blob は無い）。
         &[],
-        project.image.clone(),
-        regions,
+        |next| {
+            next.regions.push(region);
+            next.next_region = following;
+        },
         // |seq| ... は、通し番号を受け取って、ログの行を作るクロージャ。通し番号は record が決める。
         |seq| LogLine::RegionAdd { region: line, seq },
     )?;
@@ -71,7 +71,7 @@ pub fn region_add(
     Ok(RegionAdded {
         preview,
         project_revision: next.project_revision,
-        region_id: region.id,
+        region_id: id,
     })
 }
 
@@ -88,28 +88,6 @@ pub fn region_preview(
 
     // 最後の式が、戻り値。
     plan(&project, request)
-}
-
-// 次の範囲の id。r1、r2… のうち、いちばん大きい番号に 1 を足す（r の後ろが数でない id は数えない）。
-// &[Region] は、一覧を借りたスライス。
-fn next_region_id(regions: &[Region]) -> Result<String, Error> {
-    // いまある id のうち、いちばん大きい番号。
-    let largest = regions
-        .iter()
-        // filter_map は、Some の値だけを残す。strip_prefix('r') は、先頭の r を外して残りを返す（r で始まらなければ None）。クロージャの中の ? は、None ならその場で None を返す。parse::<u64>() は、文字を数にする。
-        .filter_map(|region| region.id.strip_prefix('r')?.parse::<u64>().ok())
-        // max() は、並びの最大（空なら None）。
-        .max()
-        // None（1 つも無い）のときは 0。次の番号は 1 になる。
-        .unwrap_or(0);
-    // checked_add は、足し算があふれたときに None を返す（普通の + は、あふれると止まる）。
-    let next = largest
-        // あふれは、まず起きないが、起きたら内部エラー（終了コード1）として扱う。
-        .checked_add(1)
-        .ok_or_else(|| Error::Internal("範囲の番号があふれました".to_string()))?;
-
-    // format! で、r と番号をつないだ文字にする。
-    Ok(format!("r{next}"))
 }
 
 // 版を確かめてから、bbox とタイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
@@ -208,12 +186,14 @@ mod tests {
     // 幅 1000・高さ 600 の画像のプロジェクト（版 7、通し番号 4）。画素は読まないので、blob は偽でよい。
     fn project_with(regions: Vec<Region>) -> Project {
         Project {
+            checkpoints: Vec::new(),
             image: ImageRef {
                 blob: "image".to_string(),
                 height: 600,
                 width: 1000,
             },
             last_seq: 4,
+            next_region: 1,
             project_revision: 7,
             regions,
         }
@@ -296,14 +276,27 @@ mod tests {
     }
 
     #[test]
-    fn id_は既にある番号の最大に1を足す() {
-        // r1 と r5 がある（r2 から r4 は無い）。r の後ろが数でない id は数えない。
-        let mut store = stored(vec![region("r1"), region("r5"), region("rx"), region("a9")]);
+    fn id_は_project_の次の番号を使い_使うと1進む() {
+        let mut store = stored(vec![region("r1")]);
+        store.project.as_mut().expect("ある").next_region = 9;
 
         let added = region_add(&mut store, &request()).expect("足せる");
 
-        assert_eq!(added.region_id, "r6");
-        assert_eq!(store.project.expect("書かれている").regions.len(), 5);
+        assert_eq!(added.region_id, "r9");
+        let project = store.project.expect("書かれている");
+        assert_eq!(project.next_region, 10);
+        assert_eq!(project.regions.len(), 2);
+    }
+
+    #[test]
+    fn 次の番号があふれるなら内部エラーで何も書かない() {
+        let mut store = stored(Vec::new());
+        store.project.as_mut().expect("ある").next_region = u64::MAX;
+
+        let result = region_add(&mut store, &request());
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert!(store.calls.is_empty());
     }
 
     #[test]

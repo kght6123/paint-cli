@@ -605,12 +605,14 @@ mod tests {
     #[test]
     fn init_の結果の行は_blob_と大きさと版を持つ() {
         let project = Project {
+            checkpoints: Vec::new(),
             image: ImageRef {
                 blob: "abc".to_string(),
                 height: 3,
                 width: 2,
             },
             last_seq: 1,
+            next_region: 1,
             project_revision: 1,
             regions: Vec::new(),
         };

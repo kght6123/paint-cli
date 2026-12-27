@@ -19,8 +19,6 @@ pub struct ImageRef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogLine {
     // ログの1行。形ごとに持つ値が違う。名前つきの { } で持つ形も作れる。形は名前順に並べる（clippy の決まり）。
-    // Fill は fill の操作。どの範囲（id）に、どの色を塗って、できた画像（blob）は何か。あとで apply がリプレイできる形。
-    // color の Rgba は、赤・緑・青・透明度の 4 バイト。ログに書くときは #rrggbbaa の文字にする。
     Fill {
         color: Rgba,
         image: ImageRef,
@@ -74,11 +72,24 @@ pub struct Region {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Checkpoint {
+    pub id: String,
+    pub image: ImageRef,
+    pub name: Option<String>,
+    pub project_revision: u64,
+    pub regions: Vec<Region>,
+    pub restored_from: Option<String>,
+    pub seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 // project.json の中身。これが「いまの状態」の正本。last_seq は、反映済みのログの最後の通し番号。
 // project_revision は、状態が変わるたびに上がる番号。
 pub struct Project {
+    pub checkpoints: Vec<Checkpoint>,
     pub image: ImageRef,
     pub last_seq: u64,
+    pub next_region: u64,
     pub project_revision: u64,
     // 範囲の一覧（正本は project.json のここだけ）。
     // Vec<Region> は、Region を並べて持つ可変長の並び。
@@ -129,4 +140,18 @@ pub trait Store {
     /// # Errors
     /// 書き込めないとき。
     fn write_project(&mut self, project: &Project) -> Result<(), Error>;
+}
+
+#[must_use]
+pub fn region_number(id: &str) -> Option<u64> {
+    id.strip_prefix('r')
+        .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+}
+
+#[must_use]
+pub fn checkpoint_number(id: &str) -> Option<u64> {
+    id.strip_prefix("cp-")
+        .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
 }

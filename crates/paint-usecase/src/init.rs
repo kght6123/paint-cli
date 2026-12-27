@@ -32,8 +32,10 @@ pub fn init(store: &mut impl Store, app_version: &str, image: &Image) -> Result<
     };
     // project.json の中身。last_seq はいま書いたログの最後の番号と同じ、revision は作った直後なので 1。
     let project = Project {
+        checkpoints: Vec::new(),
         image: image_ref,
         last_seq: 1,
+        next_region: 1,
         project_revision: 1,
         regions: Vec::new(),
     };

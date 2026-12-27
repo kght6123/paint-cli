@@ -149,12 +149,14 @@ mod tests {
         FakeSource {
             asked_len: Cell::new(None),
             project: Ok(Project {
+                checkpoints: Vec::new(),
                 image: ImageRef {
                     blob: blake3_hex(&pixels),
                     height: 2,
                     width: 4,
                 },
                 last_seq: 3,
+                next_region: 1,
                 project_revision: 7,
                 regions: Vec::new(),
             }),

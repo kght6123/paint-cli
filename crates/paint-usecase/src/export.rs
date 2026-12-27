@@ -117,12 +117,14 @@ mod tests {
     // 2×1 画素の画像のプロジェクト。blob の名前は、画素のハッシュ。
     fn project_for(pixels: &[u8]) -> Project {
         Project {
+            checkpoints: Vec::new(),
             image: ImageRef {
                 blob: blake3_hex(pixels),
                 height: 1,
                 width: 2,
             },
             last_seq: 1,
+            next_region: 1,
             project_revision: 1,
             regions: Vec::new(),
         }
