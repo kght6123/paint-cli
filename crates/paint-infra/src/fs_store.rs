@@ -1,7 +1,7 @@
 use crate::fs_io::{
     io_error, read_file, read_file_limited, sync_parent, unique_suffix, write_atomic,
 };
-use crate::project_json::{log_line_json, parse_project, project_json};
+use crate::project_json::{confirmed_log_len, log_line_json, parse_project, project_json};
 use paint_usecase::error::Error;
 use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
 // OpenOptions は、ファイルを開くときの細かい指定（追記・新規作成など）。TryLockError は、ロックを試して失敗したときの理由（std 1.89 から）。
@@ -123,6 +123,11 @@ impl Store for FsStore {
         sync_parent(&self.dir).map_err(|error| io_error("保存先を同期できません", &error))
     }
 
+    // recover_log に、確定している last_seq を渡して切り詰める。
+    fn discard_unconfirmed(&mut self, last_seq: u64) -> Result<(), Error> {
+        recover_log(&self.dir, last_seq)
+    }
+
     // ログ（log.ndjson）に1行足す。1行は JSON で、最後に改行を付ける（NDJSON は、1行に1つの JSON を並べた形式）。
     fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
         let path = self.dir.join("log.ndjson");
@@ -144,6 +149,8 @@ impl Store for FsStore {
             }
             Ok(())
         };
+        // 追記の前にもリンクを断る。リンクだと、先のファイルに足してしまう。
+        reject_log_link(&path)?;
         append().map_err(|error| io_error(&context, &error))
     }
 
@@ -162,6 +169,70 @@ impl Store for FsStore {
 
         write_atomic(&path, text.as_bytes())
     }
+}
+
+// リカバリ。last_seq より後ろのログ行（未確定）と、半端な最後の行を切り詰める。Store::discard_unconfirmed から呼ばれ、record が書く前に動く。
+fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
+    let path = dir.join("log.ndjson");
+    // let ... else は、形が合わなければ else の中で抜ける。ログがまだ無いとき、確定した操作が無い（last_seq が 0）なら切り詰めるものが無いので何もせず終え、あるなら、失われたログなので、blob を書く前に断る（missing_log）。
+    let Some(bytes) = read_log(&path)? else {
+        return missing_log(last_seq);
+    };
+    // keep は、残すバイト数（確定している先頭部分の長さ）。
+    let keep = confirmed_log_len(&bytes, last_seq)?;
+
+    // 残す長さがファイル全体より短いときだけ、切り詰める（何も無ければ書き込まない）。
+    if keep < bytes.len() {
+        truncate(&path, keep)
+            .map_err(|error| io_error("log.ndjson を切り詰められません", &error))?;
+    }
+    Ok(())
+}
+
+// log.ndjson が無いときの扱い。last_seq が 1 以上なら、確定した操作のログが無いので NotFound（終了コード3）。append_log が、開いたあとにログが消えたときに止まるのと同じ種類で、blob を書く前に止める。0 なら、まだ何も無いだけなので何もしない。
+fn missing_log(last_seq: u64) -> Result<(), Error> {
+    if last_seq > 0 {
+        return Err(Error::NotFound(
+            "log.ndjson が見つかりません（確定した操作があるのに、ログがありません）".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+// log.ndjson がリンク（シンボリックリンク）なら内部エラー（終了コード1）で断る。リンクの先（.paint の外）を、読んだり切り詰めたり追記したりしないため。無ければ何もしない。
+fn reject_log_link(path: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(Error::Internal(format!(
+            "{} はリンクです（.paint の外を指せてしまうので使いません）",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error("log.ndjson を調べられません", &error)),
+    }
+}
+
+// log.ndjson を読む。無ければ None（まだ何も書いていない）。
+fn read_log(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    // 読む前にリンクを断る（リンクなら、先のファイルを読まない）。
+    reject_log_link(path)?;
+    // match の腕の if は「ガード」。エラーの種類が NotFound のときだけ、None（無い）にする。ErrorKind は種類が増えるので、== で1つだけ比べる。
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error("log.ndjson を読めません", &error)),
+    }
+}
+
+// ファイルを len バイトに切り詰めて、ディスクに同期する。
+fn truncate(path: &Path, len: usize) -> io::Result<()> {
+    // set_len は、ファイルの大きさを変える（短くすれば、後ろが切り落とされる）。sync_all で、ディスクに書き出させる。u64::try_from は usize を u64 に直す（入らなければ最大値）。
+    let file = OpenOptions::new().write(true).open(path)?;
+    // u64::try_from は usize を u64 に直す。入りきらなければ（実際には起きないが）io::Error にして返し、勝手な大きさに切り詰めない。
+    let len =
+        u64::try_from(len).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    file.set_len(len)?;
+    file.sync_all()
 }
 
 // dir（.paint）の blob を読む。
@@ -334,7 +405,8 @@ mod tests {
     use paint_usecase::init::init;
     use paint_usecase::record::{NewBlob, record};
     use paint_usecase::store::{ImageRef, LogLine, Project, ProjectReader, Store};
-    use std::fs::{self, File};
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
 
     // テストで使う Project の見本。"a".repeat(64) は、a を64個並べた文字（16 進のハッシュの形）。
     fn project() -> Project {
@@ -632,6 +704,15 @@ mod tests {
         assert_eq!(reader.read_blob(&hash, 4), Ok(vec![4, 3, 2, 1]));
     }
 
+    // log.ndjson の内容を、行のベクタにして読む。
+    fn log_lines(dir: &TestDir) -> Vec<String> {
+        fs::read_to_string(dir.path().join(".paint/log.ndjson"))
+            .unwrap_or_else(|error| panic!("読めません: {error}"))
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
     // init で作って確定し、ロックを外した状態にする。返すのは init が返した Project。
     fn initialized(dir: &TestDir) -> Project {
         let mut store = FsStore::create(dir.path()).expect("作れる");
@@ -669,6 +750,189 @@ mod tests {
             .expect("追記できる");
 
         assert!(store.dir.join("log.ndjson").is_file());
+    }
+
+    // 完全な余分な行（seq=2）と、改行なしの半端な行を、確定済みの末尾に残した状態にする。
+    // crashed は、書き途中で止まった paint の代わり。append_log だけして project.json を更新しないまま drop する。OpenOptions の append(true) で、改行のない半端な行を末尾に足す。
+    fn leave_unconfirmed(dir: &TestDir, first: &Project) {
+        let mut crashed = FsStore::open(dir.path()).expect("開ける");
+        let orphan = LogLine::Init {
+            image: first.image.clone(),
+            seq: 2,
+        };
+        crashed.append_log(&orphan).expect("追記できる");
+        drop(crashed);
+        let mut log = OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(".paint/log.ndjson"))
+            .expect("開ける");
+        log.write_all(b"{\"type\":\"op\",\"seq\":3,\"op")
+            .expect("書ける");
+    }
+
+    #[test]
+    // header と seq=1 の2行だけが残り、ファイルは改行で終わる。
+    fn 切り詰めると_last_seq_より後ろの行と改行なしの半端な行がなくなる() {
+        let dir = TestDir::new("fs_recover_truncate");
+        let first = initialized(&dir);
+        leave_unconfirmed(&dir, &first);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        store
+            .discard_unconfirmed(first.last_seq)
+            .expect("切り詰められる");
+
+        assert_eq!(log_lines(&dir).len(), 2);
+        let text = fs::read_to_string(dir.path().join(".paint/log.ndjson")).expect("読める");
+        assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    // 切り詰めは、record が呼ぶ discard_unconfirmed だけが行う。open しただけでは、4行（header・seq1・seq2・半端な行）のまま。
+    fn 開くだけではログを切り詰めない() {
+        let dir = TestDir::new("fs_recover_open_only");
+        let first = initialized(&dir);
+        leave_unconfirmed(&dir, &first);
+
+        let _store = FsStore::open(dir.path()).expect("開ける");
+
+        assert_eq!(log_lines(&dir).len(), 4);
+    }
+
+    #[test]
+    // record が最初に切り詰めるので、seq=2 は新しい操作の番号として足され、重ならない。半端な行も残らず、全部が JSON として読める。.map(...).collect() で、各行の seq（無ければ None）を並べる。
+    fn 余分な行を残しても_record_のあとに通し番号は重ならず全部の行が_json_になる() {
+        let dir = TestDir::new("fs_recover_record");
+        let first = initialized(&dir);
+        leave_unconfirmed(&dir, &first);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+        let image = first.image.clone();
+
+        record(&mut store, &first, &[], image.clone(), |seq| {
+            LogLine::Init { image, seq }
+        })
+        .expect("記録できる");
+        drop(store);
+
+        let lines = log_lines(&dir);
+        assert_eq!(lines.len(), 3);
+        let seqs: Vec<Option<u64>> = lines
+            .iter()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .unwrap_or_else(|error| panic!("JSON でない行: {line} {error}"))["seq"]
+                    .as_u64()
+            })
+            .collect();
+        assert_eq!(seqs, [None, Some(1), Some(2)]);
+    }
+
+    // log.ndjson を、外のファイル（outside）へのリンクに置き換える。外のファイルには、切り詰め対象になる未確定の行（seq=2）を入れておく。
+    fn link_log_to_outside(dir: &TestDir) -> (std::path::PathBuf, Vec<u8>) {
+        let outside = dir.path().join("outside.ndjson");
+        let content = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":2}\n".to_vec();
+        fs::write(&outside, &content).unwrap_or_else(|error| panic!("書けません: {error}"));
+        let log = dir.path().join(".paint/log.ndjson");
+        fs::remove_file(&log).unwrap_or_else(|error| panic!("消せません: {error}"));
+        std::os::unix::fs::symlink(&outside, &log)
+            .unwrap_or_else(|error| panic!("リンクを作れません: {error}"));
+        (outside, content)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // 外のファイルは変わらない（切り詰められない）ことを、中身の比較で確かめる。
+    fn ログがリンクなら切り詰めず内部エラーで外のファイルは変わらない() {
+        let dir = TestDir::new("fs_log_link_truncate");
+        let first = initialized(&dir);
+        let (outside, content) = link_log_to_outside(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.discard_unconfirmed(first.last_seq);
+
+        assert!(matches!(&result, Err(Error::Internal(m)) if m.contains("リンク")));
+        assert_eq!(fs::read(outside).expect("読める"), content);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // 追記が外のファイルに足されない。
+    fn ログがリンクなら追記せず内部エラーで外のファイルは変わらない() {
+        let dir = TestDir::new("fs_log_link_append");
+        let first = initialized(&dir);
+        let (outside, content) = link_log_to_outside(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.append_log(&LogLine::Init {
+            image: first.image,
+            seq: 2,
+        });
+
+        assert!(matches!(&result, Err(Error::Internal(m)) if m.contains("リンク")));
+        assert_eq!(fs::read(outside).expect("読める"), content);
+    }
+
+    #[test]
+    // 確定範囲（header と seq=1 の間）に JSON でない行を入れる。record は切り詰めの段で内部エラーになり、何も書かない（ログは入れた内容のまま）。
+    fn 確定範囲に壊れた行があれば_record_は内部エラーでログは変わらない() {
+        let dir = TestDir::new("fs_record_broken_log");
+        let first = initialized(&dir);
+        let path = dir.path().join(".paint/log.ndjson");
+        let broken = format!("{}\nnot json\n{}\n", log_lines(&dir)[0], log_lines(&dir)[1]);
+        fs::write(&path, &broken).expect("書ける");
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+        let image = first.image.clone();
+
+        let result = record(&mut store, &first, &[], image.clone(), |seq| {
+            LogLine::Init { image, seq }
+        });
+        drop(store);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert_eq!(fs::read_to_string(&path).expect("読める"), broken);
+    }
+
+    #[test]
+    fn 読み取り用に開いてもログは切り詰めない() {
+        let dir = TestDir::new("fs_recover_reader");
+        let first = initialized(&dir);
+        leave_unconfirmed(&dir, &first);
+
+        let _reader = FsReader::open(dir.path()).expect("開ける");
+
+        assert_eq!(log_lines(&dir).len(), 4);
+    }
+
+    #[test]
+    // 切り詰めの時点で止まるので、record は blob も書かない。
+    fn 確定した操作があるのにログが無ければ切り詰めの時点で対象なしになる() {
+        let dir = TestDir::new("fs_recover_missing_log");
+        let first = initialized(&dir);
+        fs::remove_file(dir.path().join(".paint/log.ndjson")).expect("消せる");
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.discard_unconfirmed(first.last_seq);
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(!dir.path().join(".paint/log.ndjson").exists());
+    }
+
+    #[test]
+    // last_seq が 0 のときは、今までどおり何もしない。
+    fn 確定した操作が無ければログが無くても切り詰めは何もせず終わる() {
+        let dir = TestDir::new("fs_recover_missing_log_empty");
+        committed(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        assert_eq!(store.discard_unconfirmed(0), Ok(()));
+    }
+
+    #[test]
+    fn ログが無くても書く側で開ける() {
+        let dir = TestDir::new("fs_recover_no_log");
+        committed(&dir);
+
+        assert!(FsStore::open(dir.path()).is_ok());
     }
 
     #[test]

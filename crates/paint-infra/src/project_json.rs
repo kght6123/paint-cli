@@ -75,6 +75,76 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
     })
 }
 
+/// log.ndjson のうち、確定している先頭部分の長さ（バイト）。
+/// last_seq より後ろの通し番号の行と、改行で終わらない最後の行は、確定していないので含めない。確定している範囲の通し番号は 1 から1つずつ続き、最後が last_seq と同じでなければならない（欠けたり重なったりしたログには、追記しない）。
+/// # Errors
+/// 1 行目が JSON として読めない、またはヘッダでも通し番号の行でもないとき、通し番号が続いていないとき、最後の通し番号が last_seq に届かない・違うとき（`Error::Internal`）。2 行目以降の、読めない行・通し番号の無い（または数でない）行は、そこから後ろを未確定として切り捨てる。last_seq まで届いたあとなら Ok、届く前なら、届かないことでエラーになる。
+pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
+    // index は、行の番号（0 から）。enumerate() は、要素に番号を付けて取り出す。1 行目（0）だけが、ヘッダでよい。
+    // len は残すバイト数、last は確定済みの最後の通し番号（まだ無ければ 0）。split_inclusive は、区切り（改行）を行の末尾に含めたまま、バイト列を行ごとに分ける。|byte| *byte == b'\n' は、改行かどうかを調べるクロージャ。
+    let mut len = 0;
+    let mut last = 0;
+    for (index, chunk) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
+        // 改行で終わらない行（書き途中）で止める。
+        if !chunk.ends_with(b"\n") {
+            break;
+        }
+        // seq は、この行の通し番号（1 行目のヘッダには無いので Option。ヘッダなら None）。
+        // match は、Ok か Err かで分ける。2 行目以降（index > 0）で読めない行は、ここから後ろを未確定として切り捨てる（break）。確定範囲の途中なら、あとの ensure_reaches が、last_seq に届かないエラーにする。1 行目（ヘッダ）が読めないときは、切らずにエラー。Err(_) の _ は、中身を使わない印。
+        let seq = match line_seq(chunk, index == 0) {
+            Ok(seq) => seq,
+            Err(_) if index > 0 => break,
+            Err(error) => return Err(error),
+        };
+        // last_seq より後ろの行が最初に出たところで止める。それより後ろは、有効な行に見えても、全部捨てる。is_some_and は、Some のときだけ条件を調べる。
+        if seq.is_some_and(|seq| seq > last_seq) {
+            break;
+        }
+        // 通し番号のある行は、前の番号の次でなければならない。通し番号の無い行（1 行目のヘッダ）は、確定済みとして残す。
+        if let Some(seq) = seq {
+            ensure_next(last, seq)?;
+            last = seq;
+        }
+        len += chunk.len();
+    }
+    // 最後の通し番号が last_seq まで届いているか（ログが短すぎて、確定した操作が欠けていないか）を確かめる。
+    ensure_reaches(last, last_seq)?;
+    Ok(len)
+}
+
+// 1行の JSON から、通し番号（"seq"）を取り出す。JSON として読めなければ内部エラー。通し番号が無い（または数でない）のは、first（1 行目）で type が header のときだけ許して None を返す。それ以外は、壊れた行なので内部エラー（確定した範囲の行を、黙って残さない）。
+fn line_seq(line: &[u8], first: bool) -> Result<Option<u64>, Error> {
+    let value: Value = serde_json::from_slice(line)
+        .map_err(|error| Error::Internal(format!("log.ndjson の行を読めません: {error}")))?;
+    match value["seq"].as_u64() {
+        Some(seq) => Ok(Some(seq)),
+        None if first && value["type"] == "header" => Ok(None),
+        None => Err(Error::Internal(
+            "log.ndjson の行に通し番号がありません（1 行目のヘッダだけは、無くてよい）".to_string(),
+        )),
+    }
+}
+
+// seq が last の次（last + 1）か。checked_add は、あふれたら None を返す足し算。違えば、欠けているか重なっているので、内部エラー。
+fn ensure_next(last: u64, seq: u64) -> Result<(), Error> {
+    if last.checked_add(1) != Some(seq) {
+        return Err(Error::Internal(format!(
+            "log.ndjson の通し番号が続いていません（{last} の次が {seq}）"
+        )));
+    }
+    Ok(())
+}
+
+// 確定範囲の最後の通し番号が、project.json の last_seq と同じか。
+fn ensure_reaches(last: u64, last_seq: u64) -> Result<(), Error> {
+    if last != last_seq {
+        return Err(Error::Internal(format!(
+            "log.ndjson の最後の通し番号 {last} が project.json の last_seq {last_seq} と合いません"
+        )));
+    }
+    Ok(())
+}
+
 fn check_format(value: &Value) -> Result<(), Error> {
     let format = field_u64(value, "format")?;
     if format != u64::from(FORMAT_VERSION) {
@@ -115,7 +185,7 @@ fn missing(name: &str) -> Error {
 #[cfg(test)]
 mod tests {
     // テストでは、作った JSON と、書いたとおりの json! を比べる。
-    use super::{log_line_json, parse_project, project_json};
+    use super::{confirmed_log_len, log_line_json, parse_project, project_json};
     use paint_usecase::error::Error;
     use paint_usecase::store::{ImageRef, LogLine, Project};
     use serde_json::json;
@@ -238,6 +308,150 @@ mod tests {
         value["format"] = json!(99);
 
         let result = parse_project(value.to_string().as_bytes());
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // b"..." は、バイト列の文字列。\" は、中の " をそのまま書くための書き方。
+    fn 確定済みの行だけなら全部を残す() {
+        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":2}\n";
+
+        assert_eq!(confirmed_log_len(log, 2), Ok(log.len()));
+    }
+
+    #[test]
+    fn last_seq_より後ろの通し番号の行はそこから先を全部切る() {
+        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":2}\n{\"seq\":3}\n";
+
+        assert_eq!(
+            confirmed_log_len(log, 1),
+            Ok(b"{\"type\":\"header\"}\n{\"seq\":1}\n".len())
+        );
+        assert_eq!(
+            confirmed_log_len(log, 0),
+            Ok(b"{\"type\":\"header\"}\n".len())
+        );
+    }
+
+    #[test]
+    fn 改行で終わらない最後の行は確定していないので切る() {
+        let log = b"{\"seq\":1}\n{\"seq\":2";
+
+        assert_eq!(confirmed_log_len(log, 1), Ok(b"{\"seq\":1}\n".len()));
+    }
+
+    #[test]
+    fn 空のログは長さ0() {
+        assert_eq!(confirmed_log_len(b"", 0), Ok(0));
+    }
+
+    #[test]
+    fn 確定している範囲の壊れた行は内部エラーになる() {
+        let result = confirmed_log_len(b"{\"seq\":1}\nnot json\n", 2);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 2 行目の {"x":1} には通し番号が無い。その行で切るので、last_seq の 1 に届かず、内部エラー。
+    fn 確定している範囲の2行目以降に通し番号が無ければ内部エラーになる() {
+        let log = b"{\"type\":\"header\"}\n{\"x\":1}\n{\"seq\":1}\n";
+
+        let result = confirmed_log_len(log, 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 文字の "2" は数ではない。その行で切るので、last_seq の 2 に届かず、内部エラー。
+    fn 通し番号が数でない行は内部エラーになる() {
+        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":\"2\"}\n{\"seq\":2}\n";
+
+        let result = confirmed_log_len(log, 2);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 1 行目は、ヘッダか通し番号の行のどちらかでなければならない。
+    fn 先頭の行がヘッダでも通し番号の行でもなければ内部エラーになる() {
+        let result = confirmed_log_len(b"{\"x\":1}\n{\"seq\":1}\n", 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // type が header でも、許すのは 1 行目だけ。
+    fn ヘッダが2行目にあっても通し番号が無ければ内部エラーになる() {
+        let log = b"{\"seq\":1}\n{\"type\":\"header\"}\n{\"seq\":2}\n";
+
+        let result = confirmed_log_len(log, 2);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 改行で終わる壊れた行（JSON でない・通し番号が無い・数でない）が、last_seq まで届いたあとにあるときは、未確定の行として切る。長さ 10 は、1 行目 {"seq":1} と改行の分。
+    fn 確定範囲に届いたあとの改行で終わる壊れた行は内部エラーにせず切る() {
+        for broken in ["壊れ\n", "not json\n", "{\"x\":1}\n", "{\"seq\":\"2\"}\n"] {
+            let log = format!("{{\"type\":\"header\"}}\n{{\"seq\":1}}\n{broken}");
+
+            assert_eq!(
+                confirmed_log_len(log.as_bytes(), 1),
+                Ok(b"{\"type\":\"header\"}\n{\"seq\":1}\n".len()),
+                "{broken}"
+            );
+        }
+        assert_eq!(
+            confirmed_log_len("{\"seq\":1}\n壊れ\n".as_bytes(), 1),
+            Ok(10)
+        );
+    }
+
+    #[test]
+    // 1 行目はヘッダなので、読めないなら、last_seq が 0 でも切らずにエラー（ログ全体を消さない）。
+    fn 先頭の行が壊れていれば確定した操作が無くても内部エラーになる() {
+        let result = confirmed_log_len(b"not json\n", 0);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 確定していない行より後ろの壊れた行は読まずに切る() {
+        let log = b"{\"seq\":1}\n{\"seq\":2}\nnot json\n";
+
+        assert_eq!(confirmed_log_len(log, 1), Ok(b"{\"seq\":1}\n".len()));
+    }
+
+    #[test]
+    // 1 の次が 3（2 が欠けている）。
+    fn 通し番号が欠けているログは内部エラーになる() {
+        let result = confirmed_log_len(b"{\"seq\":1}\n{\"seq\":3}\n", 3);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 1 が2回ある。
+    fn 通し番号が重なっているログは内部エラーになる() {
+        let result = confirmed_log_len(b"{\"seq\":1}\n{\"seq\":1}\n", 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // 先頭の操作が 2（1 が欠けている）。
+    fn 通し番号が1から始まらないログは内部エラーになる() {
+        let result = confirmed_log_len(b"{\"seq\":2}\n", 2);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    // ログは 1 までしか無いのに、project.json は 2 まで確定したと言っている（ログの後ろが失われている）。
+    fn 最後の通し番号が_last_seq_に届かないログは内部エラーになる() {
+        let result = confirmed_log_len(b"{\"type\":\"header\"}\n{\"seq\":1}\n", 2);
 
         assert!(matches!(result, Err(Error::Internal(_))));
     }
