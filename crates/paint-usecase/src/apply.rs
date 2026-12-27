@@ -1,3 +1,4 @@
+// apply は、操作の並びを続けて実行し、全部成功か全部なしにするユースケース。操作の計算は op.rs（単独のコマンドと同じ）。
 use crate::error::Error;
 use crate::op::{Op, run_op};
 use crate::record::ensure_expected_revision;
@@ -6,6 +7,7 @@ use crate::store::{Project, ProjectReader, Store};
 use paint_domain::region::Bounds;
 
 #[derive(Clone, Debug, PartialEq)]
+// 操作と、ファイルの何行目かの組。エラーに行番号を付けるために持つ。
 pub struct NumberedOp {
     pub line: usize,
     pub op: Op,
@@ -17,6 +19,7 @@ pub struct ApplyRequest {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+// 実行した操作 1 つの結果。
 pub struct Step {
     pub bbox: Bounds,
     pub id: Option<String>,
@@ -31,23 +34,29 @@ pub struct Applied {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+// エラーと、その行。操作の前の確かめ（版など）で失敗したときは、行は None。
 pub struct ApplyError {
     pub error: Error,
     pub line: Option<usize>,
 }
 
+// 実行し終えて、まだ書いていない状態。
 struct Planned {
     applied: Applied,
     before: Project,
     changes: Changes,
 }
 
+// From を実装すると、? が Error を ApplyError に変えてくれる。
 impl From<Error> for ApplyError {
     fn from(error: Error) -> Self {
         Self { error, line: None }
     }
 }
 
+/// 操作を順に実行する。全部成功したときだけ、まとめて書く。
+/// # Errors
+/// どれかの操作が失敗したとき（何も書かない。`line` はその行）、`expected_revision` が違うとき（4）、保存に失敗したとき。
 pub fn apply(
     store: &mut (impl Store + ProjectReader),
     request: &ApplyRequest,
@@ -59,6 +68,9 @@ pub fn apply(
     Ok(plan.applied)
 }
 
+/// 本番と同じ計算をするが、何も書かない（--dry-run）。
+/// # Errors
+/// `apply` と同じ（保存の失敗は除く）。
 pub fn apply_preview(
     source: &impl ProjectReader,
     request: &ApplyRequest,
@@ -68,11 +80,14 @@ pub fn apply_preview(
     Ok(plan.applied)
 }
 
+// 全部の操作を、メモリにためる層の上で実行する。
 fn run_all(source: &impl ProjectReader, request: &ApplyRequest) -> Result<Planned, ApplyError> {
     let before = read_expected(source, request.expected_revision)?;
+    // let mut は、あとで書き換える変数。
     let mut staging = Staging::new(source);
     let mut steps = Vec::new();
     for numbered in &request.ops {
+        // map_err は、Err の中身だけを変える。ここで行番号を付ける。失敗したら ? で抜けるので、staging は捨てられて何も書かれない。
         let step = run_step(&mut staging, numbered).map_err(|error| ApplyError {
             error,
             line: Some(numbered.line),
