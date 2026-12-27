@@ -2,7 +2,7 @@
 // ここは計算だけ。ファイルへの保存や JSON は paint-infra と paint-cli が受け持つ。
 
 use crate::color::{linear_table, linear_to_srgb};
-use crate::image::{Image, ImageError};
+use crate::image::{Image, ImageError, MAX_BYTES};
 use std::collections::BTreeMap;
 
 // 出力の長い辺の既定値（px）。AI に見せる画像の大きさの目安。
@@ -172,8 +172,13 @@ fn lanczos(x: f64) -> f64 {
 }
 
 // 横に混ぜる。切り出した範囲の 1 行（row 行目）から、出力の幅の分だけ、線形・premultiplied の 4 値（赤・緑・青・透明度）を作って並べる。
-fn horizontal_row(src: &Image, plan: &ViewPlan, cols: &Taps, row: usize) -> Vec<f32> {
-    let table = linear_table();
+fn horizontal_row(
+    src: &Image,
+    plan: &ViewPlan,
+    cols: &Taps,
+    table: &[f32; 256],
+    row: usize,
+) -> Vec<f32> {
     let width = src.width() as usize;
     let start = ((plan.src.y as usize + row) * width + plan.src.x as usize) * 4;
     let line = &src.pixels()[start..];
@@ -220,11 +225,20 @@ fn ensure_inside(src: &Image, plan: &ViewPlan) -> Result<(), ViewError> {
     Ok(())
 }
 
+fn ensure_output(plan: &ViewPlan) -> Result<(), ViewError> {
+    let bytes = Image::byte_len(plan.out_w, plan.out_h).map_err(ViewError::Image)?;
+    if bytes > MAX_BYTES {
+        return Err(ViewError::Image(ImageError::TooLarge));
+    }
+    Ok(())
+}
+
 // Lanczos で混ぜる。出力の行ごとに、必要な元の行だけを横に混ぜ（cache に覚える）、縦に混ぜて、すぐ sRGB の 8 ビットにする。
 // 出力の行が進むと、使う元の行も先へ進むので、もう使わない行は cache から捨てる。メモリに持つのは、窓の幅の分の行（縮小で約 6 × 倍率 + 1 行）だけ。
 fn lanczos_pixels(src: &Image, plan: &ViewPlan) -> Vec<u8> {
     let cols = lanczos_taps(plan.src.w, plan.out_w);
     let rows = lanczos_taps(plan.src.h, plan.out_h);
+    let table = linear_table();
     let mut cache: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
     let mut pixels = Vec::with_capacity(plan.out_w as usize * plan.out_h as usize * 4);
     for taps in &rows {
@@ -234,7 +248,7 @@ fn lanczos_pixels(src: &Image, plan: &ViewPlan) -> Vec<u8> {
             // entry(row).or_insert_with(..) は、まだ無いときだけ作って入れる。
             cache
                 .entry(row)
-                .or_insert_with(|| horizontal_row(src, plan, &cols, row));
+                .or_insert_with(|| horizontal_row(src, plan, &cols, &table, row));
         }
         mix_row(&cache, taps, plan.out_w as usize, &mut pixels);
     }
@@ -286,6 +300,7 @@ fn scaled_len(len: u32, scale: f64) -> u32 {
 // 方法ごとに、出力の画素列（sRGB 8 ビットの straight alpha）を作る。最初に、切り出す範囲が画像の中かを確かめる。
 fn sample_pixels(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Vec<u8>, ViewError> {
     ensure_inside(src, plan)?;
+    ensure_output(plan)?;
     Ok(match sampling {
         Sampling::Lanczos => lanczos_pixels(src, plan),
         Sampling::Nearest => nearest_pixels(src, plan),
@@ -984,6 +999,32 @@ mod tests {
                 resample(&image, &empty_out, sampling),
                 Err(ViewError::Image(ImageError::Empty))
             );
+        }
+    }
+
+    #[test]
+    fn 手で作った出力が大きすぎる計画は確保せずに断る() {
+        let image = make(4, 4, |_, _| [1, 2, 3, 255]);
+        let good = plan_view(whole(&image), 1.0, 1092).unwrap_or_else(|e| panic!("{e:?}"));
+        // 134217729 × 1 × 4 バイトは、上限（512 MiB）を 4 バイト超える。
+        let too_wide = ViewPlan {
+            out_w: (1 << 27) + 1,
+            out_h: 1,
+            ..good
+        };
+        let too_tall = ViewPlan {
+            out_w: 1,
+            out_h: (1 << 27) + 1,
+            ..good
+        };
+
+        for plan in [too_wide, too_tall] {
+            for sampling in [Sampling::Nearest, Sampling::Lanczos] {
+                assert_eq!(
+                    resample(&image, &plan, sampling),
+                    Err(ViewError::Image(ImageError::TooLarge))
+                );
+            }
         }
     }
 
