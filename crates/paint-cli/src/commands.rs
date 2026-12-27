@@ -2,7 +2,7 @@
 use crate::failure::Failure;
 // paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。read_file_limited は、読む前にファイルの大きさを見る。
 use paint_infra::fs_io::{is_inside, read_file_limited, write_atomic};
-use paint_infra::fs_store::FsStore;
+use paint_infra::fs_store::{FsReader, FsStore};
 use paint_infra::png_codec::PngCodec;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::codec::ImageCodec;
@@ -80,8 +80,8 @@ fn init_line(project: &Project) -> Value {
 pub fn run_export(out: &Path) -> Result<(), Failure> {
     // 同じ名前 out で作り直す（let の作り直し）。出力先が .paint の中なら、ここで引数エラーとして止まる。
     let out = checked_output(out)?;
-    // export は読むだけなので、let mut ではなく let（書き換えない）。
-    let store = FsStore::open(Path::new("."))?;
+    // export は読むだけなので、書く側（FsStore）ではなく読む側（FsReader）で開く。共有ロックなので、他の読む paint と同時に動かせる。let mut ではなく let（書き換えない）。
+    let store = FsReader::open(Path::new("."))?;
     // &store は、読む約束 ProjectReader を満たす値として渡す。
     let exported = export(&store, &PngCodec)?;
     let line = json!({

@@ -501,14 +501,40 @@ fn project_json_が壊れていれば終了コード1になる() {
 }
 
 #[test]
+// lock が消えていても、読み取り用の export は lock を作らず、対象なし（3）で止まる。
+fn lock_が無ければ_export_は作らずに終了コード3で何も書かない() {
+    let dir = Workdir::new("export_no_lock");
+    init_sample(&dir, &sample_pixels());
+    fs::remove_file(dir.file(".paint/lock")).expect("消せる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert!(!dir.file(".paint/lock").exists());
+    assert!(!dir.file("out.png").exists());
+}
+
+#[test]
+// 別の手が共有ロック（読むためのロック）を持っていても、export は同じく共有ロックを取れるので、書き出せる。
+fn 別の手が読み取りのロックを持っていても_export_はできる() {
+    let dir = Workdir::new("export_shared");
+    init_sample(&dir, &sample_pixels());
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock_shared().expect("共有ロックを取れる");
+
+    let output = dir.paint(&["export", "out.png"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(dir.file("out.png").is_file());
+}
+
+#[test]
 // 別のファイルの手（File）で、同じ lock を先に取っておく。paint は、ロックを取れずに終了コード4で止まる。
-fn 別の手がロックを持っていれば終了コード4で何も書かない() {
+// 持ち手の holder は、読み取りで開いた lock に排他ロック（try_lock）を取る。書く paint が動いている状態の代わり。export は共有ロックを取れず、競合（終了コード4）で止まり、out.png も作らない。
+fn 書く側が排他ロックを持っていれば_export_は終了コード4で何も書かない() {
     let dir = Workdir::new("export_locked");
     init_sample(&dir, &sample_pixels());
-    let holder = fs::File::options()
-        .write(true)
-        .open(dir.file(".paint/lock"))
-        .expect("開ける");
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
     holder.try_lock().expect("ロックを取れる");
 
     let output = dir.paint(&["export", "out.png"]);

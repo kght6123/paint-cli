@@ -9,6 +9,18 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+// 読むだけで開いた .paint/。共有ロックを持つので、読む paint どうしは同時に開ける。書く paint（FsStore）とは同時に開けない。
+pub struct FsReader {
+    dir: PathBuf,
+    _lock: File,
+}
+
+// ロックの種類。Exclusive は排他（書く側。1つだけ）、Shared は共有（読む側。何人でも）。
+enum Lock {
+    Exclusive,
+    Shared,
+}
+
 // .paint/ フォルダへの保存（Store の実装）。dir は .paint の場所。
 // _lock はロックをかけたファイル。使わないが、持っている間だけロックが続くので、FsStore と一緒に持ち回る（先頭の _ は「使わない」印）。
 // FsStore が無くなるとファイルも閉じ、ロックも外れる。
@@ -38,18 +50,41 @@ impl FsStore {
         })
     }
 
-    /// すでにある .paint/ を開き、ロックを取る（読むときも、他の paint と同時には開かない）。
+    /// すでにある .paint/ を、書くために開き、排他ロックを取る（他の paint が読み書きしている間は開けない）。
     /// # Errors
     /// .paint が無いとき（`Error::NotFound`）、ロックを取れないとき（`Error::Conflict`）。
     pub fn open(project_dir: &Path) -> Result<Self, Error> {
         let dir = project_dir.join(".paint");
-        let lock = open_layout(&dir)?;
+        let lock = open_layout(&dir, Lock::Exclusive)?;
 
         Ok(Self {
             dir,
             pending: None,
             _lock: lock,
         })
+    }
+}
+
+impl FsReader {
+    /// すでにある .paint/ を、読むために開く。共有ロックを取る。
+    /// # Errors
+    /// .paint が無いとき（`Error::NotFound`）、書く paint がロックを持っているとき（`Error::Conflict`）。
+    pub fn open(project_dir: &Path) -> Result<Self, Error> {
+        let dir = project_dir.join(".paint");
+        let lock = open_layout(&dir, Lock::Shared)?;
+
+        Ok(Self { dir, _lock: lock })
+    }
+}
+
+// 読む約束を、ファイルで実装する。FsStore と同じ読み方を使う。
+impl ProjectReader for FsReader {
+    fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
+        read_blob_in(&self.dir, hash, expected_len)
+    }
+
+    fn read_project(&self) -> Result<Project, Error> {
+        read_project_in(&self.dir)
     }
 }
 
@@ -64,22 +99,12 @@ impl Drop for FsStore {
 
 // 読む約束（usecase が決めた）を、ファイルで実装する。
 impl ProjectReader for FsStore {
-    // blob_path で名前を確かめ（project.json が書き換えられていても、.paint の外は読まない）、reject_link でリンクを断り、read_file_limited で「通常のファイルか」と「あるべき長さを超えないか」を見ながら読み、check_len で長さが合うかを確かめる。
     fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
-        let path = blob_path(&self.dir, hash)?;
-        // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、上限なしと同じ扱いにする）。
-        let limit = u64::try_from(expected_len).unwrap_or(u64::MAX);
-
-        let bytes = read_blob_file(&path, limit)?;
-        check_len(&bytes, expected_len)?;
-        Ok(bytes)
+        read_blob_in(&self.dir, hash, expected_len)
     }
 
     fn read_project(&self) -> Result<Project, Error> {
-        // 読んだバイト列を、project_json.rs の parse_project で Project にする。
-        let bytes = read_file(&self.dir.join("project.json"))?;
-
-        parse_project(&bytes)
+        read_project_in(&self.dir)
     }
 }
 
@@ -129,6 +154,27 @@ impl Store for FsStore {
 
         write_atomic(&path, text.as_bytes())
     }
+}
+
+// dir（.paint）の blob を読む。
+// blob_path で名前を確かめ（project.json が書き換えられていても、.paint の外は読まない）、reject_link でリンクを断り、read_file_limited で「通常のファイルか」と「あるべき長さを超えないか」を見ながら読み、check_len で長さが合うかを確かめる。
+// FsStore と FsReader の両方が使うので、self ではなく、.paint の場所（dir）を受け取る。
+fn read_blob_in(dir: &Path, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
+    let path = blob_path(dir, hash)?;
+    // u64::try_from は、usize を u64 に直す（入りきらなければ Err。その場合は最大値にして、上限なしと同じ扱いにする）。
+    let limit = u64::try_from(expected_len).unwrap_or(u64::MAX);
+
+    let bytes = read_blob_file(&path, limit)?;
+    check_len(&bytes, expected_len)?;
+    Ok(bytes)
+}
+
+// dir（.paint）の project.json を読む。
+fn read_project_in(dir: &Path) -> Result<Project, Error> {
+    // 読んだバイト列を、project_json.rs の parse_project で Project にする。
+    let bytes = read_file(&dir.join("project.json"))?;
+
+    parse_project(&bytes)
 }
 
 // blob の置き場所を作る。ハッシュは小文字の 16 進（0-9 a-f）の64文字だけ許す。大文字は同じ blob の別名になってしまうので断る。../ などを含む名前で、.paint の外に書かれないようにする。
@@ -192,7 +238,7 @@ fn create_layout(final_dir: &Path, temp_dir: &Path) -> Result<File, Error> {
     fs::create_dir(temp_dir).map_err(|error| create_error(temp_dir, &error))?;
     fs::create_dir(temp_dir.join("blobs"))
         .map_err(|error| io_error("blobs を作れません", &error))?;
-    lock_file(temp_dir)
+    lock_file(temp_dir, Lock::Exclusive)
 }
 
 // 前の実行が異常終了して残った一時フォルダを消す（無くても、消せなくても気にしない）。
@@ -209,14 +255,14 @@ fn ensure_absent(dir: &Path) -> Result<(), Error> {
 }
 
 // .paint/ があるか見て、あればロックを取る。無ければ対象なし（終了コード3）。is_dir() は、フォルダかどうか。
-fn open_layout(dir: &Path) -> Result<File, Error> {
+fn open_layout(dir: &Path, lock: Lock) -> Result<File, Error> {
     if !dir.is_dir() {
         return Err(Error::NotFound(format!(
             "{} がありません。先に paint init を実行してください",
             dir.display()
         )));
     }
-    lock_file(dir)
+    lock_file(dir, lock)
 }
 
 // .paint がすでにあるなら競合（終了コード4）、それ以外は io_error と同じ。
@@ -229,21 +275,16 @@ fn create_error(dir: &Path, error: &io::Error) -> Error {
     io_error(&format!("{} を作れません", dir.display()), error)
 }
 
-// ロック用のファイル（.paint/lock）を開いて、try_lock で排他ロックを試す。
-// 排他ロックは、同時に1つの paint しか持てない。ファイルがあるかどうかではなく、OS のロックを見るので、paint が異常終了しても自動で外れる。
-fn lock_file(dir: &Path) -> Result<File, Error> {
+// ロック用のファイル（.paint/lock）を開いて、種類（排他か共有）に合わせたロックを試す。
+// 排他ロックは、同時に1つの paint しか持てない。共有ロックは、何人でも同時に持てるが、排他とは同時に持てない。ファイルがあるかどうかではなく、OS のロックを見るので、paint が異常終了しても自動で外れる。
+fn lock_file(dir: &Path, lock: Lock) -> Result<File, Error> {
     let path = dir.join("lock");
-    let file = OpenOptions::new()
-        .create(true)
-        // truncate(false) は、すでにあっても中身を空にしない。write(true) は書き込みで開く（ロックに必要）。
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|error| io_error("lock を開けません", &error))?;
+    let file =
+        open_lock_file(&path, &lock).map_err(|error| io_error("lock を開けません", &error))?;
 
     // try_lock は、待たずにロックを試す。取れたら Ok(())、他が持っていたら WouldBlock、それ以外の失敗は Error。
     // TryLockError の形は2つとも書く（_ で残りを括らない）。
-    match file.try_lock() {
+    match try_lock(&file, &lock) {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(Error::Conflict(
             "別の paint が使用中です（lock を取れません）".to_string(),
@@ -252,10 +293,33 @@ fn lock_file(dir: &Path) -> Result<File, Error> {
     }
 }
 
+// 排他のときは、無ければ作って、書き込みで開く。共有のときは、読み取りだけで開き、無くても作らない。
+fn open_lock_file(path: &Path, lock: &Lock) -> io::Result<File> {
+    match lock {
+        Lock::Exclusive => OpenOptions::new()
+            .create(true)
+            // truncate(false) は、すでにあっても中身を空にしない。write(true) は書き込みで開く（ロックに必要）。
+            .truncate(false)
+            .write(true)
+            .open(path),
+        // File::open は、読み取りだけで開く（無ければ失敗して、作らない）。flock 系のロックは、読み取りで開いたファイルでも取れる。
+        Lock::Shared => File::open(path),
+    }
+}
+
+// ロックの種類に合わせて、待たずに試す。
+fn try_lock(file: &File, lock: &Lock) -> Result<(), TryLockError> {
+    // match は、Lock の形ごとに別の処理をする。try_lock は排他（他は誰も持てない）、try_lock_shared は共有（他の共有とは同時に持てる）。どちらも待たずに、取れなければ WouldBlock を返す。
+    match lock {
+        Lock::Exclusive => file.try_lock(),
+        Lock::Shared => file.try_lock_shared(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // テストでは、本物の一時フォルダに作って確かめる。
-    use super::FsStore;
+    use super::{FsReader, FsStore};
     use crate::test_dir::TestDir;
     use paint_usecase::Image;
     use paint_usecase::error::Error;
@@ -451,6 +515,76 @@ mod tests {
         let result = FsStore::open(dir.path());
 
         assert!(matches!(result, Err(Error::Conflict(_))));
+    }
+
+    // 確定した .paint を作って、ロックを外した状態（drop のあと）で返す。
+    fn committed(dir: &TestDir) {
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        store.write_project(&project()).expect("書ける");
+        store.commit().expect("確定できる");
+    }
+
+    #[test]
+    // first と second は、どちらも共有ロックを持つ。共有どうしは、同時に持てる。
+    fn 読み取り用には同時にいくつでも開けて同じ中身が読める() {
+        let dir = TestDir::new("fs_reader_shared");
+        committed(&dir);
+
+        let first = FsReader::open(dir.path()).expect("開ける");
+        let second = FsReader::open(dir.path()).expect("同時にも開ける");
+
+        assert_eq!(first.read_project(), Ok(project()));
+        assert_eq!(second.read_project(), Ok(project()));
+    }
+
+    #[test]
+    fn 読み取り用に開いている間は書き込み用に開けず競合になる() {
+        let dir = TestDir::new("fs_reader_blocks_writer");
+        committed(&dir);
+        // reader を持っている間は共有ロックが続く。drop(reader) で外れる。
+        let reader = FsReader::open(dir.path()).expect("開ける");
+
+        let result = FsStore::open(dir.path());
+
+        assert!(matches!(result, Err(Error::Conflict(_))));
+        drop(reader);
+        assert!(FsStore::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn 書き込み用に開いている間は読み取り用に開けず競合になる() {
+        let dir = TestDir::new("fs_reader_blocked_by_writer");
+        committed(&dir);
+        // writer を持っている間は排他ロックが続く。
+        let writer = FsStore::open(dir.path()).expect("開ける");
+
+        let result = FsReader::open(dir.path());
+
+        assert!(matches!(result, Err(Error::Conflict(_))));
+        drop(writer);
+        assert!(FsReader::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    // .paint はあるが lock だけ消えた状態。読み取り用は、書く側のように作り直さず、失敗する（読むだけの paint が .paint の中を書き換えない）。
+    fn lock_が無ければ読み取り用は作らずに対象なしで失敗する() {
+        let dir = TestDir::new("fs_reader_no_lock");
+        committed(&dir);
+        fs::remove_file(dir.path().join(".paint/lock")).expect("消せる");
+
+        let result = FsReader::open(dir.path());
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(!dir.path().join(".paint/lock").exists());
+    }
+
+    #[test]
+    fn paint_が無ければ読み取り用にも開けず対象なしになる() {
+        let dir = TestDir::new("fs_reader_missing");
+
+        let result = FsReader::open(dir.path());
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
     }
 
     #[test]
