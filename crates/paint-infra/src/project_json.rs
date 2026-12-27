@@ -280,7 +280,10 @@ fn parse_checkpoints(value: &Value) -> Result<Vec<Checkpoint>, Error> {
         .iter()
         .map(parse_checkpoint)
         .collect::<Result<Vec<_>, _>>()?;
+    // 同じ番号が 2 つあれば、どちらを戻すか決められない。BTreeSet は、重ならない値の集まりで、insert は新しい値のときだけ true。
+    // 文字ではなく番号（checkpoint_number）で見る。cp-1 と cp-0001 は、書き方が違っても同じ番号なので重なり。
     let mut seen = BTreeSet::new();
+    // all は、全部が新しい番号のときだけ true。! で反転して、重なりがあれば断る（has_duplicate_id と同じ考え方）。
     if !checkpoints
         .iter()
         .all(|checkpoint| seen.insert(checkpoint_number(&checkpoint.id)))
@@ -1232,6 +1235,7 @@ mod tests {
             item
         };
         let overlapping = [
+            // cp-0001 と cp-1 は、同じ番号 1。
             json!([renamed("cp-0001"), renamed("cp-1")]),
             json!([renamed("cp-1"), renamed("cp-00001")]),
         ];
