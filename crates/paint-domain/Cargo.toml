@@ -1,4 +1,4 @@
-# 設定は paint-cli/Cargo.toml と同じ。[dependencies] が無い = 自作のほかのクレートには依存しない。
+# 設定は paint-cli/Cargo.toml と同じ。自作のほかのクレートには依存しない（[dependencies] にあるのは、外部の blake3 と libm だけ）。
 [package]
 name = "paint-domain"
 edition.workspace = true
@@ -11,3 +11,5 @@ workspace = true
 [dependencies]
 # blake3 は画素のハッシュを計算するだけ（ファイルにも時刻にも触れない）なので、計算だけの paint-domain に置いてよい。
 blake3.workspace = true
+# libm は拡大・縮小の重み（sin）と色の変換（べき乗）を、環境によらず同じ結果で計算するために入れた（std の f32/f64 の関数は clippy.toml で禁止している）。
+libm.workspace = true
