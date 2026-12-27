@@ -3410,3 +3410,200 @@ fn 次の範囲の番号が使われた番号以下の_project_json_は終了コ
     assert_eq!(error_json(&output)["error"]["kind"], "internal");
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
+
+// ここから checkpoint の E2E。見本の画像（4×3）に、範囲 r1 を足した状態から始める。
+
+#[test]
+// 名前つきで残すと、標準出力に JSON を 1 行だけ出す。画像は変わらないので、blob は増えない。project_revision は init の 1、region add の 2 から 3 に上がる。
+fn checkpoint_は名前つきで残して_json_を1行だけ出す() {
+    let dir = Workdir::new("cp_ok");
+    init_with_region(&dir);
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&["checkpoint", "下書き"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "checkpoint");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["checkpoint_id"], "cp-0001");
+    assert_eq!(line["name"], "下書き");
+    assert_eq!(line["blob"], before["image"]["blob"]);
+    assert_eq!(line["project_revision"], 3);
+    assert_eq!(blob_names(&dir), blobs_before);
+}
+
+#[test]
+// project.json には、残した時点の画像・範囲・版・通し番号が入る。画像と範囲と次の範囲の番号は、そのまま。ログには checkpoint の行（id・名前・画像・通し番号）が増える。
+fn checkpoint_は_project_json_とログに残した状態を書く() {
+    let dir = Workdir::new("cp_files");
+    init_with_region(&dir);
+    let before = dir.read_json(".paint/project.json");
+
+    dir.paint(&["checkpoint", "下書き"]);
+
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 3);
+    assert_eq!(project["last_seq"], 3);
+    assert_eq!(project["image"], before["image"]);
+    assert_eq!(project["regions"], before["regions"]);
+    assert_eq!(project["next_region"], 2);
+    let checkpoint = &project["checkpoints"][0];
+    assert_eq!(checkpoint["id"], "cp-0001");
+    assert_eq!(checkpoint["name"], "下書き");
+    assert_eq!(checkpoint["image"], before["image"]);
+    assert_eq!(checkpoint["regions"], before["regions"]);
+    assert_eq!(checkpoint["project_revision"], 3);
+    assert_eq!(checkpoint["seq"], 3);
+    assert_eq!(checkpoint["restored_from"], serde_json::Value::Null);
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[3]["seq"], 3);
+    assert_eq!(lines[3]["op"], "checkpoint");
+    assert_eq!(lines[3]["id"], "cp-0001");
+    assert_eq!(lines[3]["name"], "下書き");
+    assert_eq!(lines[3]["image"], before["image"]);
+}
+
+#[test]
+// 名前なしでも残せる（name は null）。続けて残すと id が増え、前のチェックポイントも残る。画素は 1 つも変わらない。
+fn checkpoint_を重ねると_id_が増えて前のも残り画素は変わらない() {
+    let dir = Workdir::new("cp_twice");
+    init_with_region(&dir);
+    let pixels = exported_pixels(&dir);
+
+    dir.paint(&["checkpoint", "一つめ"]);
+    let second = dir.paint(&["checkpoint"]);
+
+    let line = stdout_json(&second);
+    assert_eq!(line["checkpoint_id"], "cp-0002");
+    assert_eq!(line["name"], serde_json::Value::Null);
+    let project = dir.read_json(".paint/project.json");
+    let ids: Vec<&str> = project["checkpoints"]
+        .as_array()
+        .expect("配列")
+        .iter()
+        .map(|checkpoint| checkpoint["id"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(ids, ["cp-0001", "cp-0002"]);
+    assert_eq!(project["checkpoints"][0]["name"], "一つめ");
+    assert_eq!(exported_pixels(&dir), pixels);
+}
+
+#[test]
+// --dry-run は、実ファイルを 1 バイトも変えない。出すのは、次の id と、画像全体の bbox とタイルの数だけ。
+fn checkpoint_の_dry_run_は何も書かず次の_id_と画像全体の範囲だけ出す() {
+    let dir = Workdir::new("cp_dry");
+    init_with_region(&dir);
+    dir.paint(&["checkpoint"]);
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&["checkpoint", "x", "--dry-run"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "checkpoint");
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(line["checkpoint_id"], "cp-0002");
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 0, "y": 0, "w": 4, "h": 3})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert!(line.get("blob").is_none());
+    assert!(line.get("project_revision").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// checkpoints も next_region も無い古い project.json でも、読めて checkpoint できる。次の範囲の番号は、使われた番号の最大（r1）の次になる。
+fn 古い_project_json_でも_checkpoint_と次の範囲の_id_が決まる() {
+    let dir = Workdir::new("cp_old_format");
+    init_with_region(&dir);
+    let mut project = dir.read_json(".paint/project.json");
+    let object = project.as_object_mut().expect("オブジェクト");
+    object.remove("checkpoints");
+    object.remove("next_region");
+    fs::write(dir.file(".paint/project.json"), project.to_string()).expect("書ける");
+
+    let output = dir.paint(&["checkpoint"]);
+    let added = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_json(&output)["checkpoint_id"], "cp-0001");
+    assert_eq!(stdout_json(&added)["region_id"], "r2");
+    assert_eq!(dir.read_json(".paint/project.json")["next_region"], 3);
+}
+
+#[test]
+// 期待する版が違えば終了コード 4 で何も書かない（dry-run も同じ）。合えば残せる。
+fn checkpoint_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("cp_revision");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec!["checkpoint", "--expected-revision", "1"];
+        args.extend_from_slice(extra);
+
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(4), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let ok = dir.paint(&["checkpoint", "--expected-revision", "2"]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert_eq!(dir.read_json(".paint/project.json")["project_revision"], 3);
+}
+
+#[test]
+// プロジェクトが無ければ 3（.paint は作らない）、書く側がロックを持っていれば 4、名前が不正なら 2。どれも何も書かない。
+fn checkpoint_は_paint_が無い_ロック中_名前の誤りを断る() {
+    let empty = Workdir::new("cp_no_project");
+    assert_eq!(empty.paint(&["checkpoint"]).status.code(), Some(3));
+    assert!(!empty.file(".paint").exists());
+
+    let dir = Workdir::new("cp_locked");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    let long = "あ".repeat(101);
+    for name in ["", " ", "a\nb", long.as_str()] {
+        let output = dir.paint(&["checkpoint", name]);
+
+        assert_eq!(output.status.code(), Some(2), "{name:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+    let locked = dir.paint(&["checkpoint"]);
+    assert_eq!(locked.status.code(), Some(4));
+    assert_eq!(error_json(&locked)["error"]["kind"], "conflict");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 余計な位置の引数と、知らない引数は、終了コード 2（usage）。
+fn checkpoint_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("cp_bad_args");
+    init_with_region(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for args in [
+        &["checkpoint", "a", "b"][..],
+        &["checkpoint", "--bogus"][..],
+        &["checkpoint", "--expected-revision", "x"][..],
+    ] {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "usage");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}

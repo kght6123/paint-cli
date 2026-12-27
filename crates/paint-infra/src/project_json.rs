@@ -8,7 +8,7 @@ use paint_usecase::store::{
 };
 // format_color は、色を小文字の #rrggbbaa にする（paint-usecase が paint-domain から再公開したもの）。
 // Place は、paint-usecase が paint-domain から再公開したもの（infra は domain に直接つながらない）。MAX_FEATHER は、feather の上限（project.json を読むときの確かめに使う）。
-use paint_usecase::{MAX_FEATHER, Place, Point, format_color};
+use paint_usecase::{MAX_FEATHER, Place, Point, Rgba, format_color};
 // BTreeSet は、重ならない値の集まり（標準ライブラリ）。
 use std::collections::BTreeSet;
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
@@ -18,21 +18,21 @@ use serde_json::{Value, json};
 /// ログの1行を JSON にする。先頭の "type" は、ヘッダ（header）か操作（op）かの印。
 pub fn log_line_json(line: &LogLine) -> Value {
     match line {
+        // Checkpoint の行は、長いので別の関数（checkpoint_log_json）に分ける。
+        LogLine::Checkpoint {
+            id,
+            image,
+            name,
+            seq,
+        } => checkpoint_log_json(id, image, name.as_deref(), *seq),
         // Fill { 名前, ... } のように、名前つきの値を取り出す。名前は、そのまま変数になる（Header も同じ）。
+        // fill の行も別の関数（fill_log_json）に分ける。color は借りた値（&[u8; 4]）なので、* で値を取り出して渡す。
         LogLine::Fill {
             color,
             image,
             region,
             seq,
-        } => json!({
-            "type": "op",
-            "seq": seq,
-            "op": "fill",
-            "region": region,
-            // color は借りた値（&[u8; 4]）なので、* で値を取り出して渡す。format_color は、小文字の #rrggbbaa の文字にする。
-            "color": format_color(*color),
-            "image": image_json(image),
-        }),
+        } => fill_log_json(*color, image, region, *seq),
         LogLine::Header {
             app_version,
             format,
@@ -58,21 +58,13 @@ pub fn log_line_json(line: &LogLine) -> Value {
             seq,
             source,
         } => patch_external_json(image, *place, region, *seq, source),
+        // patch_self の行も別の関数（patch_self_log_json）に分ける。offset は Copy の組なので、* で値を取り出す。
         LogLine::PatchSelf {
             image,
             offset,
             region,
             seq,
-        } => json!({
-            "type": "op",
-            "seq": seq,
-            // ログの op の名前。リプレイ（apply）が、この名前で操作を見分ける。
-            "op": "patch_self",
-            "region": region,
-            // offset は組なので、JSON の配列 [dx, dy] にする。
-            "offset": [offset.0, offset.1],
-            "image": image_json(image),
-        }),
+        } => patch_self_log_json(image, *offset, region, *seq),
         // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
         LogLine::RegionAdd { region, seq } => json!({
             "type": "op",
@@ -442,6 +434,44 @@ fn parse_point(point: &Value) -> Result<Point, Error> {
     }
     // ここまで来たら、点の形が違う。
     Err(missing("regions[].polygon の点"))
+}
+
+// fill の行。format_color は、小文字の #rrggbbaa の文字にする。
+fn fill_log_json(color: Rgba, image: &ImageRef, region: &str, seq: u64) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "fill",
+        "region": region,
+        "color": format_color(color),
+        "image": image_json(image),
+    })
+}
+
+// patch_self の行。offset は組なので、JSON の配列 [dx, dy] にする。
+fn patch_self_log_json(image: &ImageRef, offset: (i32, i32), region: &str, seq: u64) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        // ログの op の名前。リプレイ（apply）が、この名前で操作を見分ける。
+        "op": "patch_self",
+        "region": region,
+        "offset": [offset.0, offset.1],
+        "image": image_json(image),
+    })
+}
+
+// checkpoint の行。名前は付けなければ null。画像は、そのとき残した画像（リプレイで同じ画像になったかを確かめる）。
+// match の中に json! を書くと log_line_json が長くなりすぎる（clippy の too_many_lines）ので、別の関数にした。
+fn checkpoint_log_json(id: &str, image: &ImageRef, name: Option<&str>, seq: u64) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "checkpoint",
+        "id": id,
+        "name": name,
+        "image": image_json(image),
+    })
 }
 
 // チェックポイント 1 つ分の JSON。名前と戻し元は、無ければ null。画像と範囲は、残した時点のもの。
@@ -1057,6 +1087,31 @@ mod tests {
             ..sample_project()
         };
         project_json(&project)
+    }
+
+    #[test]
+    fn checkpoint_の行は_id_と名前とそのときの画像と通し番号を持つ() {
+        let named = LogLine::Checkpoint {
+            id: "cp-0003".to_string(),
+            image: image(),
+            name: Some("下書き".to_string()),
+            seq: 9,
+        };
+        let unnamed = LogLine::Checkpoint {
+            id: "cp-0004".to_string(),
+            image: image(),
+            name: None,
+            seq: 10,
+        };
+
+        assert_eq!(
+            log_line_json(&named),
+            json!({
+                "type": "op", "seq": 9, "op": "checkpoint", "id": "cp-0003", "name": "下書き",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+        assert_eq!(log_line_json(&unnamed)["name"], json!(null));
     }
 
     #[test]

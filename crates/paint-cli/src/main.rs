@@ -10,6 +10,8 @@ use failure::Failure;
 // RegionAdd は、region add のユースケースへ渡す頼み方の型。
 // Rgba は、色（赤・緑・青・透明度の 4 バイト）。--color を読んだ結果の型。
 use paint_usecase::Rgba;
+// CheckpointRequest は、checkpoint のユースケースへ渡す頼み方の型。
+use paint_usecase::checkpoint::CheckpointRequest;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
 // PatchSelf は、patch --from self のユースケースへ渡す頼み方の型。
@@ -37,8 +39,10 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch がある。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch・checkpoint がある。
 enum Command {
+    // Checkpoint は、いまの状態を新しい id（cp-0001 の形）で残す。引数は CheckpointArgs にまとめる。
+    Checkpoint(CheckpointArgs),
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
         out: PathBuf,
@@ -89,6 +93,17 @@ enum Command {
         #[arg(long)]
         scale: f64,
     },
+}
+
+// checkpoint の引数。名前は、位置で受け取る（paint checkpoint 下書き。付けなくてもよい）。
+#[derive(Args)]
+struct CheckpointArgs {
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    // Option<String> は、付けなければ None。
+    name: Option<String>,
 }
 
 // patch の引数。--from self は、画像の中の別の場所（コピー先 + --offset dx,dy）から写す。-3,4 のように - で始まる値も受け取る。
@@ -178,6 +193,8 @@ fn run() -> Result<(), Failure> {
     match parsed {
         // match の中に match を入れて、サブコマンドごとの処理を呼ぶ。コマンドを足すときは、ここに腕を足す。
         Ok(cli) => match cli.command {
+            // run の長さを抑えるため、checkpoint の分岐は run_checkpoint に分けた。
+            Command::Checkpoint(args) => run_checkpoint(args),
             Command::Export { out } => commands::run_export(&out),
             // 取り出した値から Fill を作って渡す。dry_run は、Fill には入れず、run_fill の別の引数にする。
             Command::Fill {
@@ -283,4 +300,15 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
             "--from self には、--offset が要ります（--path と --place は使えません）".to_string(),
         )),
     }
+}
+
+// checkpoint の引数を、ユースケースの頼み方（CheckpointRequest）にして呼ぶ。dry_run は、頼み方には入れず、別の引数にする。
+fn run_checkpoint(args: CheckpointArgs) -> Result<(), Failure> {
+    commands::run_checkpoint(
+        &CheckpointRequest {
+            expected_revision: args.expected_revision,
+            name: args.name,
+        },
+        args.dry_run,
+    )
 }
