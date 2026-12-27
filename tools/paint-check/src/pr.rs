@@ -288,7 +288,7 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
 
 // PR が大きすぎないか。
 fn size_finding(git: &Git) -> io::Result<Option<Finding>> {
-    let added = count_added(git, &git.diff(&["-U0"])?)?;
+    let added = count_added(git, &git.diff(&["-U0"])?);
 
     Ok((added > MAX_ADDED_LINES).then(|| Finding {
         message: format!(
@@ -403,35 +403,41 @@ fn criteria_lines(text: &str) -> Vec<String> {
 }
 
 // -U0 の差分から、数える対象の追加行を数える。+++ b/パス の行でファイル名を覚え、@@ の行で行番号を覚え、+ で始まる行を数える。
-fn count_added(git: &Git, diff: &str) -> io::Result<usize> {
+fn count_added(git: &Git, diff: &str) -> usize {
     let mut path = "";
     let mut inline_tests = Vec::new();
+    let mut in_hunk = false;
     let mut number = 0;
     let mut added = 0;
 
     for line in diff.lines() {
-        if let Some(name) = line.strip_prefix("+++ b/") {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if line.starts_with("@@") {
+            in_hunk = true;
+            number = hunk_start(line);
+        } else if in_hunk {
+            if let Some(text) = line.strip_prefix('+') {
+                let inline = inline_tests
+                    .iter()
+                    .any(|&(first, last)| (first..=last).contains(&number));
+
+                if is_counted(path, text) && !inline {
+                    added += 1;
+                }
+                number += 1;
+            }
+        } else if let Some(name) = line.strip_prefix("+++ b/") {
             path = name;
-            inline_tests = inline_test_ranges(git, name)?;
+            inline_tests = inline_test_ranges(git, name);
         // " や制御文字を含む名前は、git が "b/..." の形で引用符に包む。読み解かず、パス不明（空）にして、追加行をすべて数える（見逃さない側に倒す）。
         } else if line.starts_with("+++ \"") {
             path = "";
             inline_tests = Vec::new();
-        } else if line.starts_with("@@") {
-            number = hunk_start(line);
-        } else if let Some(text) = line.strip_prefix('+') {
-            let inline = inline_tests
-                .iter()
-                .any(|&(first, last)| (first..=last).contains(&number));
-
-            if !line.starts_with("+++") && is_counted(path, text) && !inline {
-                added += 1;
-            }
-            number += 1;
         }
     }
 
-    Ok(added)
+    added
 }
 
 // @@ -古い,行数 +新しい,行数 @@ の、新しい側の最初の行番号。読めなければ 0。
@@ -446,17 +452,19 @@ fn hunk_start(header: &str) -> usize {
 }
 
 // HEAD の .rs の中で、#[cfg(test)] が付いた項目の行の範囲（最初の行, 最後の行）。.rs でなければ、構文として読めなければ、空（すべて数える側に倒す）。
-fn inline_test_ranges(git: &Git, path: &str) -> io::Result<Vec<(usize, usize)>> {
+fn inline_test_ranges(git: &Git, path: &str) -> Vec<(usize, usize)> {
     if !path.ends_with(".rs") {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let mut finder = TestRanges::default();
 
-    if let Ok(syntax) = parse_file(&git.show("HEAD", path)?) {
+    if let Ok(text) = git.show("HEAD", path)
+        && let Ok(syntax) = parse_file(&text)
+    {
         finder.visit_file(&syntax);
     }
 
-    Ok(finder.ranges)
+    finder.ranges
 }
 
 // 数える行か。tests/ と docs/・Cargo.lock・.md・.json のファイルは数えない。空行と、コメントだけの行（.rs は //、ほかは #）も数えない。

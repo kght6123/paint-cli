@@ -396,6 +396,70 @@ fn 構文として読めない_rs_は全部数える() {
 }
 
 #[test]
+fn 追加行が_b_パスで始まっても見出しと取り違えず数える() {
+    let head = format!("++ b/tests/x.rs\n{}", lines(301, "fn f() {}"));
+
+    assert_eq!(size_labels("fake-header", &head), ["allow-large-pr"]);
+}
+
+#[test]
+fn utf_8_でない_rs_があっても止まらず数える() {
+    let repo = TempRepo::new(
+        "non-utf8",
+        &[("a.txt", "1\n")],
+        &[("src/big.rs", &lines(301, "fn f() {}"))],
+    );
+    let bytes = b"// \xff\xfe\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+    fs::write(repo.path().join("src/latin.rs"), bytes)
+        .unwrap_or_else(|error| panic!("書けません: {error}"));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "bytes"]);
+
+    assert_eq!(labels_of(&run(&repo, &[])), ["allow-large-pr"]);
+}
+
+#[test]
+fn utf_8_でない名前の_rs_があっても止まらず数える() {
+    use std::ffi::OsStr;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Stdio;
+
+    let repo = TempRepo::new(
+        "non-utf8-name",
+        &[("a.txt", "1\n")],
+        &[("src/big.rs", &lines(301, "fn f() {}"))],
+    );
+    let mut hash = Command::new("git")
+        .current_dir(repo.path())
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("git を動かせません: {error}"));
+    hash.stdin
+        .take()
+        .unwrap_or_else(|| panic!("stdin がありません"))
+        .write_all(b"fn t() {}\n")
+        .unwrap_or_else(|error| panic!("書けません: {error}"));
+    let output = hash
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("待てません: {error}"));
+    let blob = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let status = Command::new("git")
+        .current_dir(repo.path())
+        .args(["update-index", "--add", "--cacheinfo", "100644"])
+        .arg(&blob)
+        .arg(OsStr::from_bytes(b"src/\xff.rs"))
+        .status()
+        .unwrap_or_else(|error| panic!("git を動かせません: {error}"));
+    assert!(status.success());
+    repo.git(&["commit", "-q", "-m", "name"]);
+
+    assert_eq!(labels_of(&run(&repo, &[])), ["allow-large-pr"]);
+}
+
+#[test]
 // allow-large-pr があれば通る。
 fn 大きい_pr_はラベルで通る() {
     let repo = TempRepo::new(
