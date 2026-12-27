@@ -23,6 +23,7 @@ use paint_usecase::patch::{
 };
 use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
+use paint_usecase::rollback::{RollbackRequest, rollback, rollback_preview};
 use paint_usecase::store::Project;
 use paint_usecase::view::{ViewRequest, view};
 // Place は、貼る長方形（paint-usecase が再公開したもの）。
@@ -570,6 +571,50 @@ fn run_checkpoint_write(request: &CheckpointRequest) -> Result<(), Failure> {
     Ok(())
 }
 
+/// paint rollback <cp_id> [--dry-run] [--expected-revision N]: 指定したチェックポイントの状態（画像と範囲の一覧）へ戻して、戻した状態を新しい id（cp-0001 の形）で残す。既存のチェックポイントは消さない。
+/// --dry-run は、何も書かずに、新しい id と、影響する範囲（画像の全体の bbox と触れるタイルの数）だけを返す。
+/// # Errors
+/// .paint かチェックポイントか、その blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の中身がハッシュと合わない（5）、読めない・書けない（1）。
+pub fn run_rollback(request: &RollbackRequest, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_rollback_preview(request)
+    } else {
+        run_rollback_write(request)
+    }
+}
+
+// --dry-run。読む側（FsReader、共有ロック）で開く。
+fn run_rollback_preview(request: &RollbackRequest) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let planned = rollback_preview(&store, request)?;
+    println!("{}", rollback_planned_line(&planned, &request.checkpoint));
+    Ok(())
+}
+
+fn run_rollback_write(request: &RollbackRequest) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let saved = rollback(&mut store, request)?;
+    println!("{}", rollback_line(&saved, &request.checkpoint));
+    Ok(())
+}
+
+fn rollback_planned_line(planned: &Planned, restored_from: &str) -> Value {
+    let mut line = planned_line(planned, "rollback");
+    line["restored_from"] = json!(restored_from);
+    line
+}
+
+fn rollback_line(saved: &Saved, restored_from: &str) -> Value {
+    json!({
+        "command": "rollback",
+        "dry_run": false,
+        "checkpoint_id": saved.id,
+        "restored_from": restored_from,
+        "blob": saved.blob,
+        "project_revision": saved.project_revision,
+    })
+}
+
 // dry-run の結果の 1 行（checkpoint と rollback で共通）。region add の dry-run と同じ形に、新しい id（checkpoint_id）を足す。
 fn planned_line(planned: &Planned, command: &str) -> Value {
     let mut line = region_preview_line(&planned.preview, command);
@@ -631,7 +676,7 @@ mod tests {
         Polygon, external_input_bytes, fill_line, init_line, max_input_bytes, parse_bbox,
         parse_offset, parse_place, parse_point, parse_polygon, parse_rgba, parse_sampling,
         patch_external_line, patch_self_line, pick_line, planned_line, region_added_line,
-        region_preview_line, round6, saved_line,
+        region_preview_line, rollback_line, rollback_planned_line, round6, saved_line,
     };
     use paint_usecase::Picked;
     use paint_usecase::fill::{Fill, Filled};
@@ -921,6 +966,48 @@ mod tests {
             })
         );
         assert_eq!(unnamed["name"], json!(null));
+    }
+
+    #[test]
+    fn rollback_の_dry_run_の行は新しい_id_と戻し元と_bbox_とタイルの数を持つ() {
+        let planned = Planned {
+            id: "cp-0004".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+        };
+
+        let line = rollback_planned_line(&planned, "cp-0001");
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "rollback", "dry_run": true, "checkpoint_id": "cp-0004",
+                "restored_from": "cp-0001",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3
+            })
+        );
+    }
+
+    #[test]
+    fn rollback_の結果の行は新しい_id_と戻し元と_blob_と版を持つ() {
+        let saved = Saved {
+            blob: "abc".to_string(),
+            id: "cp-0005".to_string(),
+            project_revision: 9,
+        };
+
+        let line = rollback_line(&saved, "cp-0002");
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "rollback", "dry_run": false, "checkpoint_id": "cp-0005",
+                "restored_from": "cp-0002", "blob": "abc", "project_revision": 9
+            })
+        );
     }
 
     #[test]

@@ -73,6 +73,12 @@ pub fn log_line_json(line: &LogLine) -> Value {
             // 範囲の JSON は、project.json と同じ形（region_json）にする。
             "region": region_json(region),
         }),
+        LogLine::Rollback {
+            id,
+            image,
+            restored_from,
+            seq,
+        } => rollback_log_json(id, image, restored_from, *seq),
     }
 }
 
@@ -469,6 +475,17 @@ fn checkpoint_log_json(id: &str, image: &ImageRef, name: Option<&str>, seq: u64)
         "op": "checkpoint",
         "id": id,
         "name": name,
+        "image": image_json(image),
+    })
+}
+
+fn rollback_log_json(id: &str, image: &ImageRef, restored_from: &str, seq: u64) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "rollback",
+        "id": id,
+        "restored_from": restored_from,
         "image": image_json(image),
     })
 }
@@ -1111,6 +1128,25 @@ mod tests {
             })
         );
         assert_eq!(log_line_json(&unnamed)["name"], json!(null));
+    }
+
+    #[test]
+    fn rollback_の行は新しい_id_と戻し元と戻した画像と通し番号を持つ() {
+        let line = LogLine::Rollback {
+            id: "cp-0005".to_string(),
+            image: image(),
+            restored_from: "cp-0002".to_string(),
+            seq: 11,
+        };
+
+        assert_eq!(
+            log_line_json(&line),
+            json!({
+                "type": "op", "seq": 11, "op": "rollback", "id": "cp-0005",
+                "restored_from": "cp-0002",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
     }
 
     #[test]

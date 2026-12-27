@@ -3607,3 +3607,258 @@ fn checkpoint_の引数の誤りは終了コード2で何も書かない() {
     }
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
+
+fn init_with_two_checkpoints(dir: &Workdir) {
+    init_with_region(dir);
+    for args in [
+        &["checkpoint", "最初"][..],
+        &["region", "add", "--polygon", SQUARE, "--feather", "0"][..],
+        &["fill", "--region", "r1", "--color", "#ff0000"][..],
+        &["checkpoint", "塗ったあと"][..],
+    ] {
+        assert_eq!(dir.paint(args).status.code(), Some(0), "{args:?}");
+    }
+}
+
+#[test]
+fn rollback_は画像を戻し先と同じにして_json_を1行だけ出す() {
+    let dir = Workdir::new("rb_ok");
+    init_with_region(&dir);
+    dir.paint(&["checkpoint", "最初"]);
+    let pixels = exported_pixels(&dir);
+    dir.paint(&["fill", "--region", "r1", "--color", "#ff0000"]);
+    let blobs = blob_names(&dir);
+    assert_ne!(exported_pixels(&dir), pixels);
+
+    let output = dir.paint(&["rollback", "cp-0001"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "rollback");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["checkpoint_id"], "cp-0002");
+    assert_eq!(line["restored_from"], "cp-0001");
+    assert_eq!(line["project_revision"], 5);
+    assert_eq!(
+        line["blob"],
+        dir.read_json(".paint/project.json")["checkpoints"][0]["image"]["blob"]
+    );
+    assert_eq!(exported_pixels(&dir), pixels);
+    assert_eq!(blob_names(&dir), blobs);
+}
+
+#[test]
+fn rollback_は履歴を追記するだけで既存のチェックポイントとログを消さない() {
+    let dir = Workdir::new("rb_append");
+    init_with_two_checkpoints(&dir);
+    let before = dir.read_json(".paint/project.json");
+    let log_before = log_lines(&dir);
+
+    dir.paint(&["rollback", "cp-0001"]);
+
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 7);
+    assert_eq!(project["last_seq"], 7);
+    let checkpoints = project["checkpoints"].as_array().expect("配列");
+    assert_eq!(checkpoints.len(), 3);
+    assert_eq!(
+        checkpoints[..2],
+        before["checkpoints"].as_array().expect("配列")[..]
+    );
+    let restored = &checkpoints[2];
+    assert_eq!(restored["id"], "cp-0003");
+    assert_eq!(restored["restored_from"], "cp-0001");
+    assert_eq!(restored["name"], serde_json::Value::Null);
+    assert_eq!(restored["image"], before["checkpoints"][0]["image"]);
+    assert_eq!(restored["regions"], before["checkpoints"][0]["regions"]);
+    assert_eq!(restored["seq"], 7);
+    assert_eq!(restored["project_revision"], 7);
+    assert_eq!(project["image"], restored["image"]);
+    assert_eq!(project["regions"], restored["regions"]);
+    let log_after = log_lines(&dir);
+    assert_eq!(log_after[..log_before.len()], log_before[..]);
+    assert_eq!(log_after.len(), log_before.len() + 1);
+    let last = &log_after[log_after.len() - 1];
+    assert_eq!(last["op"], "rollback");
+    assert_eq!(last["seq"], 7);
+    assert_eq!(last["id"], "cp-0003");
+    assert_eq!(last["restored_from"], "cp-0001");
+    assert_eq!(last["image"], restored["image"]);
+}
+
+#[test]
+fn rollback_で消えた範囲の_id_はあとから足した範囲に使い回されない() {
+    let dir = Workdir::new("rb_region_id");
+    init_with_two_checkpoints(&dir);
+    dir.paint(&["rollback", "cp-0001"]);
+    let ids = |dir: &Workdir| -> Vec<String> {
+        dir.read_json(".paint/project.json")["regions"]
+            .as_array()
+            .expect("配列")
+            .iter()
+            .map(|region| region["id"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&dir), ["r1"]);
+    assert_eq!(dir.read_json(".paint/project.json")["next_region"], 3);
+
+    let added = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+
+    assert_eq!(stdout_json(&added)["region_id"], "r3");
+    assert_eq!(ids(&dir), ["r1", "r3"]);
+    let fill = dir.paint(&["fill", "--region", "r2", "--color", "#00ff00"]);
+    assert_eq!(fill.status.code(), Some(3));
+    dir.paint(&["rollback", "cp-0002"]);
+    assert_eq!(ids(&dir), ["r1", "r2"]);
+    let again = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+    assert_eq!(stdout_json(&again)["region_id"], "r4");
+}
+
+#[test]
+fn rollback_は何度でも行き来でき_そのたびに新しい_id_が増える() {
+    let dir = Workdir::new("rb_roundtrip");
+    init_with_two_checkpoints(&dir);
+    let painted = exported_pixels(&dir);
+
+    let first = dir.paint(&["rollback", "cp-0001"]);
+    let back = dir.paint(&["rollback", "cp-0002"]);
+
+    assert_eq!(stdout_json(&first)["checkpoint_id"], "cp-0003");
+    assert_eq!(stdout_json(&back)["checkpoint_id"], "cp-0004");
+    assert_eq!(exported_pixels(&dir), painted);
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["checkpoints"][3]["restored_from"], "cp-0002");
+}
+
+#[test]
+fn rollback_の_dry_run_は何も書かず新しい_id_と画像全体の範囲だけ出す() {
+    let dir = Workdir::new("rb_dry");
+    init_with_two_checkpoints(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&["rollback", "cp-0001", "--dry-run"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "rollback");
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(line["checkpoint_id"], "cp-0003");
+    assert_eq!(line["restored_from"], "cp-0001");
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 0, "y": 0, "w": 4, "h": 3})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert!(line.get("blob").is_none());
+    assert!(line.get("project_revision").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn rollback_は無いチェックポイントを終了コード3で何も書かない() {
+    let dir = Workdir::new("rb_unknown");
+    init_with_two_checkpoints(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for id in ["cp-0003", "cp-9999", "r1", "x"] {
+        for extra in [&[][..], &["--dry-run"][..]] {
+            let mut args = vec!["rollback", id];
+            args.extend_from_slice(extra);
+
+            let output = dir.paint(&args);
+
+            assert_eq!(output.status.code(), Some(3), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+            assert_eq!(snapshot(&dir.file(".paint")), before);
+        }
+    }
+}
+
+#[test]
+fn rollback_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("rb_revision");
+    init_with_two_checkpoints(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec!["rollback", "cp-0001", "--expected-revision", "5"];
+        args.extend_from_slice(extra);
+
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(4), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let ok = dir.paint(&["rollback", "cp-0001", "--expected-revision", "6"]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert_eq!(dir.read_json(".paint/project.json")["project_revision"], 7);
+}
+
+#[test]
+fn rollback_は_paint_が無い_ロック中_blob_の欠けと破損を断る() {
+    let empty = Workdir::new("rb_no_project");
+    assert_eq!(empty.paint(&["rollback", "cp-0001"]).status.code(), Some(3));
+    assert!(!empty.file(".paint").exists());
+
+    let dir = Workdir::new("rb_blob");
+    init_with_two_checkpoints(&dir);
+    let project = dir.read_json(".paint/project.json");
+    let blob = dir.file(".paint/blobs").join(
+        project["checkpoints"][0]["image"]["blob"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    assert_ne!(project["checkpoints"][0]["image"], project["image"]);
+    let original = fs::read(&blob).expect("読める");
+    let before = snapshot(&dir.file(".paint"));
+    let mut bytes = original.clone();
+    bytes[0] ^= 1;
+    fs::write(&blob, &bytes).expect("書ける");
+    let broken_before = snapshot(&dir.file(".paint"));
+
+    let broken = dir.paint(&["rollback", "cp-0001"]);
+
+    assert_eq!(broken.status.code(), Some(5));
+    assert_eq!(error_json(&broken)["error"]["kind"], "hash_mismatch");
+    assert_eq!(snapshot(&dir.file(".paint")), broken_before);
+    fs::remove_file(&blob).expect("消せる");
+    let gone_before = snapshot(&dir.file(".paint"));
+
+    let gone = dir.paint(&["rollback", "cp-0001"]);
+
+    assert_eq!(gone.status.code(), Some(3));
+    assert_eq!(snapshot(&dir.file(".paint")), gone_before);
+    fs::write(&blob, &original).expect("書ける");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+    let locked = dir.paint(&["rollback", "cp-0001"]);
+    assert_eq!(locked.status.code(), Some(4));
+    assert_eq!(error_json(&locked)["error"]["kind"], "conflict");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn rollback_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("rb_bad_args");
+    init_with_two_checkpoints(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for args in [
+        &["rollback"][..],
+        &["rollback", "cp-0001", "cp-0002"][..],
+        &["rollback", "cp-0001", "--bogus"][..],
+        &["rollback", "cp-0001", "--expected-revision", "x"][..],
+    ] {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "usage");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}

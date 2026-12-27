@@ -71,6 +71,12 @@ pub enum LogLine {
         region: Region,
         seq: u64,
     },
+    Rollback {
+        id: String,
+        image: ImageRef,
+        restored_from: String,
+        seq: u64,
+    },
 }
 
 // 範囲（region）。id は r1、r2… の順。polygon は閉じた多角形の頂点（画像の座標、f64）、feather はぼかしの σ（画素）。画像は変わらないので、blob は持たない。
