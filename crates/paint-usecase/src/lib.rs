@@ -12,6 +12,7 @@ pub mod export;
 // fill は fill コマンドのユースケース（範囲を単色で塗って、新しい画像にする）。
 pub mod fill;
 pub mod init;
+pub mod op;
 // patch は patch コマンドのユースケース（範囲の窓に、ほかの画素を重ねて、新しい画像にする）。
 pub mod patch;
 // pick は pick コマンドのユースケース（読むだけで、1 画素の色を返す）。

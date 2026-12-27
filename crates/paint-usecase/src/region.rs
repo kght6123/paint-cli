@@ -51,7 +51,7 @@ pub fn region_add(
     // 新しい範囲。id は r の後ろに、いまの番号を付ける。
     let region = Region {
         feather: request.feather,
-        id: format!("r{}", project.next_region),
+        id: region_id(project.next_region),
         polygon: request.polygon.clone(),
     };
     // 結果に入れる id と、ログの行に渡す複製。クロージャが、それぞれ持ち去って使う。
@@ -98,6 +98,10 @@ pub fn region_preview(
 
 // 版を確かめてから、bbox とタイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
 // dry-run と本番の両方が、同じ確かめを通る。
+pub(crate) fn region_id(number: u64) -> String {
+    format!("r{number}")
+}
+
 fn plan(project: &Project, request: &RegionAdd) -> Result<RegionPreview, Error> {
     ensure_expected_revision(project, request.expected_revision)?;
     // 宣言 → 実行 → 戻り値の順を守るため、let の並びは preview に分けた。
