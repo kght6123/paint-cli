@@ -18,8 +18,8 @@ pub const MAX_MASK_PIXELS: i64 = 1 << 25;
 const HIT_COVERAGE: f64 = 0.5;
 // 計算の丸め誤差（1e-16 くらい）で、ちょうど半分の画素を外さないための許し幅。
 const HIT_TOLERANCE: f64 = 1e-9;
-// 面積の 2 倍（や、外積）がこれより小さければ、0 とみなす。面積が 0 で、しかも全部の点が一直線のときだけ、多角形として断る。
-const MIN_DOUBLE_AREA: f64 = 1e-9;
+// 点から直線までの距離がこれ以下（長さが 1 以上なら、長さに比例して広げる）なら、直線の上にあるとみなす。全部の点が一直線のときだけ、多角形として断る。
+const STRAIGHT_TOLERANCE: f64 = 1e-9;
 // 被覆率がこれより小さいときは、足し算の丸め誤差とみなして 0 にそろえる（多角形の外を厳密に 0 にするため）。
 const SNAP: f64 = 1e-9;
 
@@ -513,7 +513,7 @@ fn blur(coverage: &[f64], plan: &Plan, kernel: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-// 多角形を確かめる。一直線に並ぶ点（面積が 0 で、全部の点が同じ直線の上にある）だけを、ZeroArea として断る。面積が 0 でも、8 の字のように左右の輪が打ち消し合うだけの図形は、断らない（輪はそれぞれ塗られる）。
+// 多角形を確かめる。全部の点が同じ直線の上にある（一直線）ときだけ、ZeroArea として断る。面積が 0 でも、8 の字のように左右の輪が打ち消し合うだけの図形や、とげのように行って戻る形は、断らない（8 の字は輪がそれぞれ塗られ、とげは被覆率が全部 0 のマスクになる）。
 // Result<(), RegionError> は、成功なら () （値なし）、失敗なら RegionError。
 fn check(polygon: &[Point]) -> Result<(), RegionError> {
     // len は要素の数。
@@ -534,19 +534,8 @@ fn check(polygon: &[Point]) -> Result<(), RegionError> {
     {
         return Err(RegionError::OutOfRange);
     }
-    // polygon[0] は先頭の点（3 点以上と確かめたので、ある）。Point は Copy なのでコピーされる。
-    let base = polygon[0];
-    // 型を書いた変数。sum() が何の型の合計かを決めるため。
-    let area2: f64 = polygon
-        .iter()
-        // zip は、2 つの並びを組にする。cycle は並びを繰り返す。skip(1) は最初の 1 つを飛ばす。点とその次の点の組が、全部の辺になる（最後は最初に戻る）。
-        .zip(polygon.iter().cycle().skip(1))
-        // (a, b) は、組をその場で分けて受け取る。辺ごとの外積（面積の 2 倍の部分）。
-        .map(|(a, b)| (a.0 - base.0) * (b.1 - base.1) - (b.0 - base.0) * (a.1 - base.1))
-        // sum は、全部を足す。
-        .sum();
-    // 面積がほぼ 0 で、しかも全部の点が一直線の上にあるときだけ断る（&& は「かつ」）。
-    if area2.abs() < MIN_DOUBLE_AREA && is_straight(polygon) {
+    // 全部の点が一直線の上にあるときだけ断る。
+    if is_straight(polygon) {
         return Err(RegionError::ZeroArea);
     }
 
@@ -554,7 +543,7 @@ fn check(polygon: &[Point]) -> Result<(), RegionError> {
     Ok(())
 }
 
-// 全部の点が、1 本の直線の上にあるか（幅が 0 の図形）。最初の点から一番遠い点を選び、その向きと各点の外積（面積の 2 倍）が、どれもほぼ 0 なら一直線。全部が同じ点でも、一直線とみなす。
+// 全部の点が、1 本の直線の上にあるか（幅が 0 の図形）。最初の点から一番遠い点を選び、その向きと各点の外積を、遠い点までの長さで割る（点から直線までの距離）。距離がどれも許容差（STRAIGHT_TOLERANCE、長さに応じて広がる）以下なら一直線。全部が同じ点でも、一直線とみなす。
 fn is_straight(polygon: &[Point]) -> bool {
     // 先頭の点。3 点以上と確かめ済みなので、ある。
     let base = polygon[0];
@@ -573,12 +562,14 @@ fn is_straight(polygon: &[Point]) -> bool {
         .max_by(|a, b| distance(a).total_cmp(&distance(b)))
         // Option を値に直す。無ければ base（点があるので起きない）。
         .unwrap_or(base);
+    // base から far までの長さ（libm::sqrt は平方根。環境によらず同じ結果）。全部が同じ点なら 0。
+    let length = libm::sqrt(distance(&far));
     // all は、全部の要素が条件に合えば true。外積は、base から far への向きと、base から各点への向きの、面積の 2 倍。
     polygon.iter().all(|point| {
         // 外積。一直線なら 0。
         let cross = (far.0 - base.0) * (point.1 - base.1) - (point.0 - base.0) * (far.1 - base.1);
-        // ほぼ 0 か。ブロックの最後の式なので、これがクロージャの結果（bool）。
-        cross.abs() < MIN_DOUBLE_AREA
+        // 外積を length で割ると、点から直線までの距離。それが STRAIGHT_TOLERANCE（長さが 1 以上なら、長さに比例して広げる）以下なら、一直線の上とみなす。外積のまま比べると、座標が大きいほど、丸め誤差で一直線なのに外れてしまう。length が 0 なら cross も 0 なので、<= で比べて、全部同じ点を一直線にする。
+        cross.abs() <= STRAIGHT_TOLERANCE * length * length.max(1.0)
     })
 }
 
@@ -987,6 +978,61 @@ mod tests {
         assert!(is_hit(mask.get(0, 2)) && is_hit(mask.get(6, 3)));
         // 向きを逆にしても同じ。
         assert_eq!(mask, reversed);
+    }
+
+    #[test]
+    fn 座標が大きくても一直線なら断る() {
+        // 小数の 5 点を 1e7 倍と 1e8 倍にする。丸め誤差で、外積は 0 ではなくなる（1e7 倍で約 0.016、1e8 倍で 2）。点から直線までの距離は、どちらも 1e-9 の相対の許容差の内側。座標は上限（1e9）の内側。
+        // 倍率を 1 つずつ。
+        for scale in [1.0, 1e3, 1e7, 1e8] {
+            // 5 点の配列を、1 つずつ借りて（iter）、
+            let line: Vec<(f64, f64)> = [(0.1, 0.3), (0.7, 2.1), (1.3, 3.9), (0.37, 1.11)]
+                .iter()
+                // x と y に倍率を掛け、
+                .map(|point| (point.0 * scale, point.1 * scale))
+                // Vec にまとめる。
+                .collect();
+
+            // 10×10 の画像に対して作る（画像の外でも、多角形の確かめは先にする）。
+            let result = coverage_mask(&line, 10, 10);
+
+            // 一直線なので ZeroArea。失敗したときは倍率を表示する。
+            assert_eq!(result, Err(RegionError::ZeroArea), "{scale}");
+        }
+    }
+
+    #[test]
+    fn 一直線に近くても幅があれば断らない() {
+        // 長さ 100 の底辺と、直線から 0.001 離れた点（距離が 1e-9 ×長さ 100 より大きい）。細い三角形だが、一直線ではない。
+        // 細い三角形。
+        let thin = vec![(0.0, 0.0), (100.0, 0.0), (50.0, 0.001)];
+        // 座標が大きいときも同じ。長さ 1e8 の底辺と、直線から 1 離れた点（許容差 1e-9 × 1e8 = 0.1 より大きい）。
+        // 1e8 は 10 の 8 乗。大きな三角形。
+        let big = vec![(0.0, 0.0), (1e8, 0.0), (5e7, 1.0)];
+
+        // 断られずに作れる。
+        assert!(coverage_mask(&thin, 200, 10).is_ok());
+        // 大きな三角形も、断られない。
+        assert!(coverage_mask(&big, 10, 10).is_ok());
+    }
+
+    #[test]
+    fn 面積が_0_のとげは断らず被覆率が全部_0_のマスクになる() {
+        // 底辺 (0,0)-(4,0) から、(4,1) へ伸びて、(4,0) へ戻るとげ。点は一直線ではないが、囲む面積は 0（行きと帰りが打ち消し合う）。断らず、画像の中は全部 0 になる。断らない理由は、被覆が全部 0 になる入力は、逆向きに重なる図形のように、打ち消し合いの規則（向きが逆の重なりは 0）で正しく作れるものもあり、被覆が全部 0 であることだけでは誤りと決められないから（画像の外にある図形が、範囲なしになるのも同じ）。
+        // とげの形の点。
+        let spike = vec![(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (4.0, 0.0)];
+
+        // 作れる（断られない）。
+        let mask = coverage_mask(&spike, 10, 10).expect("作れる");
+
+        // 画像の全部の画素を見る。
+        for y in 0..10 {
+            // 横も同じ。
+            for x in 0..10 {
+                // どの画素も被覆率 0。
+                assert_eq!(mask.get(x, y), 0.0, "({x}, {y})");
+            }
+        }
     }
 
     #[test]
