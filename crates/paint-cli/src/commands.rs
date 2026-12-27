@@ -120,7 +120,7 @@ pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
     }
 }
 
-// 数字だけの文字（空・符号・空白・小数点を含まない）を u32 にする。u32 に入りきらない大きさは None。
+// 数字だけの文字（空・符号・空白・小数点を含まない）を u32 にする。先頭の 0 は許す（007 は 7）。u32 に入りきらない大きさは None。
 fn parse_digits(part: &str) -> Option<u32> {
     if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -201,6 +201,7 @@ mod tests {
     }
 
     #[test]
+    // 007 は 7 として読む（エラー文の「0以上の整数」に合わせる。桁数で断る理由は無い）。
     fn 先頭の0があっても数として読める() {
         assert_eq!(
             parse_bbox("007,01,0,000"),

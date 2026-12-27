@@ -1026,6 +1026,7 @@ fn blob_が壊れていれば_view_は終了コード5で何も書かない() {
 }
 
 #[test]
+// project.json はあるが blob が消えているときは、見つからない（3）。export と同じ。画像を読めないので、views も作らない。
 fn blob_が無ければ_view_は終了コード3で何も書かない() {
     let dir = Workdir::new("view_missing_blob");
     let init = init_sample(&dir, &sample_pixels());
