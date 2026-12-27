@@ -12,6 +12,7 @@ use failure::Failure;
 use paint_usecase::Rgba;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
+// PatchSelf は、patch --from self のユースケースへ渡す頼み方の型。
 use paint_usecase::patch::PatchSelf;
 use paint_usecase::region::RegionAdd;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
@@ -60,6 +61,7 @@ enum Command {
         #[arg(long)]
         from: PathBuf,
     },
+    // Patch は、範囲の窓に、ほかの画素を重ねる。引数が多いので、PatchArgs にまとめる。
     Patch(PatchArgs),
     // Pick は、画像の 1 画素の色を sRGB・線形・OKLab で返す。位置で受け取る引数 x,y（paint pick 3,4）。
     Pick {
@@ -88,23 +90,32 @@ enum Command {
     },
 }
 
+// patch の引数。--from self は、画像の中の別の場所（コピー先 + --offset dx,dy）から写す。-3,4 のように - で始まる値も受け取る。
 #[derive(Args)]
+// Patch の引数をまとめた構造体。derive(Args) は、clap が引数の一式として読む指定（Subcommand の中に、引数のまとまりを入れられる）。
 struct PatchArgs {
     #[arg(long)]
+    // bool の引数は、付ければ true、付けなければ false（--dry-run）。
     dry_run: bool,
     #[arg(long)]
     expected_revision: Option<u64>,
     #[arg(long, value_enum)]
+    // value_enum は、enum の形の名前だけを受け付ける指定。ほかの値は引数エラー（終了コード2）。
     from: PatchFrom,
+    // allow_hyphen_values は、-3,4 のように - で始まる値を、別の引数と見なさず値として受け取る指定。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_offset)]
+    // (i32, i32) は、符号つきの整数 2 つの組。parse_offset が読む。
     offset: (i32, i32),
     #[arg(long)]
     region: String,
 }
 
+// patch の --from の値。self は、画像の中の別の場所から写す（self は Rust の予約語なので、名前だけ Itself にして、書き方は self にする）。
 #[derive(Clone, Copy, ValueEnum)]
 enum PatchFrom {
+    // コマンドラインで書く名前は self。Rust では self が予約語なので、enum の名前だけ Itself にする。
     #[value(name = "self")]
+    // self の形。いまはこれだけ（external は、あとの段で足す）。
     Itself,
 }
 
@@ -172,6 +183,7 @@ fn run() -> Result<(), Failure> {
                 dry_run,
             ),
             Command::Init { from } => commands::run_init(&from),
+            // タプルの形の値は、(args) で受け取る。patch の分岐は run_patch に分けて、run の長さを抑える。
             Command::Patch(args) => run_patch(args),
             Command::Pick { point } => commands::run_pick(point.0, point.1),
             Command::Region {
@@ -217,14 +229,22 @@ fn run() -> Result<(), Failure> {
     }
 }
 
+// patch の --from ごとに、ユースケースを呼ぶ。コマンドを足すときは、ここに腕を足す。
+// args は、持ち主ごと受け取る（このあと、中の String を移して使う）。
 fn run_patch(args: PatchArgs) -> Result<(), Failure> {
+    // enum の形ごとに分ける。_ を使わず、全部の形を書く。
     match args.from {
+        // PatchSelf を作って、組み立て役（commands）に渡す。
         PatchFrom::Itself => commands::run_patch_self(
+            // &{ ... } は、作った値を借りて渡す。
             &PatchSelf {
                 expected_revision: args.expected_revision,
+                // (i32, i32) は Copy なので、そのまま取り出せる。
                 offset: args.offset,
+                // String は、持ち主ごと移す（複製しない）。
                 region: args.region,
             },
+            // dry_run は、頼み方には入れず、別の引数にする（fill と同じ）。
             args.dry_run,
         ),
     }

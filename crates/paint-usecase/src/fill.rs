@@ -8,7 +8,9 @@ use crate::region::RegionPreview;
 use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
 use paint_domain::fill::{Rgba, fill_image};
 use paint_domain::hash::blake3_hex;
+// Image は画像の型、ImageError は画像を作れなかったときの誤り。
 use paint_domain::image::{Image, ImageError};
+// Mask は被覆率のマスク。
 use paint_domain::region::{Mask, region_bounds, region_mask, tile_count};
 
 // fill の頼み方。region は塗る範囲の id（r1 など）、color は塗る色、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
@@ -28,9 +30,13 @@ pub struct Filled {
     pub project_revision: u64,
 }
 
+// 範囲に画素を重ねる操作（fill・patch）に共通の頼み方。どの範囲か（id）と、期待する版。
 #[derive(Clone, Copy)]
+// pub(crate) は、このクレートの中だけに公開。'a はライフタイム（借りた文字が生きている間だけ、この値も使える）。
 pub(crate) struct Target<'a> {
+    // Option は、あるか無いか。Some(値) か None。
     pub expected_revision: Option<u64>,
+    // &'a str は、借りた文字（持ち主は別にいる）。
     pub region: &'a str,
 }
 
@@ -39,16 +45,21 @@ pub(crate) struct Target<'a> {
 /// プロジェクトか blob か範囲が無いとき（3）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、project.json が壊れているとき（1）、保存に失敗したとき。
 // 書く約束 Store と、読む約束 ProjectReader の両方を満たす値を、書き換える借り方（&mut）で受け取る。
 pub fn fill(store: &mut (impl Store + ProjectReader), request: &Fill) -> Result<Filled, Error> {
+    // Rgba は Copy の配列なので、そのまま取り出せる。クロージャが使う。
     let color = request.color;
+    // Target は、借りた id と、期待する版をまとめた値。
     let target = Target {
         expected_revision: request.expected_revision,
         region: &request.region,
     };
 
+    // 共通の流れに、「塗り方」と「ログの行の作り方」の 2 つのクロージャを渡す。
     apply_to_region(
         store,
         target,
+        // 画像と範囲のマスクを受け取って、塗った新しい画像を返す関数。
         |image, mask| fill_image(image, mask, color).map_err(image_error),
+        // 結果の画像の参照・範囲の id・通し番号を受け取って、ログの行を作る関数。
         |image, region, seq| LogLine::Fill {
             color,
             image,
@@ -68,13 +79,20 @@ pub fn fill_preview(source: &impl ProjectReader, request: &Fill) -> Result<Regio
         region: &request.region,
     };
 
+    // 最後の式（; なし）が、戻り値。
     preview_for_region(source, target)
 }
 
+// 範囲に画素を重ねる操作の共通の流れ。project.json を読む → 版と範囲を確かめる → blob を読んでハッシュを確かめる → マスクを作る → paint で新しい画像を作る → 新しい blob・ログ・project.json の順で書く。
+// paint は、元の画像と範囲のマスクから、新しい画像を作る関数。make_line は、結果の画像の参照・範囲の id・通し番号から、ログの行を作る関数。
 pub(crate) fn apply_to_region(
+    // &mut は、書き換える借り方。impl A + B は、2 つの約束を両方満たす型なら何でも受け取る。
     store: &mut (impl Store + ProjectReader),
+    // '_ は、ライフタイムの名前を省く書き方。
     target: Target<'_>,
+    // FnOnce は、1 回だけ呼ぶ関数の約束。借りた画像とマスクから、新しい画像（か Error）を作る。
     paint: impl FnOnce(&Image, &Mask) -> Result<Image, Error>,
+    // 結果の画像の参照・範囲の id・通し番号から、ログの行を作る。
     make_line: impl FnOnce(ImageRef, String, u64) -> LogLine,
 ) -> Result<Filled, Error> {
     let project = store.read_project()?;
@@ -110,6 +128,7 @@ pub(crate) fn apply_to_region(
     };
     // ログの行に渡す複製。reference は、record に渡して使う。
     let line_image = reference.clone();
+    // region は、このあと使わないので、中の id を持ち主ごと取り出す（複製しない）。
     let id = region.id;
 
     // blob → ログ → project.json の順で書く。範囲の一覧は、record が、いまのまま引き継ぐ。
@@ -133,23 +152,29 @@ pub(crate) fn apply_to_region(
     })
 }
 
+// 版と範囲を確かめて、範囲の bbox（ぼかしを含む）とタイルの数を返す。blob は読まず、何も書かない（--dry-run の本体）。
 pub(crate) fn preview_for_region(
+    // 読む約束だけを満たす型を、借りて受け取る（書けない）。
     source: &impl ProjectReader,
     target: Target<'_>,
 ) -> Result<RegionPreview, Error> {
     let project = source.read_project()?;
+    // dry-run も、本番と同じ確かめ（版と範囲）を通る。
     let region = find_region(&project, target)?;
 
     preview_of(&project, &region)
 }
 
+// 画像を作れなかったときの内部エラー（元の画像と同じ大きさなので、ふつうは起きない）。
 pub(crate) fn image_error(error: ImageError) -> Error {
+    // {error:?} は、Debug の形で埋める。
     Error::Internal(format!("できた画像を作れません: {error:?}"))
 }
 
 // 版を確かめてから、範囲を id で探す。版の確かめは実行の文なので、let の並びとは別の関数に分ける。
 // dry-run と本番の両方が、同じ確かめを通る。
 fn find_region(project: &Project, target: Target<'_>) -> Result<Region, Error> {
+    // 指定された版と、いまの版が合わなければ、ここで Err（終了コード 4）。
     ensure_expected_revision(project, target.expected_revision)?;
     // 宣言 → 実行 → 戻り値の順を守るため、探す処理は lookup に分けた。
     lookup(project, target.region)

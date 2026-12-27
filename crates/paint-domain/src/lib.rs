@@ -1,6 +1,6 @@
-//! paint-domain: 計算だけのクレート。ファイルにも時刻にも触れない。今は、画像の型（image.rs）、ハッシュ（hash.rs）、色の変換（color.rs）、fill の色の塗り方（fill.rs）、pick の色の取得と OKLab（pick.rs）、region の被覆率マスク（region.rs）、view の拡大・縮小の計算（view.rs）。
+//! paint-domain: 計算だけのクレート。ファイルにも時刻にも触れない。今は、画像の型（image.rs）、ハッシュ（hash.rs）、色の変換（color.rs）、fill の色の塗り方（fill.rs）、patch の貼り方（patch.rs）、pick の色の取得と OKLab（pick.rs）、region の被覆率マスク（region.rs）、view の拡大・縮小の計算（view.rs）。
 
-// color は、sRGB と線形の色の変換。fill は、被覆率マスクで画像に単色を塗る計算と、色の文字（#rrggbb）の読み書き。hash は、内容から決まる短い指紋（ハッシュ）を作る。image は、画像の型。pick は、1 画素の色を sRGB・線形・OKLab で返す。region は、多角形の被覆率マスクを作る。view は、切り出して拡大・縮小する計算。
+// color は、sRGB と線形の色の変換。fill は、被覆率マスクで画像に単色を塗る計算（画素ごとに色を重ねる composite も）と、色の文字（#rrggbb）の読み書き。patch は、画像のほかの場所（self）の画素を、範囲の窓に重ねる計算。hash は、内容から決まる短い指紋（ハッシュ）を作る。image は、画像の型。pick は、1 画素の色を sRGB・線形・OKLab で返す。region は、多角形の被覆率マスクを作る。view は、切り出して拡大・縮小する計算。
 pub mod color;
 pub mod fill;
 pub mod hash;

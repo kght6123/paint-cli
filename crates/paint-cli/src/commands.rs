@@ -13,6 +13,7 @@ use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
 use paint_usecase::init::init;
+// patch --from self のユースケースと、頼み方の型。
 use paint_usecase::patch::{PatchSelf, patch_self, patch_self_preview};
 use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
@@ -77,6 +78,7 @@ fn checked_output(out: &Path) -> Result<&Path, Failure> {
 
 // init の結果の1行。Value は JSON の値の型。組み立てと表示を分けて、組み立てだけを単体で確かめられるようにしている。
 fn init_line(project: &Project) -> Value {
+    // json! は、JSON の値を書いたとおりに作る記法。
     json!({
         "command": "init",
         "blob": project.image.blob,
@@ -95,6 +97,7 @@ pub fn run_export(out: &Path) -> Result<(), Failure> {
     let out = checked_output(out)?;
     // export は読むだけなので、書く側（FsStore）ではなく読む側（FsReader）で開く。共有ロックなので、他の読む paint と同時に動かせる。let mut ではなく let（書き換えない）。
     // Path::new(".") は、いまのフォルダ。open は、.paint が無ければ「対象なし」（終了コード3）、書く側が持っていれば「競合」（4）で失敗する。
+    // Path::new(".") は、いまのフォルダ。? は、失敗ならその場で Err を返す（Error は Failure に直る）。
     let store = FsReader::open(Path::new("."))?;
     // &store は、読む約束 ProjectReader を満たす値として渡す。
     let exported = export(&store, &PngCodec)?;
@@ -118,6 +121,7 @@ pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
     // .split(',') は、カンマで区切る。map(parse_digits) で 1 つずつ整数にし、collect で Option の Vec にまとめる（1 つでも None なら全体が None）。空白は許さない。
     let parts: Option<Vec<u32>> = text.split(',').map(parse_digits).collect();
     // [x, y, w, h] は、長さがちょうど 4 の並びだけに合う形（スライスのパターン）。
+    // as_deref は、Option<Vec<i32>> を Option<&[i32]>（借りたスライス）にする。スライスは、長さを見て形で分けられる。
     match parts.as_deref() {
         Some([x, y, w, h]) => Ok(Bbox {
             h: *h,
@@ -126,6 +130,7 @@ pub fn parse_bbox(text: &str) -> Result<Bbox, String> {
             y: *y,
         }),
         // | は「どちらでも」。enum の match は _ だけの腕を避けて、残りの形を全部書く。
+        // | は「どちらでも」。要素が 2 つでない（Some）か、読めない値がある（None）。_ ではなく、形を全部書く。
         Some(_) | None => Err(format!(
             "x,y,w,h の4つの0以上の整数をカンマで区切って指定してください（受け取った値: {text}）"
         )),
@@ -206,9 +211,12 @@ pub fn parse_rgba(text: &str) -> Result<Rgba, String> {
 /// --offset の値 dx,dy（カンマで区切った 2 つの符号つき整数。空白や小数は許さない）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
 /// # Errors
 /// 2 つの整数でないとき、整数が i32 に入りきらないとき。
+// 戻り値は (i32, i32)。コピー元 = コピー先 + (dx, dy) なので、負の値もある。
 pub fn parse_offset(text: &str) -> Result<(i32, i32), String> {
+    // parse::<i32>() は、符号つきの整数だけを読む（空白・小数・空の文字は失敗）。ok() で Option にして、collect で全部が読めたときだけ Some の Vec にする。
     let parts: Option<Vec<i32>> = text.split(',').map(|part| part.parse().ok()).collect();
     match parts.as_deref() {
+        // [dx, dy] は、ちょうど 2 つの要素のスライスにだけ合うパターン。* で、借りた数を取り出す。
         Some([dx, dy]) => Ok((*dx, *dy)),
         Some(_) | None => Err(format!(
             "dx,dy の2つの整数（負の値も可）をカンマで区切って指定してください（受け取った値: {text}）"
@@ -303,6 +311,7 @@ fn run_region_preview(request: &RegionAdd) -> Result<(), Failure> {
 // 書くので、ロックも排他にする。
 fn run_region_write(request: &RegionAdd) -> Result<(), Failure> {
     // mut は、あとで書き換える変数の印。region_add が、store に書く。
+    // 書くので mut。排他ロックはここで取り、store が消えるとき（関数の終わり）に外れる。
     let mut store = FsStore::open(Path::new("."))?;
     // &mut は、書き換える借り方。
     let added = region_add(&mut store, request)?;
@@ -360,6 +369,7 @@ fn fill_line(filled: &Filled, request: &Fill) -> Value {
 /// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
 /// # Errors
 /// .paint か範囲か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、読めない・書けない（1）。
+// run_fill と同じ作り。dry-run は読む側、本番は書く側で開く。
 pub fn run_patch_self(request: &PatchSelf, dry_run: bool) -> Result<(), Failure> {
     if dry_run {
         run_patch_self_preview(request)
@@ -368,26 +378,34 @@ pub fn run_patch_self(request: &PatchSelf, dry_run: bool) -> Result<(), Failure>
     }
 }
 
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
 fn run_patch_self_preview(request: &PatchSelf) -> Result<(), Failure> {
     let store = FsReader::open(Path::new("."))?;
+    // 読むだけのユースケース。blob は読まない。
     let preview = patch_self_preview(&store, request)?;
+    // dry-run の 1 行は、region add と同じ形（command だけが違う）。println! は標準出力に 1 行出す。
     println!("{}", region_preview_line(&preview, "patch"));
     Ok(())
 }
 
+// 貼る。書くので、排他ロックを取る書く側（FsStore）で開く。
 fn run_patch_self_write(request: &PatchSelf) -> Result<(), Failure> {
     let mut store = FsStore::open(Path::new("."))?;
+    // &mut は、書き換える借り方。
     let done = patch_self(&mut store, request)?;
+    // 結果を JSON の 1 行にして出す。
     println!("{}", patch_self_line(&done, request));
     Ok(())
 }
 
+// 貼った結果の 1 行。blob は新しい画像の名前。offset は [dx, dy]。
 fn patch_self_line(done: &Filled, request: &PatchSelf) -> Value {
     json!({
         "command": "patch",
         "dry_run": false,
         "from": "self",
         "region_id": request.region,
+        // 組の 1 つめと 2 つめを、配列 [dx, dy] にする。
         "offset": [request.offset.0, request.offset.1],
         "blob": done.blob,
         "bbox": bbox_json(&done.preview.bbox),
@@ -440,6 +458,7 @@ mod tests {
     };
     use paint_usecase::Picked;
     use paint_usecase::fill::{Fill, Filled};
+    // テストで、頼み方を作る。
     use paint_usecase::patch::PatchSelf;
     use paint_usecase::pick::PickResult;
     use paint_usecase::region::{RegionAdded, RegionPreview};
@@ -766,8 +785,10 @@ mod tests {
         );
     }
     #[test]
+    // i32::MIN と i32::MAX は、i32 の最小と最大の値。
     fn offset_は符号つきの整数2つで読む() {
         assert_eq!(parse_offset("3,4"), Ok((3, 4)));
+        // + の付いた数も読める。結果は Ok の中の組。
         assert_eq!(parse_offset("-3,+4"), Ok((-3, 4)));
         assert_eq!(parse_offset("0,0"), Ok((0, 0)));
         assert_eq!(
@@ -777,6 +798,7 @@ mod tests {
     }
 
     #[test]
+    // 読めない書き方を並べて、全部が Err になることを確かめる。
     fn 読めない_offset_は読めない() {
         for text in [
             "",
@@ -793,14 +815,17 @@ mod tests {
             "2147483648,0",
             "0,-2147483649",
             "--1,2",
+            // 指数の書き方も、整数ではないので読めない。
             "1e2,3",
         ] {
+            // {text:?} は、空白も見える形で埋める。
             assert!(parse_offset(text).is_err(), "{text:?}");
         }
     }
 
     #[test]
     fn 貼った結果の行は範囲と_offset_と新しい_blob_と版を持つ() {
+        // ユースケースの結果の値を、手で作る。
         let done = Filled {
             blob: "abc".to_string(),
             preview: RegionPreview {

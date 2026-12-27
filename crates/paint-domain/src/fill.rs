@@ -60,6 +60,7 @@ pub fn format_color(color: Rgba) -> String {
 /// 画像を作れないとき（元の画像と同じ大きさなので、ふつうは起きない）。
 // image は借りるだけで、元の画像は変えない。結果は、新しい Image。
 pub fn fill_image(image: &Image, mask: &Mask, color: Rgba) -> Result<Image, ImageError> {
+    // 塗る色は、どの画素でも同じ。composite に、「画素ごとに重ねる色」を返す関数として渡す。|_, _| は、位置を使わない引数。
     composite(image, mask, |_, _| Some(color))
 }
 
@@ -67,9 +68,12 @@ pub fn fill_image(image: &Image, mask: &Mask, color: Rgba) -> Result<Image, Imag
 /// `source` が None を返す画素（重ねるものが無い）は、強さ 0 と同じで、バイトに触れない。計算は `fill_image` と同じ（線形の f32・premultiplied、確定は sRGB 8bit の straight alpha）。
 /// # Errors
 /// 画像を作れないとき（元の画像と同じ大きさなので、ふつうは起きない）。
+// impl Fn(u32, u32) -> Option<Rgba> は、「画素の位置を受け取って、重ねる色（あれば）を返す関数」なら何でも渡せる。
 pub fn composite(
+    // 引数は 名前: 型。& は借りる（読むだけ）。composite は fill_image と同じ借り方。
     image: &Image,
     mask: &Mask,
+    // Fn は、何度呼んでも状態を変えない関数の約束。引数は (x, y)、戻り値は Option<Rgba>（Some は重ねる色、None は重ねない）。
     source: impl Fn(u32, u32) -> Option<Rgba>,
 ) -> Result<Image, ImageError> {
     // 0〜255 の線形の値の表を 1 回だけ作り、画素ごとに引く（powf を何度も呼ばない）。
@@ -86,6 +90,7 @@ pub fn composite(
         // a..b は、a から b の手前まで。窓の中だけを、上の行から順に回る。
         for y in bounds.y..bottom {
             for x in bounds.x..right {
+                // 重ねる色が無い画素は触れない。
                 if let Some(color) = source(x, y) {
                     // 重ねる強さ = マスクの値 × 色の透明度。f64 で掛けてから、as f32 で f32 に変える（合成は f32）。
                     let weight = (mask.get(x, y) * (f64::from(color[3]) / 255.0)) as f32;
@@ -95,6 +100,7 @@ pub fn composite(
                         let at = (y as usize * width as usize + x as usize) * 4;
                         // 重ねる色の、赤・緑・青を線形にした値。usize::from(u8) は、配列の番号に使える整数に広げる（失敗しない）。透明度は、色ではなく強さとして使う。
                         let paint = [
+                            // 配列は [a, b, c] で書き、番号は 0 から。table は、sRGB の 0〜255 を線形にした値の表。
                             table[usize::from(color[0])],
                             table[usize::from(color[1])],
                             table[usize::from(color[2])],

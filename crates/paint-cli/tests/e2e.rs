@@ -131,6 +131,8 @@ const BAD_FILL_ARGS: [(&[&str], &str); 9] = [
     ),
 ];
 
+// patch の引数の誤り。(引数, 期待する error.kind)。範囲 r1 は、足してある前提。
+// [T; 13] は、T が 13 個の配列。ここでの T は、(引数の並び, 期待する kind) の組。&[&str] は、文字の並びを借りたもの。
 const BAD_PATCH_ARGS: [(&[&str], &str); 13] = [
     (
         &["patch", "--region", "r1", "--from", "self", "--offset", "1"],
@@ -182,7 +184,9 @@ const BAD_PATCH_ARGS: [(&[&str], &str); 13] = [
         ],
         "usage",
     ),
+    // --offset が無いと、clap が引数エラーにする。
     (&["patch", "--region", "r1", "--from", "self"], "usage"),
+    // --from が無い。
     (&["patch", "--region", "r1", "--offset", "1,2"], "usage"),
     (
         &[
@@ -190,6 +194,7 @@ const BAD_PATCH_ARGS: [(&[&str], &str); 13] = [
         ],
         "usage",
     ),
+    // --region が無い。
     (&["patch", "--from", "self", "--offset", "1,2"], "usage"),
     (
         &[
@@ -2251,11 +2256,17 @@ fn fill_の_dry_run_は期待する版が合えば通り違えば終了コード
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
 
+// ここから patch --from self の E2E。
+
+// 40×30 の不透明な画像（色は位置で決まる）を init して、範囲 r1 を足す。多角形は x 10〜20・y 8〜16 の四角で、feather は引数。
+// 戻り値は、init したときの画素（あとで、変わっていないことを比べる）。
 fn init_opaque_with_region(dir: &Workdir, feather: &str) -> Vec<u8> {
     let mut pixels = Vec::new();
+    // 30_u32 は、型を u32 と決めた 30。
     for y in 0..30_u32 {
         for x in 0..40_u32 {
             pixels.extend_from_slice(&[
+                // 色は位置で決まる（同じ色の画素が無いので、どこから写したかが分かる）。try_from は、u8 に入りきらなければ Err。
                 u8::try_from(x * 6).unwrap_or(0),
                 u8::try_from(y * 8).unwrap_or(0),
                 u8::try_from((x + y) % 256).unwrap_or(0),
@@ -2263,11 +2274,13 @@ fn init_opaque_with_region(dir: &Workdir, feather: &str) -> Vec<u8> {
             ]);
         }
     }
+    // 40×30 の PNG を書いて、init の入力にする。
     write_png_sized(&dir.file("in.png"), 40, 30, &pixels);
     assert_eq!(
         dir.paint(&["init", "--from", "in.png"]).status.code(),
         Some(0)
     );
+    // x 10〜20・y 8〜16 の四角の範囲を足す（r1、版は 2 になる）。
     let region = dir.paint(&[
         "region",
         "add",
@@ -2277,10 +2290,12 @@ fn init_opaque_with_region(dir: &Workdir, feather: &str) -> Vec<u8> {
         feather,
     ]);
     assert_eq!(region.status.code(), Some(0));
+    // init したときの画素を返す。
     pixels
 }
 
 #[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。project_revision は init の 1、region add の 2 から 3 に上がる。
 fn patch_self_は範囲に別の場所を貼って_json_を1行だけ出す() {
     let dir = Workdir::new("patch_self_ok");
     init_opaque_with_region(&dir, "0");
@@ -2296,6 +2311,7 @@ fn patch_self_は範囲に別の場所を貼って_json_を1行だけ出す() {
     assert_eq!(line["dry_run"], false);
     assert_eq!(line["from"], "self");
     assert_eq!(line["region_id"], "r1");
+    // json! で、期待する JSON を書く。配列も比べられる。
     assert_eq!(line["offset"], serde_json::json!([12, 5]));
     assert_eq!(line["project_revision"], 3);
     assert_eq!(
@@ -2303,10 +2319,12 @@ fn patch_self_は範囲に別の場所を貼って_json_を1行だけ出す() {
         serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
     );
     assert_eq!(line["tiles"], 1);
+    // BLAKE3 の 16 進は 64 文字。as_str は、文字なら Some。
     assert_eq!(line["blob"].as_str().map(str::len), Some(64));
 }
 
 #[test]
+// コピー先 (x, y) には、コピー元 (x + dx, y + dy) の画素が入る。範囲の外の画素は、8bit で 1 つも変わらない。コピー元とコピー先が重なる貼り方（offset 2,1）でも、重ねる前の画像から読む。
 fn patch_self_はコピー先にコピー元の画素を写し範囲の外は変えない() {
     let dir = Workdir::new("patch_self_pixels");
     let before = init_opaque_with_region(&dir, "0");
@@ -2318,7 +2336,9 @@ fn patch_self_はコピー先にコピー元の画素を写し範囲の外は変
     let after = exported_pixels(&dir);
     for y in 0..30_u32 {
         for x in 0..40_u32 {
+            // (a..b).contains(&x) は、x が a 以上 b 未満か。範囲の窓の中（ぼかし 0）。
             let inside = (10..20).contains(&x) && (8..16).contains(&y);
+            // 窓の中は、コピー元（x+2, y+1）の画素。窓の外は、元のまま。
             let expected: &[u8] = if inside {
                 pixel_at(&before, 40, x + 2, y + 1)
             } else {
@@ -2330,6 +2350,7 @@ fn patch_self_はコピー先にコピー元の画素を写し範囲の外は変
 }
 
 #[test]
+// 負の offset（-4,-3）も、そのまま受け取る。コピー先 (x, y) には、(x - 4, y - 3) の画素が入る。
 fn patch_self_は負の_offset_も受け取る() {
     let dir = Workdir::new("patch_self_negative");
     let before = init_opaque_with_region(&dir, "0");
@@ -2345,6 +2366,7 @@ fn patch_self_は負の_offset_も受け取る() {
 }
 
 #[test]
+// ぼかし（feather 2）のある範囲でも、出力の bbox（ぼかしを含む）の外の画素は 8bit で 1 つも変わらず、中は貼られている。
 fn patch_self_のぼかしの外の画素も変わらない() {
     let dir = Workdir::new("patch_self_blur");
     let before = init_opaque_with_region(&dir, "2");
@@ -2355,6 +2377,7 @@ fn patch_self_のぼかしの外の画素も変わらない() {
 
     assert_eq!(output.status.code(), Some(0));
     let bbox = stdout_json(&output)["bbox"].clone();
+    // (a, b) = (..., ...) は、組を 2 つの変数に分ける。as_u64 は、整数なら Some。unwrap_or(0) は、テストの部品なので、落とさない書き方。
     let (bx, by) = (
         bbox["x"].as_u64().unwrap_or(0),
         bbox["y"].as_u64().unwrap_or(0),
@@ -2363,12 +2386,14 @@ fn patch_self_のぼかしの外の画素も変わらない() {
         bbox["w"].as_u64().unwrap_or(0),
         bbox["h"].as_u64().unwrap_or(0),
     );
+    // ぼかし 2（半径 6）の分だけ、bbox が窓より広い（10-6=4, 8-6=2, 10+12=22, 8+12=20）。
     assert_eq!((bx, by, bw, bh), (4, 2, 22, 20));
     let after = exported_pixels(&dir);
     let mut changed = 0;
     for y in 0..30_u32 {
         for x in 0..40_u32 {
             let (px, py) = (u64::from(x), u64::from(y));
+            // bbox の中か。bbox の外は、8bit で 1 つも変わってはいけない。
             let inside = px >= bx && px < bx + bw && py >= by && py < by + bh;
             let same = pixel_at(&after, 40, x, y) == pixel_at(&before, 40, x, y);
             if !inside {
@@ -2378,10 +2403,12 @@ fn patch_self_のぼかしの外の画素も変わらない() {
             }
         }
     }
+    // 窓の中が実際に貼られていることも確かめる（何も貼らなくても「外が変わらない」は成り立ってしまう）。
     assert!(changed > 100, "bbox の中は貼られている: {changed}");
 }
 
 #[test]
+// offset 0,0 は画素を変えない。ただし fill と同じく、版・ログ・project.json は進む（画素が同じなので、blob の名前は元と同じ）。
 fn patch_self_の_offset_0_0_は画素を変えず版とログは進む() {
     let dir = Workdir::new("patch_self_zero");
     let before = init_opaque_with_region(&dir, "1");
@@ -2396,14 +2423,17 @@ fn patch_self_の_offset_0_0_は画素を変えず版とログは進む() {
     let project = dir.read_json(".paint/project.json");
     assert_eq!(project["project_revision"], 3);
     assert_eq!(project["last_seq"], 3);
+    // 画素が同じなので、blob の名前（BLAKE3）も同じ。新しい blob は増えない。
     assert_eq!(blob_names(&dir), blobs_before);
     let lines = log_lines(&dir);
+    // ログは、先頭の header 行・init・region_add・patch_self の 4 行。
     assert_eq!(lines.len(), 4);
     assert_eq!(lines[3]["op"], "patch_self");
     assert_eq!(lines[3]["offset"], serde_json::json!([0, 0]));
 }
 
 #[test]
+// コピー元が全部画像の外なら、何も貼られない（透明として扱う）。画素は変わらない。
 fn patch_self_はコピー元が画像の外なら何も貼らない() {
     let dir = Workdir::new("patch_self_outside");
     let before = init_opaque_with_region(&dir, "0");
@@ -2417,6 +2447,7 @@ fn patch_self_はコピー元が画像の外なら何も貼らない() {
 }
 
 #[test]
+// 新しい blob とログと project.json。ログの patch_self 行は、範囲・offset・結果の画像・通し番号を持つ。元の blob は残る。
 fn patch_self_は新しい_blob_とログと_project_json_を書く() {
     let dir = Workdir::new("patch_self_files");
     init_opaque_with_region(&dir, "0");
@@ -2448,6 +2479,7 @@ fn patch_self_は新しい_blob_とログと_project_json_を書く() {
 }
 
 #[test]
+// --dry-run は本物のファイルを 1 バイトも変えない。出すのは bbox とタイルの数だけ。
 fn patch_self_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
     let dir = Workdir::new("patch_self_dry");
     init_opaque_with_region(&dir, "0");
@@ -2478,17 +2510,22 @@ fn patch_self_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() 
 }
 
 #[test]
+// 知らない範囲は終了コード 3、--expected-revision の違いは 4。どちらも dry-run でも同じで、何も書かない。合う版なら通る。
 fn patch_self_は知らない範囲と違う版を断り何も書かない() {
     let dir = Workdir::new("patch_self_reject");
     init_opaque_with_region(&dir, "0");
     let before = snapshot(&dir.file(".paint"));
 
+    // [&[][..], &["--dry-run"][..]] は、「何も足さない」と「--dry-run を足す」の 2 通り。[..] は、配列を全部スライスにする。
     for extra in [&[][..], &["--dry-run"][..]] {
+        // vec![ ... ] は Vec を作る。mut は、あとで足すため。
         let mut unknown = vec![
             "patch", "--region", "r9", "--from", "self", "--offset", "1,1",
         ];
+        // extend_from_slice は、スライスの中身を後ろに足す。
         unknown.extend_from_slice(extra);
         let output = dir.paint(&unknown);
+        // {unknown:?} は、失敗したときに、どの引数かを出す。
         assert_eq!(output.status.code(), Some(3), "{unknown:?}");
         assert!(output.stdout.is_empty());
         assert_eq!(error_json(&output)["error"]["kind"], "not_found");
@@ -2527,11 +2564,13 @@ fn patch_self_は知らない範囲と違う版を断り何も書かない() {
 }
 
 #[test]
+// offset や引数の書き方の誤りは、終了コード 2（usage）。何も出さず、何も書かない。
 fn patch_の引数の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("patch_bad_args");
     init_opaque_with_region(&dir, "0");
     let before = snapshot(&dir.file(".paint"));
 
+    // 配列の要素（組）を、args と kind に分けて取り出す。
     for (args, kind) in BAD_PATCH_ARGS {
         let output = dir.paint(args);
 
@@ -2543,6 +2582,7 @@ fn patch_の引数の誤りは終了コード2で何も書かない() {
 }
 
 #[test]
+// プロジェクトが無いフォルダでは終了コード 3。blob が壊れていれば 5、書く側がロックを持っていれば 4。どれも何も書かない。
 fn patch_self_は_paint_が無い_blob_が壊れた_ロック中を断る() {
     let empty = Workdir::new("patch_self_no_project");
     let output = empty.paint(&[
@@ -2558,6 +2598,7 @@ fn patch_self_は_paint_が無い_blob_が壊れた_ロック中を断る() {
         .file(".paint/blobs")
         .join(project["image"]["blob"].as_str().unwrap_or_default());
     let mut bytes = fs::read(&blob).expect("読める");
+    // ^= は、ビットを反転して入れ直す。blob を 1 ビットだけ壊す。
     bytes[0] ^= 1;
     fs::write(&blob, &bytes).expect("書ける");
     let before = snapshot(&dir.file(".paint"));
@@ -2567,7 +2608,9 @@ fn patch_self_は_paint_が無い_blob_が壊れた_ロック中を断る() {
     assert_eq!(dir.paint(&args).status.code(), Some(5));
     assert_eq!(snapshot(&dir.file(".paint")), before);
 
+    // 別のプロセスが、書く側のロックを持っている状態を作る（holder が生きている間、ロックが続く）。
     let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    // try_lock は、待たずにロックを取ろうとする。
     holder.try_lock().expect("ロックを取れる");
     let locked = dir.paint(&args);
     assert_eq!(locked.status.code(), Some(4));
