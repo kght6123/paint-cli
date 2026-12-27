@@ -6,9 +6,12 @@ use crate::fill::{Rgba, composite};
 // 画像の型と、画像を作れないときの誤りの型。
 use crate::image::{Image, ImageError};
 // 範囲の被覆率マスク。
+// Bounds は、画像の中の長方形（範囲の窓）。
 use crate::region::{Bounds, Mask};
 
+// patch self を作れなかった理由。OutsideSource は頼み方の誤り（入力の誤り）、Image は、できた画像を作れなかった内部の誤り。
 #[derive(Debug, Eq, PartialEq)]
+// enum は、「どれか 1 つ」を表す型。形（バリアント）の中に値を持つものもある（Image(ImageError)）。名前順。
 pub enum PatchError {
     Image(ImageError),
     OutsideSource,
@@ -26,7 +29,9 @@ pub fn patch_self(image: &Image, mask: &Mask, offset: (i32, i32)) -> Result<Imag
         return Ok(image.clone());
     }
 
+    // 窓があるとき（画像の中に値が無いマスクなら、貼る先が無い）、コピー元の長方形が画像と重なるかを確かめる。if let は、Some のときだけ中に入る。? は、Err ならここで関数を終える。
     if let Some(window) = mask.bounds() {
+        // 窓と画像の大きさと offset から、コピー元が画像と重なるかを確かめる。
         check_source(window, image.width(), image.height(), offset)?;
     }
 
@@ -34,23 +39,35 @@ pub fn patch_self(image: &Image, mask: &Mask, offset: (i32, i32)) -> Result<Imag
     composite(image, mask, |x, y| source_pixel(image, x, y, offset)).map_err(PatchError::Image)
 }
 
+// コピー元の長方形（窓 window を offset だけずらしたもの）が、幅 width・高さ height の画像と 1 画素でも重なるかを確かめる。重ならなければ OutsideSource。dry-run も本番も、これを通る。
 /// # Errors
 /// 窓を offset だけずらした長方形が、画像と 1 画素も重ならないとき。
 pub fn check_source(
+    // 貼る先の窓（範囲の bbox、ぼかしを含む）。
     window: Bounds,
+    // 画像の幅。
     width: u32,
+    // 画像の高さ。
     height: u32,
+    // コピー元 = コピー先 + offset。
     offset: (i32, i32),
 ) -> Result<(), PatchError> {
+    // i64 に広げて足す（u32 の窓の位置に i32 の offset を足しても、あふれない）。左端と上端。
     let left = i64::from(window.x) + i64::from(offset.0);
+    // 上端も同じ。offset.1 は組の 2 つめ。
     let top = i64::from(window.y) + i64::from(offset.1);
+    // 重なりの条件は、右端が 0 より大きく、かつ左端が画像の幅より小さい（縦も同じ）。窓は半開区間 [左, 左+幅) なので、右端ちょうどが 0 なら重ならない。&& は「かつ」。
     let across = left + i64::from(window.width) > 0 && left < i64::from(width);
+    // 縦の重なり。
     let down = top + i64::from(window.height) > 0 && top < i64::from(height);
 
+    // 横か縦のどちらかが重ならなければ、画像の外。! は反転。
     if !(across && down) {
+        // コピー元が画像の外、という誤りで終える。
         return Err(PatchError::OutsideSource);
     }
 
+    // 重なっている。値の無い成功。
     Ok(())
 }
 
@@ -197,8 +214,11 @@ mod tests {
                 assert_eq!(pixel(&patched, x, y), expected, "({x}, {y})");
             }
         }
+        // コピー元が画像とまったく重ならない offset (-9, 0) は、触れずに成功するのではなく、断る（下の専用のテストで確かめる）。
         assert_eq!(
+            // offset (-9, 0) の結果。
             patch_self(&image, &mask, (-9, 0)),
+            // 期待する誤り。
             Err(PatchError::OutsideSource)
         );
         // 右端のちょうど外（コピー元の x が幅と同じ）は、次の行の左端に回り込まず、触らない。offset (4, 1) では、コピー先 x が 2 と 3 のコピー元が幅の外になる。
@@ -296,27 +316,46 @@ mod tests {
 
     #[test]
     fn 窓をずらした先が画像と1画素も重ならなければ断り_1画素でも重なれば通る() {
+        // 窓は x 2〜5（幅 3）・y 1〜3（高さ 2）。画像は 10×8。
+        // 全部不透明な 10×8 の画像。
         let image = opaque(10, 8);
+        // 窓のマスク（ぼかしなし）。
         let mask = square(2.0, 1.0, 5.0, 3.0, 0.0, 10, 8);
+        // 断られたときの期待値（比べるたびに使い回す）。
         let outside = Err(PatchError::OutsideSource);
 
+        // 左へ ずらして、右端ちょうどが 0 になる（x 2+(-5) = -3 から -3+3 = 0）と、重ならない。1 つ手前（-4）なら、コピー元の x 0 の 1 列が重なる。
         assert_eq!(patch_self(&image, &mask, (-5, 0)), outside);
+        // 1 列重なるので通る。
         assert!(patch_self(&image, &mask, (-4, 0)).is_ok());
+        // 右へずらして、左端がちょうど幅（10）になる（2+8）と、重ならない。1 つ手前（7、左端 9）なら、x 9 の 1 列が重なる。
         assert_eq!(patch_self(&image, &mask, (8, 0)), outside);
+        // x 9 の 1 列が重なるので通る。
         assert!(patch_self(&image, &mask, (7, 0)).is_ok());
+        // 縦も同じ。窓は y 1〜3（高さ 2）、画像の高さは 8。上は -3（1-3 = -2、-2+2 = 0）で重ならず、-2 で重なる。下は 7（1+7 = 8）で重ならず、6 で重なる。
         assert_eq!(patch_self(&image, &mask, (0, -3)), outside);
+        // 上は 1 行重なる。
         assert!(patch_self(&image, &mask, (0, -2)).is_ok());
+        // 下は、ちょうど外。
         assert_eq!(patch_self(&image, &mask, (0, 7)), outside);
+        // 下は 1 行重なる。
         assert!(patch_self(&image, &mask, (0, 6)).is_ok());
+        // 斜めにずれて、横だけ重なっても、縦が重ならなければ断る（横も縦も重なる必要がある）。
         assert_eq!(patch_self(&image, &mask, (0, 20)), outside);
+        // 遠い右。
         assert_eq!(patch_self(&image, &mask, (20, 0)), outside);
+        // 1 画素でも重なって通ったときは、重ならない側の画素は触らない（透明扱い）。重なる 1 列（コピー元 x 0）だけが、コピー先 x 4 に入る。
+        // 1 列だけ重なる貼り付け。
         let partial = patch_self(&image, &mask, (-4, 0)).expect("貼れる");
+        // コピー先 x 4 に、コピー元 x 0 の画素が入る。
         assert_eq!(pixel(&partial, 4, 1), pixel(&image, 0, 1));
+        // コピー元が画像の外の画素（x 3）は、元のまま。
         assert_eq!(pixel(&partial, 3, 1), pixel(&image, 3, 1));
     }
 
     #[test]
     fn コピー元の確かめは窓と画像の大きさだけで決まり_offset_が極端でもあふれない() {
+        // 貼る先の窓（x 3・y 3・幅 4・高さ 4）。
         let window = Bounds {
             height: 4,
             width: 4,
@@ -324,12 +363,15 @@ mod tests {
             y: 3,
         };
 
+        // 窓 (3, 3, 4, 4) を、画像 10×10 に対して確かめる。offset が 0 なら重なる。i32 の端でも、i64 で足すのであふれず、重ならないと答える。
         assert_eq!(check_source(window, 10, 10, (0, 0)), Ok(()));
         assert_eq!(
+            // i32 の最大の offset。
             check_source(window, 10, 10, (i32::MAX, 0)),
             Err(PatchError::OutsideSource)
         );
         assert_eq!(
+            // i32 の最小の offset。
             check_source(window, 10, 10, (0, i32::MIN)),
             Err(PatchError::OutsideSource)
         );
@@ -337,11 +379,16 @@ mod tests {
 
     #[test]
     fn 値を持つ範囲が無いマスクは_offset_がどこでも何も変えず成功する() {
+        // 画像の外にある多角形のマスク（値を持つ範囲が無い）。貼る先が無いので、コピー元の確かめもしない。
+        // 6×4 の画像。
         let image = opaque(6, 4);
+        // 画像の外の四角（値を持つ範囲が無いマスク）。
         let mask = square(100.0, 100.0, 105.0, 105.0, 0.0, 6, 4);
 
+        // offset が画像の外を指しても、窓が無いので断らない。
         let patched = patch_self(&image, &mask, (-50, 0)).expect("貼れる");
 
+        // 画像はそのまま。
         assert_eq!(patched, image);
     }
 }

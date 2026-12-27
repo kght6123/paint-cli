@@ -21,7 +21,7 @@ pub struct PatchSelf {
 
 /// 範囲の窓に、画像の中の別の場所の画素を重ねて、新しい画像（blob）にする。保存の順番は `record` のとおり（blob → ログ → project.json）。範囲の外とぼかしの外の画素は、8bit で 1 つも変わらない。
 /// # Errors
-/// プロジェクトか blob か範囲が無いとき（3）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、project.json が壊れているとき（1）、保存に失敗したとき。
+/// プロジェクトか blob か範囲が無いとき（3）、コピー元（窓を offset だけずらした長方形）が画像と 1 画素も重ならないとき（2）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、project.json が壊れているとき（1）、保存に失敗したとき。
 pub fn patch_self(
     store: &mut (impl Store + ProjectReader),
     request: &PatchSelf,
@@ -55,27 +55,35 @@ pub fn patch_self_preview(
     source: &impl ProjectReader,
     request: &PatchSelf,
 ) -> Result<RegionPreview, Error> {
+    // blob は読まない。dry-run は、project.json の大きさと範囲の bbox だけで、コピー元を確かめる。
     let project = source.read_project()?;
     let target = Target {
         expected_revision: request.expected_revision,
         region: &request.region,
     };
+    // 版と範囲を、本番と同じに確かめて、bbox（ぼかしを含む窓）とタイルの数を得る。
     let preview = preview_in_project(&project, target)?;
 
+    // bbox を offset だけずらした長方形が、画像と重なるか（本番の patch_self と同じ判定）。
     check_source(
         preview.bbox,
         project.image.width,
         project.image.height,
         request.offset,
     )
+    // Err なら patch_error で Error にして、? で終える。
     .map_err(patch_error)?;
 
+    // 確かめ終えた。bbox とタイルの数を成功として返す。
     Ok(preview)
 }
 
+// domain の誤りを、このクレートの Error にする。コピー元が画像の外なのは頼み方の誤り（入力の誤り、終了コード 2）。画像を作れなかったのは、ふつうは起きない内部エラー。
 fn patch_error(error: PatchError) -> Error {
     match error {
+        // inner は、中の値の名前。
         PatchError::Image(inner) => image_error(inner),
+        // 入力の誤り（終了コード 2）。
         PatchError::OutsideSource => Error::InvalidInput(
             "コピー元が画像と重なりません（--offset でずらした先が、画像の外です）".to_string(),
         ),
@@ -337,38 +345,54 @@ mod tests {
 
     #[test]
     fn コピー元が画像とまったく重ならなければ入力の誤りで何も書かない() {
+        // 窓は x 1〜4・y 1〜4（画像は 8×6）。ずらした先が、画像の右（x 7 で左端が 8）・左（x -4 で右端が 0）・下・上に、ちょうど外れる offset を並べる。
         let outside = [(7, 0), (-4, 0), (0, 5), (0, -4), (100, 100)];
 
+        // offset を 1 つずつ。
         for offset in outside {
+            // 範囲 r1 のあるメモリの偽物。
             let mut store = stored();
+            // offset だけ違う頼み方（..request("r1") で残りは同じ）。
             let mine = PatchSelf {
                 offset,
                 ..request("r1")
             };
 
+            // 本番。
             let real = patch_self(&mut store, &mine);
+            // dry-run。
             let preview = patch_self_preview(&store, &mine);
 
+            // 本番も dry-run も入力の誤り（終了コード 2）。何も書かない。
             assert!(matches!(real, Err(Error::InvalidInput(_))), "{offset:?}");
             assert!(matches!(preview, Err(Error::InvalidInput(_))), "{offset:?}");
+            // 何も書いていない。
             assert!(store.calls.is_empty(), "{offset:?}");
         }
     }
 
     #[test]
     fn コピー元が一部でも画像に重なれば通る() {
+        // 1 画素だけ重なる境目（右は x 6 で左端が 7、左は x -3 で右端が 1）。dry-run も通り、本番は書く。
         for offset in [(6, 0), (-3, 0), (0, 4), (0, -3)] {
+            // メモリの偽物。
             let mut store = stored();
+            // offset だけ違う頼み方。
             let mine = PatchSelf {
                 offset,
                 ..request("r1")
             };
 
+            // dry-run は通る。
             let preview = patch_self_preview(&store, &mine);
+            // 本番も通る。
             let real = patch_self(&mut store, &mine);
 
+            // dry-run が成功。
             assert!(preview.is_ok(), "{offset:?}");
+            // 本番が成功。
             assert!(real.is_ok(), "{offset:?}");
+            // 書いた順番は、blob → ログ → project。
             assert_eq!(
                 store.calls,
                 ["truncate", "blob", "log", "project"],
