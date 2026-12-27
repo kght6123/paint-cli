@@ -174,7 +174,7 @@ impl Store for FsStore {
 // リカバリ。last_seq より後ろのログ行（未確定）と、半端な最後の行を切り詰める。Store::discard_unconfirmed から呼ばれ、record が書く前に動く。
 fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     let path = dir.join("log.ndjson");
-    // let ... else は、形が合わなければ else の中で抜ける。ログがまだ無ければ、切り詰めるものが無いので、何もせず終える。
+    // let ... else は、形が合わなければ else の中で抜ける。ログがまだ無いとき、確定した操作が無い（last_seq が 0）なら切り詰めるものが無いので何もせず終え、あるなら、失われたログなので、blob を書く前に断る（missing_log）。
     let Some(bytes) = read_log(&path)? else {
         return missing_log(last_seq);
     };
@@ -189,6 +189,7 @@ fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     Ok(())
 }
 
+// log.ndjson が無いときの扱い。last_seq が 1 以上なら、確定した操作のログが無いので NotFound（終了コード3）。append_log が、開いたあとにログが消えたときに止まるのと同じ種類で、blob を書く前に止める。0 なら、まだ何も無いだけなので何もしない。
 fn missing_log(last_seq: u64) -> Result<(), Error> {
     if last_seq > 0 {
         return Err(Error::NotFound(
@@ -903,6 +904,7 @@ mod tests {
     }
 
     #[test]
+    // 切り詰めの時点で止まるので、record は blob も書かない。
     fn 確定した操作があるのにログが無ければ切り詰めの時点で対象なしになる() {
         let dir = TestDir::new("fs_recover_missing_log");
         let first = initialized(&dir);
@@ -916,6 +918,7 @@ mod tests {
     }
 
     #[test]
+    // last_seq が 0 のときは、今までどおり何もしない。
     fn 確定した操作が無ければログが無くても切り詰めは何もせず終わる() {
         let dir = TestDir::new("fs_recover_missing_log_empty");
         committed(&dir);
