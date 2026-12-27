@@ -201,6 +201,19 @@ mod tests {
     }
 
     #[test]
+    fn 先頭の0があっても数として読める() {
+        assert_eq!(
+            parse_bbox("007,01,0,000"),
+            Ok(Bbox {
+                h: 0,
+                w: 0,
+                x: 7,
+                y: 1
+            })
+        );
+    }
+
+    #[test]
     fn 整数が4つでない_bbox_は読めない() {
         for text in [
             "",

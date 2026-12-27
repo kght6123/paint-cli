@@ -1026,6 +1026,19 @@ fn blob_が壊れていれば_view_は終了コード5で何も書かない() {
 }
 
 #[test]
+fn blob_が無ければ_view_は終了コード3で何も書かない() {
+    let dir = Workdir::new("view_missing_blob");
+    let init = init_sample(&dir, &sample_pixels());
+    fs::remove_file(blob_path(&dir, &init)).expect("消せる");
+
+    let output = dir.paint(&["view", "--bbox", "0,0,2,2", "--scale", "1"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+    assert!(!dir.file(".paint/views").exists());
+}
+
+#[test]
 // 頼み方の誤りは、どれも引数の誤り（2）。画像を読む前に断るので、views も作らない。
 fn view_の頼み方の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("view_bad_args");
