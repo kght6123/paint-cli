@@ -1,3 +1,5 @@
+// この部品は、操作を 1 つ受け取って、単独のコマンドと同じユースケースを呼ぶ。apply だけの別の計算は作らない。
+// use は他のモジュールの名前を使えるようにする。crate:: は、このクレートの一番上からの場所。
 use crate::checkpoint::{CheckpointRequest, checkpoint, planned};
 use crate::error::Error;
 use crate::export::verified_image;
@@ -11,6 +13,8 @@ use paint_domain::image::Image;
 use paint_domain::patch::{MAX_EXTERNAL_BYTES, Place};
 use paint_domain::region::{Bounds, Point};
 
+// Op は、apply で実行できる 1 つの操作。enum の形ごとに、要る値（名前つきのフィールド）が違う。
+// ログの op の行から seq と image を除いたものと同じ中身。Option<String> の id は、書かなくてもよい（書いたら採番と同じかを確かめる）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     Checkpoint {
@@ -41,7 +45,10 @@ pub enum Op {
     },
 }
 
+// impl 型 { } は、その型のメソッドを書く場所。
 impl Op {
+    // &'static str は、プログラムが動く間ずっとある文字の借用（コードに書いた文字列）。Self:: は、この型自身。
+    // { .. } は「中のフィールドは見ない」という書き方。
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
@@ -55,24 +62,35 @@ impl Op {
     }
 }
 
+/// 1 つの操作を実行し、影響する範囲（bbox）と、採番した id（範囲かチェックポイントを作ったとき）を返す。
+/// # Errors
+/// そのコマンドが失敗するとき。指定した id が採番と違うとき（2）。
 pub fn run_op(
+    // &mut は書き換える借り方。impl A + B は「A と B の両方の約束を満たす型」なら何でも受け取る。
     store: &mut (impl Store + ProjectReader),
     op: &Op,
+    // (A, B) は 2 つの値の組（タプル）。
 ) -> Result<(Bounds, Option<String>), Error> {
+    // match は形ごとに処理を分ける。全部の形を書かないとコンパイルできない（_ => は禁止）。
     match op {
+        // as_deref は Option<String> を Option<&str> にする（中身を借りるだけ）。clone は持ち主のある複製。
         Op::Checkpoint { id, name } => run_checkpoint(store, id.as_deref(), name.clone()),
+        // Fill はコマンドの頼み方そのもの。版の確かめは apply の入口で済ませるので None。
         Op::Fill { color, region } => {
             let request = Fill {
+                // *color は、借りている値（&Rgba）の中身を取り出す。
                 color: *color,
                 expected_revision: None,
                 region: region.clone(),
             };
+            // ? は、Err ならその場で関数を抜けて返す。.preview.bbox は、返った値の中の中の値。
             Ok((fill(store, &request)?.preview.bbox, None))
         }
         Op::PatchExternal {
             place,
             region,
             source,
+            // 外部の画像は、先に blobs から読む必要があるので、別の関数に分ける。
         } => run_patch_external(store, *place, region.clone(), source),
         Op::PatchSelf { offset, region } => {
             let request = PatchSelf {
@@ -100,6 +118,7 @@ pub fn run_op(
     }
 }
 
+// checkpoint と rollback は、次の id と、影響する範囲（画像の全体）を planned で先に求める。
 fn run_checkpoint(
     store: &mut (impl Store + ProjectReader),
     id: Option<&str>,
@@ -110,11 +129,14 @@ fn run_checkpoint(
         expected_revision: None,
         name,
     };
+    // 書く前に、指定された id が次の番号と同じかを確かめる。
     ensure_id(id, &next.id)?;
 
+    // .map(|x| ...) は、Ok の中身だけを変えるクロージャ（無名の関数）を当てる。Err はそのまま返る。
     checkpoint(store, &request).map(|saved| (next.preview.bbox, Some(saved.id)))
 }
 
+// rollback の版。戻し先の確かめ（blob のハッシュ）は、ユースケースの中で行う。
 fn run_rollback(
     store: &mut (impl Store + ProjectReader),
     id: Option<&str>,
@@ -130,6 +152,7 @@ fn run_rollback(
     rollback(store, &request).map(|saved| (next.preview.bbox, Some(saved.id)))
 }
 
+// 範囲の id は、project.json の next_region から決まる。
 fn run_region_add(
     store: &mut (impl Store + ProjectReader),
     id: Option<&str>,
@@ -141,17 +164,21 @@ fn run_region_add(
     region_add(store, request).map(|added| (added.preview.bbox, Some(added.region_id)))
 }
 
+// 外部の画像を blobs から読んで、patch --from external と同じユースケースに渡す。
 fn run_patch_external(
     store: &mut (impl Store + ProjectReader),
     place: Place,
     region: String,
     source: &ImageRef,
 ) -> Result<(Bounds, Option<String>), Error> {
+    // |hash, len| { ... } は、引数を 2 つ受け取るクロージャ。load_image が、読み方としてこれを呼ぶ。
+    // このクロージャは store を読むだけの借り方なので、呼び終わった下で store を書き換えられる。
     let external = load_image(source, MAX_EXTERNAL_BYTES, |hash, len| {
         store.read_blob(hash, len)
     })?;
     let request = PatchExternal {
         expected_revision: None,
+        // & は借用。画像を持ち主のまま貸す。
         external: &external,
         place,
         region,
@@ -160,7 +187,9 @@ fn run_patch_external(
     Ok((patch_external(store, &request)?.preview.bbox, None))
 }
 
+// Result<(), Error> の () は「値なし」。確かめるだけの関数。
 fn ensure_id(given: Option<&str>, assigned: &str) -> Result<(), Error> {
+    // if let 形 = 値 && 条件 は、形が合って、条件も満たすときだけ入る（let チェーン）。
     if let Some(given) = given
         && given != assigned
     {
@@ -172,11 +201,16 @@ fn ensure_id(given: Option<&str>, assigned: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// pub(crate) は、このクレートの中だけに見せる。画像の参照（blob の名前と大きさ）を確かめながら読む。
+// 読み方は引数で受け取るので、.paint/blobs からも --blobs の場所からも同じ確かめで読める。
 pub(crate) fn load_image(
     reference: &ImageRef,
     limit: usize,
+    // impl FnOnce(引数) -> 戻り値 は、1 回だけ呼ぶ関数やクロージャを受け取る書き方。
     read: impl FnOnce(&str, usize) -> Result<Vec<u8>, Error>,
 ) -> Result<Image, Error> {
+    // blob の名前は BLAKE3 の 16 進 64 桁だけ。ほかの文字を通すと、フォルダの外を指せてしまう。
+    // bytes().all(..) は、全部のバイトが条件を満たすか。matches! は値が形に合うかで、b'0'..=b'9' はバイトの範囲。
     let is_hash = reference.blob.len() == 64
         && reference
             .blob
@@ -187,6 +221,7 @@ pub(crate) fn load_image(
             "画像の blob は、16 進の小文字 64 桁で指定してください".to_string(),
         ));
     }
+    // 読む前に大きさを確かめる（大きすぎる画像のために、メモリを確保しない）。
     let len = Image::byte_len(reference.width, reference.height)?;
     if len > limit {
         return Err(Error::InvalidInput(format!(
@@ -195,10 +230,12 @@ pub(crate) fn load_image(
     }
     let pixels = read(&reference.blob, len)?;
 
+    // ハッシュが合うことを確かめてから、画像にする（合わなければ終了コード 5）。
     verified_image(reference, pixels)
 }
 
 #[cfg(test)]
+// pub(crate) mod にして、偽物の保存先などを apply のテストでも使う。
 pub(crate) mod tests {
     use super::{Op, run_op};
     use crate::checkpoint::{CheckpointRequest, checkpoint};
@@ -224,6 +261,7 @@ pub(crate) mod tests {
     };
 
     #[derive(Clone, Default, PartialEq, Debug)]
+    // MemoryStore は、ファイルの代わりにメモリに持つ偽物の保存先。
     pub(crate) struct MemoryStore {
         blobs: BTreeMap<String, Vec<u8>>,
         lines: Vec<LogLine>,
@@ -284,8 +322,10 @@ pub(crate) mod tests {
         }
     }
 
+    // 4×3 の画像で init した保存先。外部の画像の blob も入れておく。
     pub(crate) fn stored() -> MemoryStore {
         let mut store = MemoryStore::default();
+        // (0..48).collect() は、0 から 47 までの数を順に並べた Vec を作る。
         let pixels = (0..48).collect();
         let image = Image::new(4, 3, pixels).expect("作れる");
         init(&mut store, "test", &image).expect("init できる");
@@ -303,6 +343,7 @@ pub(crate) mod tests {
         }
     }
 
+    // すべての種類の操作を 1 回以上使う並び。
     pub(crate) fn all_ops() -> Vec<Op> {
         vec![
             region_op(Some("r1")),
@@ -332,6 +373,7 @@ pub(crate) mod tests {
         ]
     }
 
+    // all_ops と同じことを、コマンドのユースケースを 1 つずつ呼んで行う。
     fn run_commands(store: &mut MemoryStore) {
         let add = RegionAdd {
             expected_revision: None,
@@ -375,6 +417,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    // 保存先の中身（blob・ログ・project.json）が丸ごと同じになることを確かめる。
     fn 操作を順に実行した結果は_コマンドを順に実行した結果と同じになる() {
         let mut by_op = stored();
         let mut by_command = stored();
