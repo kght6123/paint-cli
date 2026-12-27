@@ -216,6 +216,12 @@ fn parse_region(region: &Value) -> Result<Region, Error> {
         // ::<Result<Vec<Point>, Error>> は、集める先の型の指定。点が 1 つでも壊れていれば、Err。
         .collect::<Result<Vec<Point>, Error>>()?;
 
+    if !(0.0..=f64::MAX).contains(&feather) {
+        return Err(missing("regions[].feather（0 以上の数）"));
+    }
+    if polygon.len() < 3 {
+        return Err(missing("regions[].polygon（3 点以上）"));
+    }
     // フィールドと同じ名前の変数があるときは、feather, と名前だけで書ける（省略記法）。
     Ok(Region {
         feather,
@@ -658,6 +664,10 @@ mod tests {
             json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0]]}]),
             json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0, "a"]]}]),
             json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0, 2.0, 3.0]]}]),
+            json!([{"id": "r1", "feather": -0.5, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([{"id": "r1", "feather": f64::NAN, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0]]}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": []}]),
         ];
 
         for regions in broken {
