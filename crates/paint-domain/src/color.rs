@@ -6,6 +6,7 @@
 // const は、プログラムの間ずっと変わらない値。f32 は 32 ビットの小数。1_000 のような _ は、桁を読みやすくするための区切りで、値は変わらない。
 const ENCODED_KNEE: f64 = 0.04045;
 const LINEAR_SLOPE: f64 = 12.92;
+// 画像を混ぜる f32 版の値。上の f64 と同じ値を、型の変換（as f32）を使わずに、別の定数として持つ（値を変えないので、view の固定値のテストは変わらない）。
 const ENCODED_KNEE_F32: f32 = 0.04045;
 const LINEAR_KNEE_F32: f32 = 0.003_130_8;
 const LINEAR_SLOPE_F32: f32 = 12.92;
