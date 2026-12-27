@@ -83,13 +83,13 @@ pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
     // len は残すバイト数、last は確定済みの最後の通し番号（まだ無ければ 0）。split_inclusive は、区切り（改行）を行の末尾に含めたまま、バイト列を行ごとに分ける。|byte| *byte == b'\n' は、改行かどうかを調べるクロージャ。
     let mut len = 0;
     let mut last = 0;
-    for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
+    for (index, chunk) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
         // 改行で終わらない行（書き途中）で止める。
         if !chunk.ends_with(b"\n") {
             break;
         }
         // seq は、この行の通し番号（ヘッダには無いので Option。無ければ None）。
-        let seq = line_seq(chunk)?;
+        let seq = line_seq(chunk, index == 0)?;
         // last_seq より後ろの行が最初に出たところで止める。それより後ろは、有効な行に見えても、全部捨てる。is_some_and は、Some のときだけ条件を調べる。
         if seq.is_some_and(|seq| seq > last_seq) {
             break;
@@ -107,10 +107,16 @@ pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
 }
 
 // 1行の JSON から、通し番号（"seq"）を取り出す。JSON として読めなければ内部エラー。
-fn line_seq(line: &[u8]) -> Result<Option<u64>, Error> {
+fn line_seq(line: &[u8], first: bool) -> Result<Option<u64>, Error> {
     let value: Value = serde_json::from_slice(line)
         .map_err(|error| Error::Internal(format!("log.ndjson の行を読めません: {error}")))?;
-    Ok(value["seq"].as_u64())
+    match value["seq"].as_u64() {
+        Some(seq) => Ok(Some(seq)),
+        None if first && value["type"] == "header" => Ok(None),
+        None => Err(Error::Internal(
+            "log.ndjson の行に通し番号がありません（1 行目のヘッダだけは、無くてよい）".to_string(),
+        )),
+    }
 }
 
 // seq が last の次（last + 1）か。checked_add は、あふれたら None を返す足し算。違えば、欠けているか重なっているので、内部エラー。
@@ -337,6 +343,40 @@ mod tests {
     #[test]
     fn 確定している範囲の壊れた行は内部エラーになる() {
         let result = confirmed_log_len(b"{\"seq\":1}\nnot json\n", 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 確定している範囲の2行目以降に通し番号が無ければ内部エラーになる() {
+        let log = b"{\"type\":\"header\"}\n{\"x\":1}\n{\"seq\":1}\n";
+
+        let result = confirmed_log_len(log, 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 通し番号が数でない行は内部エラーになる() {
+        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":\"2\"}\n";
+
+        let result = confirmed_log_len(log, 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 先頭の行がヘッダでも通し番号の行でもなければ内部エラーになる() {
+        let result = confirmed_log_len(b"{\"x\":1}\n{\"seq\":1}\n", 1);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn ヘッダが2行目にあっても通し番号が無ければ内部エラーになる() {
+        let log = b"{\"seq\":1}\n{\"type\":\"header\"}\n";
+
+        let result = confirmed_log_len(log, 1);
 
         assert!(matches!(result, Err(Error::Internal(_))));
     }
