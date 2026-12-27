@@ -14,12 +14,17 @@ use paint_usecase::export::export;
 use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
 use paint_usecase::init::init;
 // patch --from self のユースケースと、頼み方の型。
-use paint_usecase::patch::{PatchSelf, patch_self, patch_self_preview};
+use paint_usecase::patch::{
+    PatchExternal, PatchSelf, patch_external, patch_external_preview, patch_self,
+    patch_self_preview,
+};
 use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
 use paint_usecase::store::Project;
 use paint_usecase::view::{ViewRequest, view};
-use paint_usecase::{Bbox, Bounds, ColorError, Point, Rgba, Sampling, format_color, parse_color};
+use paint_usecase::{
+    Bbox, Bounds, ColorError, Place, Point, Rgba, Sampling, format_color, parse_color,
+};
 // json! で標準出力に出す1行を作る。
 use serde_json::{Value, json};
 use std::path::Path;
@@ -224,6 +229,26 @@ pub fn parse_offset(text: &str) -> Result<(i32, i32), String> {
     }
 }
 
+pub fn parse_place(text: &str) -> Result<Place, String> {
+    let parts: Vec<&str> = text.split(',').collect();
+    let numbers = match parts.as_slice() {
+        [x, y, w, h] => (
+            x.parse::<i32>().ok(),
+            y.parse::<i32>().ok(),
+            w.parse::<u32>().ok(),
+            h.parse::<u32>().ok(),
+        ),
+        _ => (None, None, None, None),
+    };
+
+    match numbers {
+        (Some(x), Some(y), Some(w), Some(h)) if w > 0 && h > 0 => Ok(Place { h, w, x, y }),
+        _ => Err(format!(
+            "x,y,w,h の4つの整数（x, y は負の値も可、w と h は1以上）をカンマで区切って指定してください（受け取った値: {text}）"
+        )),
+    }
+}
+
 /// --sampling の値（lanczos か nearest）を読む。clap の value_parser として使う。
 /// # Errors
 /// 知らない名前のとき。
@@ -398,6 +423,57 @@ fn run_patch_self_write(request: &PatchSelf) -> Result<(), Failure> {
     Ok(())
 }
 
+pub fn run_patch_external(
+    path: &Path,
+    place: Place,
+    region: String,
+    expected_revision: Option<u64>,
+    dry_run: bool,
+) -> Result<(), Failure> {
+    let bytes = read_file_limited(path, max_input_bytes())?;
+    let external = PngCodec.decode(&bytes)?;
+    let request = PatchExternal {
+        expected_revision,
+        external: &external,
+        place,
+        region,
+    };
+
+    if dry_run {
+        run_patch_external_preview(&request)
+    } else {
+        run_patch_external_write(&request)
+    }
+}
+
+fn run_patch_external_preview(request: &PatchExternal<'_>) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let preview = patch_external_preview(&store, request)?;
+    println!("{}", region_preview_line(&preview, "patch"));
+    Ok(())
+}
+
+fn run_patch_external_write(request: &PatchExternal<'_>) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let done = patch_external(&mut store, request)?;
+    println!("{}", patch_external_line(&done, request));
+    Ok(())
+}
+
+fn patch_external_line(done: &Filled, request: &PatchExternal<'_>) -> Value {
+    json!({
+        "command": "patch",
+        "dry_run": false,
+        "from": "external",
+        "region_id": request.region,
+        "place": [request.place.x, request.place.y, request.place.w, request.place.h],
+        "blob": done.blob,
+        "bbox": bbox_json(&done.preview.bbox),
+        "tiles": done.preview.tiles,
+        "project_revision": done.project_revision,
+    })
+}
+
 // 貼った結果の 1 行。blob は新しい画像の名前。offset は [dx, dy]。
 fn patch_self_line(done: &Filled, request: &PatchSelf) -> Value {
     json!({
@@ -452,14 +528,15 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::{
-        Polygon, fill_line, init_line, max_input_bytes, parse_bbox, parse_offset, parse_point,
-        parse_polygon, parse_rgba, parse_sampling, patch_self_line, pick_line, region_added_line,
-        region_preview_line, round6,
+        Polygon, fill_line, init_line, max_input_bytes, parse_bbox, parse_offset, parse_place,
+        parse_point, parse_polygon, parse_rgba, parse_sampling, patch_external_line,
+        patch_self_line, pick_line, region_added_line, region_preview_line, round6,
     };
     use paint_usecase::Picked;
     use paint_usecase::fill::{Fill, Filled};
     // テストで、頼み方を作る。
-    use paint_usecase::patch::PatchSelf;
+    use paint_usecase::Place;
+    use paint_usecase::patch::{PatchExternal, PatchSelf};
     use paint_usecase::pick::PickResult;
     use paint_usecase::region::{RegionAdded, RegionPreview};
     use paint_usecase::store::{ImageRef, Project};
@@ -847,6 +924,79 @@ mod tests {
             json!({
                 "command": "patch", "dry_run": false, "from": "self",
                 "region_id": "r2", "offset": [-3, 12], "blob": "abc",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 9
+            })
+        );
+    }
+
+    #[test]
+    fn place_は_x_y_w_h_の整数4つで読む() {
+        let place = |x, y, w, h| Place { h, w, x, y };
+
+        assert_eq!(parse_place("10,20,30,40"), Ok(place(10, 20, 30, 40)));
+        assert_eq!(parse_place("-5,-6,3,4"), Ok(place(-5, -6, 3, 4)));
+        assert_eq!(parse_place("0,0,1,1"), Ok(place(0, 0, 1, 1)));
+        assert_eq!(
+            parse_place("-2147483648,2147483647,4294967295,4294967295"),
+            Ok(place(i32::MIN, i32::MAX, u32::MAX, u32::MAX))
+        );
+    }
+
+    #[test]
+    fn 読めない_place_は読めない() {
+        for text in [
+            "",
+            "1,2,3",
+            "1,2,3,4,5",
+            "1,2,0,4",
+            "1,2,3,0",
+            "1,2,-3,4",
+            "1,2,3,-4",
+            "a,b,c,d",
+            "1.5,2,3,4",
+            " 1,2,3,4",
+            "1, 2,3,4",
+            "1,2,3,4 ",
+            "2147483648,0,1,1",
+            "0,-2147483649,1,1",
+            "0,0,4294967296,1",
+            "1;2;3;4",
+        ] {
+            assert!(parse_place(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn 外部の画像を貼った結果の行は範囲と_place_と新しい_blob_と版を持つ() {
+        let done = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        let external = paint_usecase::Image::new(1, 1, vec![0, 0, 0, 255]).expect("作れる");
+        let request = PatchExternal {
+            expected_revision: None,
+            external: &external,
+            place: Place {
+                h: 20,
+                w: 30,
+                x: -4,
+                y: 7,
+            },
+            region: "r2".to_string(),
+        };
+
+        let line = patch_external_line(&done, &request);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "patch", "dry_run": false, "from": "external",
+                "region_id": "r2", "place": [-4, 7, 30, 20], "blob": "abc",
                 "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
                 "tiles": 3, "project_revision": 9
             })

@@ -204,6 +204,135 @@ const BAD_PATCH_ARGS: [(&[&str], &str); 13] = [
     ),
 ];
 
+const BAD_PATCH_EXTERNAL_ARGS: [(&[&str], &str); 17] = [
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,3",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "external",
+            "--path",
+            "ext.png",
+            "--place",
+            "1,2,3,4,5",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,0,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,3,0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,-3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "external",
+            "--path",
+            "ext.png",
+            "--place",
+            "1.5,2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "a,b,c,d",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1, 2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--place", "1,2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,3,4", "--offset", "1,2",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--offset", "1,2",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1,2", "--path", "ext.png",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1,2", "--place", "1,2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--path", "ext.png", "--place", "1,2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,3,4", "extra",
+        ],
+        "usage",
+    ),
+];
+
 // テスト用の空の一時フォルダ。paint はこのフォルダを「いまのフォルダ」として動かす。Drop で片付ける（paint-infra の test_dir.rs と同じ形）。
 struct Workdir {
     path: PathBuf,
@@ -2611,6 +2740,392 @@ fn patch_self_は_paint_が無い_blob_が壊れた_ロック中を断る() {
     // 別のプロセスが、書く側のロックを持っている状態を作る（holder が生きている間、ロックが続く）。
     let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
     // try_lock は、待たずにロックを取ろうとする。
+    holder.try_lock().expect("ロックを取れる");
+    let locked = dir.paint(&args);
+    assert_eq!(locked.status.code(), Some(4));
+    assert_eq!(error_json(&locked)["error"]["kind"], "conflict");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+fn write_external(dir: &Workdir, name: &str, width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(&[
+                u8::try_from(255 - x * 9 % 256).unwrap_or(0),
+                u8::try_from(y * 20 % 256).unwrap_or(0),
+                77,
+                255,
+            ]);
+        }
+    }
+    write_png_sized(&dir.file(name), width, height, &pixels);
+    pixels
+}
+
+#[test]
+fn patch_external_は範囲に外部の_png_を貼って_json_を1行だけ出す() {
+    let dir = Workdir::new("patch_external_ok");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 10, 8);
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "10,8,10,8",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "patch");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["from"], "external");
+    assert_eq!(line["region_id"], "r1");
+    assert_eq!(line["place"], serde_json::json!([10, 8, 10, 8]));
+    assert_eq!(line["project_revision"], 3);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(line["blob"].as_str().map(str::len), Some(64));
+}
+
+#[test]
+fn patch_external_は窓に外部の画素を写し窓の外は変えない() {
+    let dir = Workdir::new("patch_external_pixels");
+    let before = init_opaque_with_region(&dir, "0");
+    let external = write_external(&dir, "ext.png", 10, 8);
+
+    dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "10,8,10,8",
+    ]);
+
+    let after = exported_pixels(&dir);
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside = (10..20).contains(&x) && (8..16).contains(&y);
+            let expected: &[u8] = if inside {
+                pixel_at(&external, 10, x - 10, y - 8)
+            } else {
+                pixel_at(&before, 40, x, y)
+            };
+            assert_eq!(pixel_at(&after, 40, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn patch_external_は_place_の外を範囲の中でも変えない() {
+    let dir = Workdir::new("patch_external_small_place");
+    let before = init_opaque_with_region(&dir, "0");
+    let external = write_external(&dir, "ext.png", 4, 3);
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "12,9,4,3",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let after = exported_pixels(&dir);
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside = (12..16).contains(&x) && (9..12).contains(&y);
+            let expected: &[u8] = if inside {
+                pixel_at(&external, 4, x - 12, y - 9)
+            } else {
+                pixel_at(&before, 40, x, y)
+            };
+            assert_eq!(pixel_at(&after, 40, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn patch_external_のぼかしの外の画素も変わらない() {
+    let dir = Workdir::new("patch_external_blur");
+    let before = init_opaque_with_region(&dir, "2");
+    write_external(&dir, "ext.png", 7, 5);
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "2,2,36,26",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let bbox = stdout_json(&output)["bbox"].clone();
+    let (bx, by) = (
+        bbox["x"].as_u64().unwrap_or(0),
+        bbox["y"].as_u64().unwrap_or(0),
+    );
+    let (bw, bh) = (
+        bbox["w"].as_u64().unwrap_or(0),
+        bbox["h"].as_u64().unwrap_or(0),
+    );
+    assert_eq!((bx, by, bw, bh), (4, 2, 22, 20));
+    let after = exported_pixels(&dir);
+    let mut changed = 0;
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let (px, py) = (u64::from(x), u64::from(y));
+            let inside = px >= bx && px < bx + bw && py >= by && py < by + bh;
+            let same = pixel_at(&after, 40, x, y) == pixel_at(&before, 40, x, y);
+            if !inside {
+                assert!(same, "bbox の外が変わった: ({x}, {y})");
+            } else if !same {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 100, "bbox の中は貼られている: {changed}");
+}
+
+#[test]
+fn patch_external_は画像からはみ出す_place_も貼れる() {
+    let dir = Workdir::new("patch_external_off_image");
+    let before = init_opaque_with_region(&dir, "0");
+    let external = write_external(&dir, "ext.png", 20, 16);
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "-5,-4,20,16",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let after = exported_pixels(&dir);
+    assert_eq!(pixel_at(&after, 40, 10, 8), pixel_at(&external, 20, 15, 12));
+    let corner = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "35,25,20,16",
+    ]);
+    assert_eq!(corner.status.code(), Some(0));
+    assert_eq!(
+        pixel_at(&exported_pixels(&dir), 40, 19, 15),
+        pixel_at(&after, 40, 19, 15)
+    );
+    assert_ne!(pixel_at(&before, 40, 10, 8), pixel_at(&after, 40, 10, 8));
+}
+
+#[test]
+fn patch_external_は外部の画像の_blob_とログと_project_json_を書く() {
+    let dir = Workdir::new("patch_external_files");
+    init_opaque_with_region(&dir, "0");
+    let external = write_external(&dir, "ext.png", 5, 4);
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "11,9,5,4",
+    ]);
+    fs::remove_file(dir.file("ext.png")).expect("消せる");
+
+    assert_eq!(output.status.code(), Some(0));
+    let blob = stdout_json(&output)["blob"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["image"]["blob"], blob.as_str());
+    assert_eq!(project["regions"], before["regions"]);
+    assert_eq!(project["project_revision"], 3);
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 4);
+    let line = &lines[3];
+    assert_eq!(line["op"], "patch_external");
+    assert_eq!(line["seq"], 3);
+    assert_eq!(line["region"], "r1");
+    assert_eq!(line["place"], serde_json::json!([11, 9, 5, 4]));
+    assert_eq!(line["image"], project["image"]);
+    assert_eq!(line["source"]["width"], 5);
+    assert_eq!(line["source"]["height"], 4);
+    let source = line["source"]["blob"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let blobs_after = blob_names(&dir);
+    assert_eq!(blobs_after.len(), blobs_before.len() + 2);
+    assert!(blobs_after.contains(&source));
+    assert!(blobs_after.contains(&blob));
+    let stored = fs::read(dir.file(".paint/blobs").join(&source)).expect("読める");
+    assert_eq!(stored, external);
+    let text = fs::read_to_string(dir.file(".paint/log.ndjson")).expect("読める");
+    assert!(!text.contains("ext.png"), "元のパスが残っている");
+    let project_text = fs::read_to_string(dir.file(".paint/project.json")).expect("読める");
+    assert!(!project_text.contains("ext.png"), "元のパスが残っている");
+}
+
+#[test]
+fn patch_external_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("patch_external_dry");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "11,9,5,4",
+        "--dry-run",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "patch");
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert!(line.get("blob").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn patch_external_は_png_の誤りと_place_の誤りを断り何も書かない() {
+    let dir = Workdir::new("patch_external_bad_input");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    fs::write(dir.file("text.png"), b"not a png").expect("書ける");
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let cases: [(&str, &str, i32, &str); 3] = [
+            ("missing.png", "11,9,5,4", 3, "not_found"),
+            ("text.png", "11,9,5,4", 2, "invalid_input"),
+            ("ext.png", "100,100,5,4", 2, "invalid_input"),
+        ];
+        for (path, place, code, kind) in cases {
+            let mut args = vec![
+                "patch", "--region", "r1", "--from", "external", "--path", path, "--place", place,
+            ];
+            args.extend_from_slice(extra);
+
+            let output = dir.paint(&args);
+
+            assert_eq!(output.status.code(), Some(code), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
+            assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn patch_external_は知らない範囲と違う版を断り何も書かない() {
+    let dir = Workdir::new("patch_external_reject");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    let before = snapshot(&dir.file(".paint"));
+    let base = [
+        "--from", "external", "--path", "ext.png", "--place", "11,9,5,4",
+    ];
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut unknown = vec!["patch", "--region", "r9"];
+        unknown.extend_from_slice(&base);
+        unknown.extend_from_slice(extra);
+        let output = dir.paint(&unknown);
+        assert_eq!(output.status.code(), Some(3), "{unknown:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+
+        let mut stale = vec!["patch", "--region", "r1", "--expected-revision", "1"];
+        stale.extend_from_slice(&base);
+        stale.extend_from_slice(extra);
+        let output = dir.paint(&stale);
+        assert_eq!(output.status.code(), Some(4), "{stale:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let mut ok = vec!["patch", "--region", "r1", "--expected-revision", "2"];
+    ok.extend_from_slice(&base);
+    assert_eq!(dir.paint(&ok).status.code(), Some(0));
+    assert_eq!(dir.read_json(".paint/project.json")["project_revision"], 3);
+}
+
+#[test]
+fn patch_external_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("patch_external_bad_args");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    let before = snapshot(&dir.file(".paint"));
+
+    for (args, kind) in BAD_PATCH_EXTERNAL_ARGS {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn patch_external_は_paint_が無い_blob_が壊れた_ロック中を断る() {
+    let empty = Workdir::new("patch_external_no_project");
+    write_external(&empty, "ext.png", 5, 4);
+    let args = [
+        "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "11,9,5,4",
+    ];
+    assert_eq!(empty.paint(&args).status.code(), Some(3));
+    assert!(!empty.file(".paint").exists());
+
+    let dir = Workdir::new("patch_external_broken");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    let project = dir.read_json(".paint/project.json");
+    let blob = dir
+        .file(".paint/blobs")
+        .join(project["image"]["blob"].as_str().unwrap_or_default());
+    let mut bytes = fs::read(&blob).expect("読める");
+    bytes[0] ^= 1;
+    fs::write(&blob, &bytes).expect("書ける");
+    let before = snapshot(&dir.file(".paint"));
+    assert_eq!(dir.paint(&args).status.code(), Some(5));
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
     holder.try_lock().expect("ロックを取れる");
     let locked = dir.paint(&args);
     assert_eq!(locked.status.code(), Some(4));

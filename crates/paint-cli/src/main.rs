@@ -17,7 +17,7 @@ use paint_usecase::patch::PatchSelf;
 use paint_usecase::region::RegionAdd;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::view::ViewRequest;
-use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Sampling};
+use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
 // ExitCode は、プログラムの終了コードを表す型。
@@ -104,8 +104,11 @@ struct PatchArgs {
     from: PatchFrom,
     // allow_hyphen_values は、-3,4 のように - で始まる値を、別の引数と見なさず値として受け取る指定。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_offset)]
-    // (i32, i32) は、符号つきの整数 2 つの組。parse_offset が読む。
-    offset: (i32, i32),
+    offset: Option<(i32, i32)>,
+    #[arg(long)]
+    path: Option<PathBuf>,
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_place)]
+    place: Option<Place>,
     #[arg(long)]
     region: String,
 }
@@ -113,9 +116,10 @@ struct PatchArgs {
 // patch の --from の値。self は、画像の中の別の場所から写す（self は Rust の予約語なので、名前だけ Itself にして、書き方は self にする）。
 #[derive(Clone, Copy, ValueEnum)]
 enum PatchFrom {
+    External,
     // コマンドラインで書く名前は self。Rust では self が予約語なので、enum の名前だけ Itself にする。
     #[value(name = "self")]
-    // self の形。いまはこれだけ（external は、あとの段で足す）。
+    // self の形。
     Itself,
 }
 
@@ -229,23 +233,35 @@ fn run() -> Result<(), Failure> {
     }
 }
 
-// patch の --from ごとに、ユースケースを呼ぶ。コマンドを足すときは、ここに腕を足す。
-// args は、持ち主ごと受け取る（このあと、中の String を移して使う）。
 fn run_patch(args: PatchArgs) -> Result<(), Failure> {
-    // enum の形ごとに分ける。_ を使わず、全部の形を書く。
-    match args.from {
-        // PatchSelf を作って、組み立て役（commands）に渡す。
-        PatchFrom::Itself => commands::run_patch_self(
-            // &{ ... } は、作った値を借りて渡す。
+    let PatchArgs {
+        dry_run,
+        expected_revision,
+        from,
+        offset,
+        path,
+        place,
+        region,
+    } = args;
+
+    match (from, offset, path, place) {
+        (PatchFrom::External, None, Some(path), Some(place)) => {
+            commands::run_patch_external(&path, place, region, expected_revision, dry_run)
+        }
+        (PatchFrom::External, ..) => Err(Failure::Usage(
+            "--from external には、--path と --place が要ります（--offset は使えません）"
+                .to_string(),
+        )),
+        (PatchFrom::Itself, Some(offset), None, None) => commands::run_patch_self(
             &PatchSelf {
-                expected_revision: args.expected_revision,
-                // (i32, i32) は Copy なので、そのまま取り出せる。
-                offset: args.offset,
-                // String は、持ち主ごと移す（複製しない）。
-                region: args.region,
+                expected_revision,
+                offset,
+                region,
             },
-            // dry_run は、頼み方には入れず、別の引数にする（fill と同じ）。
-            args.dry_run,
+            dry_run,
         ),
+        (PatchFrom::Itself, ..) => Err(Failure::Usage(
+            "--from self には、--offset が要ります（--path と --place は使えません）".to_string(),
+        )),
     }
 }
