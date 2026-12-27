@@ -4,6 +4,7 @@
 use paint_usecase::error::Error;
 use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
 use paint_usecase::{MAX_FEATHER, Point};
+// BTreeSet は、重ならない値の集まり（標準ライブラリ）。
 use std::collections::BTreeSet;
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
 use serde_json::{Value, json};
@@ -193,21 +194,31 @@ fn parse_regions(value: &Value) -> Result<Vec<Region>, Error> {
     // as_array は、配列なら Some、そうでなければ None。ok_or_else は、None を、関数が作る Err に変える。|| は、引数の無いクロージャ。
     let items = list.as_array().ok_or_else(|| missing("regions"))?;
     // collect は、Result の並びを、Result<Vec<_>, _> にまとめる（途中で Err があれば、最初の Err を返す）。
+    // 項目を 1 つずつ範囲にして、Vec にまとめる（1 つでも壊れていれば、その Err）。
     let regions = items
         .iter()
         .map(parse_region)
         .collect::<Result<Vec<_>, _>>()?;
 
+    // 範囲の id は重ならない（region add は、新しい id を連番で作る）。重なる project.json は壊れているので断る。
+    // 同じ id の範囲があれば、
     if has_duplicate_id(&regions) {
+        // 壊れた project.json として断る。
         return Err(missing("regions[].id（重ならない名前）"));
     }
 
+    // 読めた範囲を、成功として返す。
     Ok(regions)
 }
 
+// 同じ id の範囲が 2 つ以上あるか。
 fn has_duplicate_id(regions: &[Region]) -> bool {
+    // BTreeSet は、重ならない値の集まり。insert は、新しい値なら true、すでにあれば false を返す。
+    // これまでに見た id の集まり。mut は、あとで足すので書き換えられる変数。
     let mut seen = BTreeSet::new();
 
+    // all は、全部が true のときだけ true（1 つでも false なら、そこで止まる）。全部が新しい id でなければ、重なりがある。! で反転。
+    // 重なった id が 1 つでもあれば true（all は、全部が新しいときだけ true）。
     !regions.iter().all(|region| seen.insert(&region.id))
 }
 
@@ -233,10 +244,16 @@ fn parse_region(region: &Value) -> Result<Region, Error> {
         .collect::<Result<Vec<Point>, Error>>()?;
 
     // region add が確かめて書いた範囲は、id が空でなく、feather が 0 以上 MAX_FEATHER 以下の数で、点が 3 つ以上。これを外れた project.json は、壊れているので読み込みの段階で断る（内部エラー、終了コード1）。
+    // is_empty は、文字が 1 つも無いか。空の id は、region の名前として使えない。
+    // id が空文字なら、
     if id.is_empty() {
+        // 壊れた project.json として断る。
         return Err(missing("regions[].id（空でない文字）"));
     }
+    // 0.0..=MAX_FEATHER は、0 から MAX_FEATHER まで（含む）の範囲（region add が受け付ける上限）。contains は、範囲の中か。NaN・負の数・無限大・上限を超える数は、範囲の外になる。
+    // feather が範囲の外（負・NaN・無限大・上限超え）なら、
     if !(0.0..=MAX_FEATHER).contains(&feather) {
+        // 壊れた project.json として断る。format! は、文に値を埋める。
         return Err(missing(&format!(
             "regions[].feather（0 以上 {MAX_FEATHER} 以下の数）"
         )));
@@ -692,9 +709,15 @@ mod tests {
             json!([{"id": "r1", "feather": f64::NAN, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
             json!([{"id": "r1", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0]]}]),
             json!([{"id": "r1", "feather": 1.0, "polygon": []}]),
+            // id が空文字。
+            // id が空文字。
             json!([{"id": "", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            // feather が上限（MAX_FEATHER = 1000）を超える。
+            // feather が上限（1000）を少し超える。
             json!([{"id": "r1", "feather": 1000.5, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            // feather が桁違いに大きい（1e300 は 10 の 300 乗）。
             json!([{"id": "r1", "feather": 1e300, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            // id の重複（2 つとも、1 つずつ見れば正しい範囲）。
             json!([
                 {"id": "r1", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
                 {"id": "r1", "feather": 2.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}
@@ -713,17 +736,24 @@ mod tests {
 
     #[test]
     fn 範囲の_feather_は_0_と上限ちょうどと違う_id_の並びなら読める() {
+        // feather は 0 以上 MAX_FEATHER（1000）以下ならよい（境目の 0 と 1000 は通る）。id が違えば、同じ形の範囲が並んでもよい。
+        // 3 つの範囲（feather は 0・上限ちょうど・上限ちょうど、id は違う）。
         let regions = json!([
             {"id": "r1", "feather": 0.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
             {"id": "r2", "feather": 1000.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
             {"id": "r3", "feather": 1000.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}
         ]);
+        // 正しい project.json の JSON を作り、regions だけ差し替える。
         let mut value = project_json(&sample_project());
+        // regions を書き換える。
         value["regions"] = regions;
 
+        // 読める。
         let project = parse_project(value.to_string().as_bytes()).expect("読める");
 
+        // id の並び（&str にして比べる）。
         let ids: Vec<&str> = project.regions.iter().map(|r| r.id.as_str()).collect();
+        // 3 つとも、順番どおり。
         assert_eq!(ids, ["r1", "r2", "r3"]);
     }
 }

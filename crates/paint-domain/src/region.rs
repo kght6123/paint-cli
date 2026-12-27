@@ -205,13 +205,20 @@ pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask,
 pub fn tile_count(bounds: Bounds) -> u64 {
     // 1 つの軸で、start から len 画素の範囲が触れるタイルの数。最初のタイルの番号は start / TILE_SIZE、最後は (start + len - 1) / TILE_SIZE。
     // |start, len| ... は、名前のない小さな関数（クロージャ）。変数 across に入れて、横と縦で同じ計算を使い回す。
+    // u64 に広げて計算する（u32 のままだと、start + len があふれる）。len が 0 の軸は、触れるタイルが 0 個（0 - 1 の引き算もしない）。
     let across = |start: u32, len: u32| {
+        // 幅（高さ）が 0 なら、触れるタイルは 0 個。
         if len == 0 {
+            // return は、クロージャをここで終える（0 個）。
             return 0;
         }
+        // タイルの一辺（256）を u64 に広げる。
         let tile = u64::from(TILE_SIZE);
+        // 最初のタイルの番号。
         let first = u64::from(start) / tile;
+        // 最後の画素が入るタイルの番号（u64 なので、足してもあふれず、len が 1 以上なので - 1 も負にならない）。
         let last = (u64::from(start) + u64::from(len) - 1) / tile;
+        // 最初から最後までのタイルの数。ブロックの最後の式なので、これがクロージャの値。
         last - first + 1
     };
 
@@ -1291,18 +1298,22 @@ mod tests {
 
     #[test]
     fn 幅か高さが_0_の範囲でも落ちずタイルは_0_個になる() {
+        // Bounds は pub のフィールドで、0 の幅や高さも作れる。0 - 1 の引き算で落ちない。
+        // 幅が 0 の範囲。
         let zero_width = Bounds {
             height: 5,
             width: 0,
             x: 10,
             y: 10,
         };
+        // 高さが 0 の範囲。
         let zero_height = Bounds {
             height: 0,
             width: 5,
             x: 10,
             y: 10,
         };
+        // 幅も高さも 0 の範囲。
         let empty = Bounds {
             height: 0,
             width: 0,
@@ -1310,19 +1321,25 @@ mod tests {
             y: 0,
         };
 
+        // 落ちずに 0 個。
         assert_eq!(tile_count(zero_width), 0);
+        // 高さが 0 でも 0 個。
         assert_eq!(tile_count(zero_height), 0);
+        // 両方 0 でも 0 個。
         assert_eq!(tile_count(empty), 0);
     }
 
     #[test]
     fn u32_の端までの範囲でもあふれず正しい数になる() {
+        // x が u32 の最大のあたりで、幅も大きい（u32 の足し算なら start + len があふれる）。x は 4_294_967_295 - 99、幅 100 なら、最後の画素が u32 の最大で、触れるタイルは 1 つ。
+        // x が u32 の最大のあたり。
         let edge = Bounds {
             height: 1,
             width: 100,
             x: u32::MAX - 99,
             y: 0,
         };
+        // 幅が u32 の最大の範囲。
         let wide = Bounds {
             height: 1,
             width: u32::MAX,
@@ -1330,7 +1347,10 @@ mod tests {
             y: 0,
         };
 
+        // u32 のままなら足し算があふれる範囲でも、1 つ。
         assert_eq!(tile_count(edge), 1);
+        // 幅 u32::MAX は、2^32 - 1 画素。256 で割ると 2^24 タイル（最後の 1 画素が 2^24 番目の手前）。
+        // 1 << 24 は 2 の 24 乗（16,777,216）。
         assert_eq!(tile_count(wide), 1 << 24);
     }
 
