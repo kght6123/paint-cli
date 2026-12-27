@@ -4411,6 +4411,14 @@ fn replay_args(blobs: &str) -> [&str; 4] {
     ["apply", "log.ndjson", "--blobs", blobs]
 }
 
+fn copy_blobs(original: &Workdir, into: &Path) {
+    fs::create_dir_all(into).unwrap_or_else(|error| panic!("作れません: {error}"));
+    for name in blob_names(original) {
+        fs::copy(original.file(".paint/blobs").join(&name), into.join(&name))
+            .unwrap_or_else(|error| panic!("複製できません: {error}"));
+    }
+}
+
 // ログの行にある blob の名前を取り出す。
 fn logged_blob(dir: &Workdir, op: &str, field: &str) -> String {
     log_lines(dir)
@@ -4570,4 +4578,41 @@ fn 再生は作成済みの場所と版の指定と無い_blobs_と_blobs_の付
         assert_eq!(empty.paint(&args).status.code(), Some(4), "{args:?}");
     }
     assert_eq!(snapshot(&empty.path), done);
+}
+
+#[test]
+fn 再生は_blobs_の_blob_がシンボリックリンクなら終了コード5で何も残さない() {
+    let (original, empty) = original_and_empty("replay_link");
+    let copied = empty.file("source");
+    copy_blobs(&original, &copied);
+    let name = logged_blob(&original, "init", "image");
+    fs::remove_file(copied.join(&name)).expect("消せる");
+    std::os::unix::fs::symlink(
+        original.file(".paint/blobs").join(&name),
+        copied.join(&name),
+    )
+    .expect("リンクを作れる");
+    let before = snapshot(&empty.path);
+
+    let output = empty.paint(&replay_args("source"));
+
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(snapshot(&empty.path), before);
+    assert!(!empty.file(".paint").exists());
+}
+
+#[test]
+fn 再生は作成用の一時フォルダの中の_blobs_を終了コード2で断り何も作らない() {
+    let (original, empty) = original_and_empty("replay_temp");
+    let inside = empty.file(".paint.tmp-old/blobs");
+    copy_blobs(&original, &inside);
+    std::os::unix::fs::symlink(&inside, empty.file("linked")).expect("リンクを作れる");
+    let before = snapshot(&empty.path);
+
+    for blobs in [".paint.tmp-old/blobs", ".paint.tmp-old", "linked"] {
+        let output = empty.paint(&replay_args(blobs));
+
+        assert_eq!(output.status.code(), Some(2), "{blobs}");
+        assert_eq!(snapshot(&empty.path), before, "{blobs}");
+    }
 }

@@ -83,7 +83,7 @@ impl FsBlobs {
     /// --blobs の場所を開く。読むだけで、何も書かない。
     /// # Errors
     /// フォルダが無いとき（`Error::NotFound`）。
-    pub fn open(dir: &Path) -> Result<Self, Error> {
+    pub fn open(dir: &Path, project_dir: &Path) -> Result<Self, Error> {
         if !dir.is_dir() {
             return Err(Error::NotFound(format!(
                 "--blobs のフォルダ {} がありません",
@@ -91,9 +91,11 @@ impl FsBlobs {
             )));
         }
 
-        Ok(Self {
-            dir: dir.to_path_buf(),
-        })
+        let dir = real_path(dir)?;
+        let project_dir = real_path(project_dir)?;
+        ensure_outside_temp(&dir, &project_dir)?;
+
+        Ok(Self { dir })
     }
 }
 
@@ -233,6 +235,36 @@ impl Store for FsStore {
 
         write_atomic(&path, text.as_bytes())
     }
+}
+
+fn real_path(path: &Path) -> Result<PathBuf, Error> {
+    fs::canonicalize(path).map_err(|error| {
+        io_error(
+            &format!("{} の場所を調べられません", path.display()),
+            &error,
+        )
+    })
+}
+
+fn ensure_outside_temp(dir: &Path, project_dir: &Path) -> Result<(), Error> {
+    let inside_temp = dir
+        .strip_prefix(project_dir)
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .is_some_and(|first| {
+            first
+                .as_os_str()
+                .to_string_lossy()
+                .starts_with(".paint.tmp-")
+        });
+    if inside_temp {
+        return Err(Error::InvalidInput(format!(
+            "--blobs のフォルダ {} は、作成用の一時フォルダ（.paint.tmp-*）の中にあります。掃除で消えることがあるので、別の場所に移してください",
+            dir.display()
+        )));
+    }
+
+    Ok(())
 }
 
 /// 新しいプロジェクトを作れる場所か（.paint がまだ無いか）だけを確かめる。

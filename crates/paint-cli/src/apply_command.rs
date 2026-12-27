@@ -69,7 +69,7 @@ fn run_replay(command: &ApplyCommand, bytes: &[u8], blobs: &Path) -> Result<(), 
         ));
     }
     let log = parse_log(bytes)?;
-    let source = FsBlobs::open(blobs)?;
+    let source = FsBlobs::open(blobs, Path::new("."))?;
     let request = ReplayRequest {
         // env! は、ビルドのときの環境変数を文字にするマクロ。ここは Cargo.toml の version。
         app_version: env!("CARGO_PKG_VERSION"),
