@@ -2564,17 +2564,68 @@ fn patch_self_の_offset_0_0_は画素を変えず版とログは進む() {
 }
 
 #[test]
-// コピー元が全部画像の外なら、何も貼られない（透明として扱う）。画素は変わらない。
-fn patch_self_はコピー元が画像の外なら何も貼らない() {
+// コピー元（窓を offset だけずらした長方形）が画像と 1 画素も重ならないときは、入力の誤り（終了コード 2、error.kind は invalid_input）。dry-run も同じで、何も書かず、何も出さない。窓は x 10〜20・y 8〜16、画像は 40×30。
+fn patch_self_はコピー元が画像とまったく重ならないと断り何も書かない() {
     let dir = Workdir::new("patch_self_outside");
-    let before = init_opaque_with_region(&dir, "0");
+    // 40×30 の画像と、範囲 r1（x 10〜20・y 8〜16）を作る。
+    init_opaque_with_region(&dir, "0");
+    // .paint の中身を丸ごと控える。
+    let before = snapshot(&dir.file(".paint"));
 
-    let output = dir.paint(&[
-        "patch", "--region", "r1", "--from", "self", "--offset", "100,0",
-    ]);
+    // 右・左・下・上に、ちょうど外れる offset（右は 10+30 = 40 で左端が幅と同じ、左は 20-20 = 0 で右端が 0）と、遠い offset。
+    let offsets = ["30,0", "-20,0", "0,22", "0,-16", "100,0", "-100,-100"];
+    // 本番と dry-run を順に。
+    for extra in [&[][..], &["--dry-run"][..]] {
+        // offset を 1 つずつ。
+        for offset in offsets {
+            let mut args = vec![
+                "patch", "--region", "r1", "--from", "self", "--offset", offset,
+            ];
+            // --dry-run の有無を足す。
+            args.extend_from_slice(extra);
 
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(exported_pixels(&dir), before);
+            // paint を動かす。
+            let output = dir.paint(&args);
+
+            // 終了コードは 2。
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            // 標準出力には何も出さない。
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(
+                error_json(&output)["error"]["kind"],
+                "invalid_input",
+                "{args:?}"
+            );
+            // .paint は変わっていない。
+            assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
+        }
+    }
+}
+
+#[test]
+// コピー元が 1 画素でも画像に重なれば、これまでどおり成功する（外の画素は透明扱いで触れない）。境目は、右が 29（左端 39 で 1 列だけ重なる）、左が -19（右端が 1）、下が 21、上が -15。
+fn patch_self_はコピー元が一部だけ画像に重なれば貼れる() {
+    let dir = Workdir::new("patch_self_partial");
+    // 40×30 の画像と、範囲 r1 を作る。
+    init_opaque_with_region(&dir, "0");
+
+    // 先に dry-run、あとで本番。
+    for extra in [&["--dry-run"][..], &[][..]] {
+        // 1 画素ぶんだけ重なる境目の offset。
+        for offset in ["29,0", "-19,0", "0,21", "0,-15"] {
+            let mut args = vec![
+                "patch", "--region", "r1", "--from", "self", "--offset", offset,
+            ];
+            // --dry-run の有無を足す。
+            args.extend_from_slice(extra);
+
+            // paint を動かす。
+            let output = dir.paint(&args);
+
+            // 終了コードは 0。
+            assert_eq!(output.status.code(), Some(0), "{args:?}");
+        }
+    }
 }
 
 #[test]
