@@ -198,7 +198,7 @@ pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask,
 
 /// 多角形とぼかしから、値を持ちうる範囲（多角形の外接する画素の範囲を、ぼかしの半径 `ceil(3σ)` だけ広げて、画像の中に切ったもの）を返す。マスクは作らない。画像の中に何も無ければ None。
 /// # Errors
-/// 多角形か feather が不正なとき（3 点未満、有限でない、座標が大きすぎる、面積 0、feather が 0 以上 `MAX_FEATHER` 以下でない）、範囲が `MAX_MASK_PIXELS` を超えるとき。
+/// 多角形か feather が不正なとき（3 点未満、有限でない、座標が大きすぎる、全部の点が一直線で面積 0、feather が 0 以上 `MAX_FEATHER` 以下でない）、範囲が `MAX_MASK_PIXELS` を超えるとき。
 pub fn region_bounds(
     polygon: &[Point],
     feather: f64,
@@ -216,7 +216,7 @@ pub fn region_bounds(
 /// 頂点の並びが時計回りでも反時計回りでも、同じマスクになる。辺が交わる図形は、重なりの数で数える（2 重に囲まれた所は 1 に収める。向きが逆の重なりは打ち消し合う）。
 /// 画像の外にはみ出した部分も、ぼかしの計算には使う（画像の端のぼかしが、外の分だけ弱くならない）。
 /// # Errors
-/// 多角形か feather が不正なとき（3 点未満、有限でない、座標が大きすぎる、面積 0、feather が 0 以上 `MAX_FEATHER` 以下でない）、範囲が `MAX_MASK_PIXELS` を超えるとき。
+/// 多角形か feather が不正なとき（3 点未満、有限でない、座標が大きすぎる、全部の点が一直線で面積 0、feather が 0 以上 `MAX_FEATHER` 以下でない）、範囲が `MAX_MASK_PIXELS` を超えるとき。
 pub fn region_mask(
     polygon: &[Point],
     feather: f64,
