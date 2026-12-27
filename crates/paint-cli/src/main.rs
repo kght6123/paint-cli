@@ -20,6 +20,7 @@ use paint_usecase::region::RegionAdd;
 // RollbackRequest は、rollback のユースケースへ渡す頼み方の型。
 use paint_usecase::rollback::RollbackRequest;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
+use paint_usecase::diff::DiffRequest;
 use paint_usecase::view::ViewRequest;
 // Place は、貼る長方形（--place を読んだ結果の型）。
 use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling};
@@ -74,6 +75,12 @@ enum Command {
     Pick {
         #[arg(value_parser = commands::parse_point)]
         point: (u32, u32),
+    },
+    Diff {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
     },
     // Region は範囲の操作。いまは add だけ（サブコマンドの中のサブコマンド）。
     Region {
@@ -247,6 +254,7 @@ fn run() -> Result<(), Failure> {
                 },
                 dry_run,
             ),
+            Command::Diff { from, to } => commands::run_diff(&DiffRequest { from, to }),
             // checkpoint と同じ形で、分岐は run_rollback に分けた。
             Command::Rollback(args) => run_rollback(args),
             Command::View {

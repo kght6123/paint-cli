@@ -1,6 +1,7 @@
 // crate:: は、このクレート（paint-cli）の一番上から数えたパス。
 use crate::failure::Failure;
 // paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。read_file_limited は、読む前にファイルの大きさを見る。
+use paint_infra::diffs::diff_json;
 use paint_infra::fs_io::{is_inside, read_file_limited, write_atomic};
 use paint_infra::fs_store::{FsReader, FsStore};
 use paint_infra::png_codec::PngCodec;
@@ -11,6 +12,7 @@ use paint_usecase::checkpoint::{
 };
 use paint_usecase::codec::ImageCodec;
 // 出力先の誤りを、paint-usecase の Error（入力の誤り）にするために使う。
+use paint_usecase::diff::{DiffRequest, diff};
 use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
@@ -321,6 +323,17 @@ pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
 
     // 標準出力の 1 行は、記録（vp-XXXX.json）と同じ内容。
     println!("{}", view_json(&saved.id, &saved.info));
+    Ok(())
+}
+
+/// paint diff --from cp-0001 --to cp-0002: 2 つのチェックポイントを比べて、結果の JSON を 1 行出す。画像（before・after・absdiff・bbox）は .paint/diffs/ に書き、JSON にはそのパスを入れる（画像は標準出力に出さない）。
+/// # Errors
+/// .paint かチェックポイントか blob が無い（3）、blob の中身が合わない（5）、台紙が大きすぎる（2）、ロックを取れない（4）、読めない・書けない（1）。
+pub fn run_diff(request: &DiffRequest) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let saved = diff(&store, &PngCodec, &store, request)?;
+
+    println!("{}", diff_json(&saved.dir, &saved.info));
     Ok(())
 }
 

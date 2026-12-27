@@ -3876,3 +3876,255 @@ fn rollback_の引数の誤りは終了コード2で何も書かない() {
     }
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
+
+fn without_diffs(dir: &Workdir) -> Vec<(String, Vec<u8>)> {
+    snapshot(&dir.file(".paint"))
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with("diffs"))
+        .collect()
+}
+
+#[test]
+fn diff_は差を_json_に出し_4枚の_png_を_diffs_に書く() {
+    let dir = Workdir::new("diff_ok");
+    init_with_two_checkpoints(&dir);
+
+    let output = dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "diff");
+    assert_eq!(line["from"]["checkpoint_id"], "cp-0001");
+    assert_eq!(line["to"]["checkpoint_id"], "cp-0002");
+    assert_eq!(line["size_changed"], false);
+    assert_eq!(
+        line["canvas"],
+        serde_json::json!({ "width": 4, "height": 3 })
+    );
+    assert_eq!(line["changed_pixels"], 4);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({ "x": 1, "y": 0, "w": 2, "h": 2 })
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(
+        line["regions"],
+        serde_json::json!({ "added": ["r2"], "changed": [], "removed": [] })
+    );
+    let before = read_png(&dir.file(".paint/diffs/cp-0001_cp-0002/before.png"));
+    let after = read_png(&dir.file(".paint/diffs/cp-0001_cp-0002/after.png"));
+    let absdiff = read_png(&dir.file(".paint/diffs/cp-0001_cp-0002/absdiff.png"));
+    let boxed = read_png(&dir.file(".paint/diffs/cp-0001_cp-0002/bbox.png"));
+    assert_eq!(before.2, sample_pixels());
+    assert_eq!(after.2, exported_pixels(&dir));
+    assert_eq!((absdiff.0, absdiff.1, boxed.0, boxed.1), (4, 3, 4, 3));
+    assert_eq!(&absdiff.2[4..8], &[234, 234, 200, 255]);
+    assert_eq!(&boxed.2[4..8], &[255, 0, 0, 255]);
+    assert_eq!(
+        line["images"]["before"],
+        ".paint/diffs/cp-0001_cp-0002/before.png"
+    );
+    assert_eq!(
+        line["images"]["bbox"],
+        ".paint/diffs/cp-0001_cp-0002/bbox.png"
+    );
+}
+
+#[test]
+fn diff_はプロジェクトを書き換えず_project_revision_も上げない() {
+    let dir = Workdir::new("diff_readonly");
+    init_with_two_checkpoints(&dir);
+    let before = without_diffs(&dir);
+    let revision = dir.read_json(".paint/project.json")["project_revision"].clone();
+
+    let output = dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(without_diffs(&dir), before);
+    assert_eq!(
+        dir.read_json(".paint/project.json")["project_revision"],
+        revision
+    );
+    assert_eq!(stdout_json(&output)["project_revision"], revision);
+    assert_eq!(log_lines(&dir).len(), 7);
+}
+
+#[test]
+fn 同じチェックポイントどうしの_diff_は差が無く_bbox_は_null() {
+    let dir = Workdir::new("diff_same");
+    init_with_two_checkpoints(&dir);
+
+    let output = dir.paint(&["diff", "--from", "cp-0002", "--to", "cp-0002"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["changed_pixels"], 0);
+    assert_eq!(line["bbox"], serde_json::Value::Null);
+    assert_eq!(line["tiles"], 0);
+    assert_eq!(
+        line["max_channel_diff"],
+        serde_json::json!({ "r": 0, "g": 0, "b": 0, "a": 0 })
+    );
+    let target = dir.file(".paint/diffs/cp-0002_cp-0002");
+    assert_eq!(
+        fs::read(target.join("before.png")).unwrap(),
+        fs::read(target.join("after.png")).unwrap()
+    );
+}
+
+#[test]
+fn diff_は範囲の足された消えたを_id_で出す() {
+    let dir = Workdir::new("diff_regions");
+    init_with_region(&dir);
+    dir.paint(&["checkpoint"]);
+    dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
+    dir.paint(&["checkpoint"]);
+
+    let forward = stdout_json(&dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]));
+    let backward = stdout_json(&dir.paint(&["diff", "--from", "cp-0002", "--to", "cp-0001"]));
+
+    assert_eq!(forward["regions"]["added"], serde_json::json!(["r2"]));
+    assert_eq!(forward["regions"]["removed"], serde_json::json!([]));
+    assert_eq!(backward["regions"]["removed"], serde_json::json!(["r2"]));
+    assert_eq!(backward["regions"]["added"], serde_json::json!([]));
+    assert_eq!(forward["changed_pixels"], 0);
+}
+
+#[test]
+fn 同じ組の_diff_は同じ場所に同じ画像を書く() {
+    let dir = Workdir::new("diff_again");
+    init_with_two_checkpoints(&dir);
+    let args = ["diff", "--from", "cp-0001", "--to", "cp-0002"];
+    dir.paint(&args);
+    let first = snapshot(&dir.file(".paint/diffs"));
+
+    let output = dir.paint(&args);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(snapshot(&dir.file(".paint/diffs")), first);
+}
+
+#[test]
+fn 大きさが違う_diff_は台紙を大きいほうに合わせる() {
+    let dir = Workdir::new("diff_size");
+    init_with_two_checkpoints(&dir);
+    let small = Workdir::new("diff_size_small");
+    write_png_sized(&small.file("in.png"), 2, 2, &[255; 16]);
+    let init = small.paint(&["init", "--from", "in.png"]);
+    let blob = blob_name(&init);
+    fs::copy(
+        small.file(".paint/blobs").join(&blob),
+        dir.file(".paint/blobs").join(&blob),
+    )
+    .unwrap();
+    let mut project = dir.read_json(".paint/project.json");
+    project["checkpoints"][1]["image"] =
+        serde_json::json!({ "blob": blob, "width": 2, "height": 2 });
+    fs::write(dir.file(".paint/project.json"), project.to_string()).unwrap();
+
+    let output = dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["size_changed"], true);
+    assert_eq!(
+        line["canvas"],
+        serde_json::json!({ "width": 4, "height": 3 })
+    );
+    assert_eq!(line["to"]["width"], 2);
+    let after = read_png(&dir.file(".paint/diffs/cp-0001_cp-0002/after.png"));
+    assert_eq!((after.0, after.1), (4, 3));
+    assert_eq!(&after.2[0..4], &[255, 255, 255, 255]);
+    assert_eq!(&after.2[8..12], &[0, 0, 0, 0]);
+}
+
+#[test]
+fn 無いチェックポイントの_diff_は終了コード3で何も書かない() {
+    let dir = Workdir::new("diff_unknown");
+    init_with_two_checkpoints(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for args in [
+        ["diff", "--from", "cp-0009", "--to", "cp-0001"],
+        ["diff", "--from", "cp-0001", "--to", "cp-0009"],
+    ] {
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(3), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn diff_は_paint_が無い_ロック中_blob_の欠けと破損を断る() {
+    let bare = Workdir::new("diff_bare");
+    let none = bare.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+    assert_eq!(none.status.code(), Some(3));
+    assert!(!bare.file(".paint").exists());
+
+    let dir = Workdir::new("diff_failures");
+    init_with_two_checkpoints(&dir);
+    let args = ["diff", "--from", "cp-0001", "--to", "cp-0002"];
+    let holder = fs::File::open(dir.file(".paint/lock")).unwrap();
+    holder.try_lock_shared().unwrap();
+    assert_eq!(dir.paint(&args).status.code(), Some(0));
+    drop(holder);
+    let holder = fs::File::open(dir.file(".paint/lock")).unwrap();
+    holder
+        .try_lock()
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    let locked = dir.paint(&args);
+    assert_eq!(locked.status.code(), Some(4));
+    assert_eq!(error_json(&locked)["error"]["kind"], "conflict");
+    drop(holder);
+    let blob = dir.file(".paint/blobs").join(
+        dir.read_json(".paint/project.json")["checkpoints"][0]["image"]["blob"]
+            .as_str()
+            .unwrap(),
+    );
+    let original = fs::read(&blob).unwrap();
+    let mut broken = original.clone();
+    broken[0] ^= 1;
+    fs::write(&blob, &broken).unwrap();
+    assert_eq!(dir.paint(&args).status.code(), Some(5));
+    fs::remove_file(&blob).unwrap();
+    assert_eq!(dir.paint(&args).status.code(), Some(3));
+}
+
+#[test]
+fn diffs_がリンクなら_diff_は外に書かず終了コード1() {
+    let dir = Workdir::new("diff_link");
+    init_with_two_checkpoints(&dir);
+    let outside = Workdir::new("diff_link_outside");
+    std::os::unix::fs::symlink(outside.file(""), dir.file(".paint/diffs")).unwrap();
+
+    let output = dir.paint(&["diff", "--from", "cp-0001", "--to", "cp-0002"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(fs::read_dir(outside.file("")).unwrap().count(), 0);
+}
+
+#[test]
+fn diff_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("diff_bad_args");
+    init_with_two_checkpoints(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for args in [
+        &["diff"][..],
+        &["diff", "--from", "cp-0001"][..],
+        &["diff", "--to", "cp-0001"][..],
+        &["diff", "--from", "cp-0001", "--to", "cp-0002", "cp-0003"][..],
+        &["diff", "--from", "cp-0001", "--to", "cp-0002", "--bogus"][..],
+    ] {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "usage");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}

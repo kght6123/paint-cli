@@ -1,8 +1,10 @@
+use crate::diffs::save_diff_in;
 use crate::fs_io::{
     io_error, read_file, read_file_limited, sync_parent, unique_suffix, write_atomic,
 };
 use crate::project_json::{confirmed_log_len, log_line_json, parse_project, project_json};
 use crate::views::save_view_in;
+use paint_usecase::diff::{DiffInfo, DiffPngs, DiffSink};
 use paint_usecase::error::Error;
 use paint_usecase::store::{LogLine, Project, ProjectReader, Store};
 use paint_usecase::view::{ViewInfo, ViewSink};
@@ -98,6 +100,12 @@ impl ProjectReader for FsReader {
 impl ViewSink for FsReader {
     fn save_view(&self, png: &[u8], info: &ViewInfo) -> Result<String, Error> {
         save_view_in(&self.dir, png, info)
+    }
+}
+
+impl DiffSink for FsReader {
+    fn save_diff(&self, pngs: &DiffPngs, info: &DiffInfo) -> Result<String, Error> {
+        save_diff_in(&self.dir, pngs, info)
     }
 }
 
