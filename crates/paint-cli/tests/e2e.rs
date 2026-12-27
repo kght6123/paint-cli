@@ -204,6 +204,136 @@ const BAD_PATCH_ARGS: [(&[&str], &str); 13] = [
     ),
 ];
 
+// patch --from external の引数の誤り。(引数, 期待する error.kind)。--path は ext.png（無くてもよい。引数の誤りは、ファイルを読む前に見つかる）。
+const BAD_PATCH_EXTERNAL_ARGS: [(&[&str], &str); 17] = [
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,3",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "external",
+            "--path",
+            "ext.png",
+            "--place",
+            "1,2,3,4,5",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,0,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,3,0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,-3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "external",
+            "--path",
+            "ext.png",
+            "--place",
+            "1.5,2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "a,b,c,d",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1, 2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--place", "1,2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,3,4", "--offset", "1,2",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--offset", "1,2",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1,2", "--path", "ext.png",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1,2", "--place", "1,2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--path", "ext.png", "--place", "1,2,3,4",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place",
+            "1,2,3,4", "extra",
+        ],
+        "usage",
+    ),
+];
+
 // テスト用の空の一時フォルダ。paint はこのフォルダを「いまのフォルダ」として動かす。Drop で片付ける（paint-infra の test_dir.rs と同じ形）。
 struct Workdir {
     path: PathBuf,
@@ -2387,6 +2517,7 @@ fn patch_self_のぼかしの外の画素も変わらない() {
         bbox["h"].as_u64().unwrap_or(0),
     );
     // ぼかし 2（半径 6）の分だけ、bbox が窓より広い（10-6=4, 8-6=2, 10+12=22, 8+12=20）。
+    // ぼかし 2（半径 6）の分だけ、bbox が窓より広い。patch self のテストと同じ値。
     assert_eq!((bx, by, bw, bh), (4, 2, 22, 20));
     let after = exported_pixels(&dir);
     let mut changed = 0;
@@ -2662,6 +2793,561 @@ fn patch_self_は_paint_が無い_blob_が壊れた_ロック中を断る() {
     // 別のプロセスが、書く側のロックを持っている状態を作る（holder が生きている間、ロックが続く）。
     let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
     // try_lock は、待たずにロックを取ろうとする。
+    holder.try_lock().expect("ロックを取れる");
+    let locked = dir.paint(&args);
+    assert_eq!(locked.status.code(), Some(4));
+    assert_eq!(error_json(&locked)["error"]["kind"], "conflict");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+// ここから patch --from external の E2E。
+
+// 幅 w・高さ h の外部の PNG を dir/name に書く。色は位置で決まる（init_opaque_with_region の画像とは違う色）。書いた画素を返す。
+// PNG を書いて、書いた画素（RGBA の並び）を返す。あとで、blob や貼った結果と比べる。
+fn write_external(dir: &Workdir, name: &str, width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(&[
+                // 色は位置で決まる。画像（init_opaque_with_region）とは違う色なので、貼られたかが分かる。
+                u8::try_from(255 - x * 9 % 256).unwrap_or(0),
+                u8::try_from(y * 20 % 256).unwrap_or(0),
+                77,
+                255,
+            ]);
+        }
+    }
+    // PNG は、既存の部品（write_png_sized）で書く。
+    write_png_sized(&dir.file(name), width, height, &pixels);
+    pixels
+}
+
+#[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。place は [x, y, w, h]。
+// 範囲 r1 の窓は x 10〜20・y 8〜16。10×8 の PNG を、同じ位置・同じ大きさに貼る。
+fn patch_external_は範囲に外部の_png_を貼って_json_を1行だけ出す() {
+    let dir = Workdir::new("patch_external_ok");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 10, 8);
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "10,8,10,8",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "patch");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["from"], "external");
+    assert_eq!(line["region_id"], "r1");
+    assert_eq!(line["place"], serde_json::json!([10, 8, 10, 8]));
+    assert_eq!(line["project_revision"], 3);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(line["blob"].as_str().map(str::len), Some(64));
+}
+
+#[test]
+// place と同じ大きさの PNG は、範囲の窓にそのまま入る（1 倍の Lanczos は元の画素と同じ）。窓の外の画素は、8bit で 1 つも変わらない。
+// pixel_at(&external, 10, ...) の 10 は、外部の画像の幅。
+fn patch_external_は窓に外部の画素を写し窓の外は変えない() {
+    let dir = Workdir::new("patch_external_pixels");
+    let before = init_opaque_with_region(&dir, "0");
+    let external = write_external(&dir, "ext.png", 10, 8);
+
+    dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "10,8,10,8",
+    ]);
+
+    let after = exported_pixels(&dir);
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside = (10..20).contains(&x) && (8..16).contains(&y);
+            let expected: &[u8] = if inside {
+                // 窓の中の (x, y) は、外部の画像の (x - 10, y - 8)。
+                pixel_at(&external, 10, x - 10, y - 8)
+            } else {
+                pixel_at(&before, 40, x, y)
+            };
+            assert_eq!(pixel_at(&after, 40, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+// place が範囲の窓より小さければ、place の中だけが貼られる（範囲の中でも、place の外は触らない）。
+// 4×3 の PNG を (12, 9) に貼る。窓（10〜20）の中でも、place の外は触らない。
+fn patch_external_は_place_の外を範囲の中でも変えない() {
+    let dir = Workdir::new("patch_external_small_place");
+    let before = init_opaque_with_region(&dir, "0");
+    let external = write_external(&dir, "ext.png", 4, 3);
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "12,9,4,3",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let after = exported_pixels(&dir);
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside = (12..16).contains(&x) && (9..12).contains(&y);
+            let expected: &[u8] = if inside {
+                pixel_at(&external, 4, x - 12, y - 9)
+            } else {
+                pixel_at(&before, 40, x, y)
+            };
+            assert_eq!(pixel_at(&after, 40, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+// ぼかし（feather 2）のある範囲でも、出力の bbox の外の画素は 8bit で 1 つも変わらず、中は貼られている。place は画像の大半をおおう（拡大）。
+// 7×5 の PNG を、36×26 に拡大して貼る。
+fn patch_external_のぼかしの外の画素も変わらない() {
+    let dir = Workdir::new("patch_external_blur");
+    let before = init_opaque_with_region(&dir, "2");
+    write_external(&dir, "ext.png", 7, 5);
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "2,2,36,26",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let bbox = stdout_json(&output)["bbox"].clone();
+    let (bx, by) = (
+        bbox["x"].as_u64().unwrap_or(0),
+        bbox["y"].as_u64().unwrap_or(0),
+    );
+    let (bw, bh) = (
+        bbox["w"].as_u64().unwrap_or(0),
+        bbox["h"].as_u64().unwrap_or(0),
+    );
+    assert_eq!((bx, by, bw, bh), (4, 2, 22, 20));
+    let after = exported_pixels(&dir);
+    let mut changed = 0;
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let (px, py) = (u64::from(x), u64::from(y));
+            let inside = px >= bx && px < bx + bw && py >= by && py < by + bh;
+            let same = pixel_at(&after, 40, x, y) == pixel_at(&before, 40, x, y);
+            if !inside {
+                assert!(same, "bbox の外が変わった: ({x}, {y})");
+            } else if !same {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 100, "bbox の中は貼られている: {changed}");
+}
+
+#[test]
+// 画像からはみ出す place でも貼れる。左上が負の place（-5,-4）では、画像の (10, 8) に、外部の画像の (15, 12) が入る。右下にはみ出す place も通る（窓の外なので、画素は変わらない）。
+fn patch_external_は画像からはみ出す_place_も貼れる() {
+    let dir = Workdir::new("patch_external_off_image");
+    let before = init_opaque_with_region(&dir, "0");
+    let external = write_external(&dir, "ext.png", 20, 16);
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "-5,-4,20,16",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let after = exported_pixels(&dir);
+    assert_eq!(pixel_at(&after, 40, 10, 8), pixel_at(&external, 20, 15, 12));
+    let corner = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "35,25,20,16",
+    ]);
+    assert_eq!(corner.status.code(), Some(0));
+    assert_eq!(
+        pixel_at(&exported_pixels(&dir), 40, 19, 15),
+        pixel_at(&after, 40, 19, 15)
+    );
+    assert_ne!(pixel_at(&before, 40, 10, 8), pixel_at(&after, 40, 10, 8));
+}
+
+#[test]
+// 外部の画像は、復号した画素が .paint/blobs に写される（名前は画素の BLAKE3）。ログの patch_external の行は、blob の名前・幅・高さ・place・範囲・結果の画像・通し番号を持ち、元のパスは残らない。元の PNG を消しても、blob は残る。
+// blob が 2 つ増える（外部の画像と、結果）。ログは 4 行（header・init・region_add・patch_external）。
+fn patch_external_は外部の画像の_blob_とログと_project_json_を書く() {
+    let dir = Workdir::new("patch_external_files");
+    init_opaque_with_region(&dir, "0");
+    let external = write_external(&dir, "ext.png", 5, 4);
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "11,9,5,4",
+    ]);
+    // 元の PNG を消しても、blob から辿れることを確かめる（元のパスを参照しない）。
+    fs::remove_file(dir.file("ext.png")).expect("消せる");
+
+    assert_eq!(output.status.code(), Some(0));
+    let blob = stdout_json(&output)["blob"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["image"]["blob"], blob.as_str());
+    assert_eq!(project["regions"], before["regions"]);
+    assert_eq!(project["project_revision"], 3);
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 4);
+    let line = &lines[3];
+    assert_eq!(line["op"], "patch_external");
+    assert_eq!(line["seq"], 3);
+    assert_eq!(line["region"], "r1");
+    assert_eq!(line["place"], serde_json::json!([11, 9, 5, 4]));
+    assert_eq!(line["image"], project["image"]);
+    assert_eq!(line["source"]["width"], 5);
+    assert_eq!(line["source"]["height"], 4);
+    // source の blob は、blobs に新しく増えたファイル。中身は、復号した画素そのまま。
+    let source = line["source"]["blob"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let blobs_after = blob_names(&dir);
+    assert_eq!(blobs_after.len(), blobs_before.len() + 2);
+    assert!(blobs_after.contains(&source));
+    assert!(blobs_after.contains(&blob));
+    let stored = fs::read(dir.file(".paint/blobs").join(&source)).expect("読める");
+    // blobs に写された中身は、PNG を復号した画素そのまま。
+    assert_eq!(stored, external);
+    let text = fs::read_to_string(dir.file(".paint/log.ndjson")).expect("読める");
+    // contains は、文字が含まれるか。ログにパスが残っていないことを確かめる。
+    assert!(!text.contains("ext.png"), "元のパスが残っている");
+    let project_text = fs::read_to_string(dir.file(".paint/project.json")).expect("読める");
+    assert!(!project_text.contains("ext.png"), "元のパスが残っている");
+}
+
+#[test]
+// --dry-run は本物のファイルを 1 バイトも変えない。出すのは bbox とタイルの数だけ。PNG の読み込みと place の確かめは、本番と同じ。
+fn patch_external_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("patch_external_dry");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "ext.png",
+        "--place",
+        "11,9,5,4",
+        "--dry-run",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "patch");
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert!(line.get("blob").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 外部の PNG が無ければ終了コード 3、PNG として読めなければ 2、place が画像と重ならなければ 2。dry-run でも同じで、何も書かず、何も出さない。
+fn patch_external_は_png_の誤りと_place_の誤りを断り何も書かない() {
+    let dir = Workdir::new("patch_external_bad_input");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    fs::write(dir.file("text.png"), b"not a png").expect("書ける");
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        // (パス, place, 終了コード, error.kind) の組を 3 つ並べる。
+        let cases: [(&str, &str, i32, &str); 3] = [
+            // PNG が無い。
+            ("missing.png", "11,9,5,4", 3, "not_found"),
+            // PNG ではないファイル。
+            ("text.png", "11,9,5,4", 2, "invalid_input"),
+            // place が画像と重ならない。
+            ("ext.png", "100,100,5,4", 2, "invalid_input"),
+        ];
+        // 組を、4 つの変数に分けて取り出す。
+        for (path, place, code, kind) in cases {
+            let mut args = vec![
+                "patch", "--region", "r1", "--from", "external", "--path", path, "--place", place,
+            ];
+            args.extend_from_slice(extra);
+
+            let output = dir.paint(&args);
+
+            assert_eq!(output.status.code(), Some(code), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
+            assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
+        }
+    }
+}
+
+#[test]
+// 外部の画像の幅（高さ）が place の 64 倍までなら通り、65 倍なら終了コード 2（dry-run でも同じ）。断るときは何も書かず、何も出さない。
+fn patch_external_は縮小の倍率が上限を超えると断り何も書かない() {
+    // テスト用の作業フォルダ。
+    let dir = Workdir::new("patch_external_shrink");
+    init_opaque_with_region(&dir, "0");
+    // 幅 64・高さ 1 の外部の PNG（place の幅 1 の 64 倍）。
+    write_external(&dir, "wide64.png", 64, 1);
+    // 幅 65（65 倍）。
+    write_external(&dir, "wide65.png", 65, 1);
+    // 高さ 65（65 倍）。
+    write_external(&dir, "tall65.png", 1, 65);
+    // .paint の中身を丸ごと控える（書いていないことを比べる）。
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        // (パス, 終了コード) の組。place はどれも 1×1（x 10・y 8、範囲の窓の中）。
+        // (パス, 終了コード) の組を 1 つずつ。
+        for (path, code) in [("wide65.png", 2), ("tall65.png", 2)] {
+            let mut args = vec![
+                "patch", "--region", "r1", "--from", "external", "--path", path, "--place",
+                "10,8,1,1",
+            ];
+            // extend_from_slice は、スライスの要素を Vec の後ろに足す（--dry-run の有無）。
+            args.extend_from_slice(extra);
+
+            // paint を動かす。
+            let output = dir.paint(&args);
+
+            // 終了コードは 2。
+            assert_eq!(output.status.code(), Some(code), "{args:?}");
+            // 標準出力には何も出さない。
+            assert!(output.stdout.is_empty(), "{args:?}");
+            // 標準エラーの JSON の種類は入力の誤り。
+            assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+            // .paint は変わっていない。
+            assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
+        }
+    }
+
+    // ちょうど 64 倍は通る。
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "wide64.png",
+        "--place",
+        "10,8,1,1",
+    ]);
+    // ちょうど 64 倍は成功する。
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+// 復号した画素列が 64MiB を超える外部の PNG（4097×4096）は、place が大きくても、終了コード 2。ファイルは小さい（同じ色が続くので圧縮される）。何も書かない。
+fn patch_external_は復号後の大きさが上限を超えると断り何も書かない() {
+    // テスト用の作業フォルダ。
+    let dir = Workdir::new("patch_external_huge");
+    init_opaque_with_region(&dir, "0");
+    write_png_sized(
+        // 4097×4096 の PNG を書く（画素列は 4097×4096×4 バイトで、64MiB を超える）。
+        &dir.file("huge.png"),
+        4_097,
+        4_096,
+        // vec![0; n] は、0 を n 個並べた Vec（全部同じ色なので、ファイルは小さい）。
+        &vec![0; 4_097 * 4_096 * 4],
+    );
+    // .paint の中身を丸ごと控える。
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec![
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "external",
+            "--path",
+            "huge.png",
+            "--place",
+            "0,0,4097,4096",
+        ];
+        args.extend_from_slice(extra);
+
+        // paint を動かす（本番と dry-run）。
+        let output = dir.paint(&args);
+
+        // 終了コードは 2。
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        // 標準出力には何も出さない。
+        assert!(output.stdout.is_empty(), "{args:?}");
+        // 種類は入力の誤り。
+        assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+        // .paint は変わっていない。
+        assert_eq!(snapshot(&dir.file(".paint")), before, "{args:?}");
+    }
+}
+
+#[test]
+// 外部の画像が、いまの画像と同じ画素のとき、外部の blob と結果の blob は同じ名前になる（同じ名前を 2 回書く）。失敗せず、終了コード 0。blob は 1 つのまま。
+fn patch_external_は外部の画像と結果が同じ画素でも貼れる() {
+    // テスト用の作業フォルダ。
+    let dir = Workdir::new("patch_external_same_blob");
+    init_opaque_with_region(&dir, "0");
+    // in.png は init の入力（いまの画像と同じ画素）。画像全体に貼る。
+    // blob を置くフォルダ。
+    let blobs = dir.file(".paint/blobs");
+    // 貼る前の blob の数（init の画像の 1 つ）。
+    let count_before = fs::read_dir(&blobs).expect("読める").count();
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "external",
+        "--path",
+        "in.png",
+        "--place",
+        "0,0,40,30",
+    ]);
+
+    // 失敗せず、終了コードは 0。
+    assert_eq!(output.status.code(), Some(0));
+    // 標準出力の JSON。
+    let line = stdout_json(&output);
+    // blob は増えない（外部の blob と結果の blob は、init の画像と同じ名前）。
+    assert_eq!(fs::read_dir(&blobs).expect("読める").count(), count_before);
+    // 結果の blob のファイルがある。
+    assert!(blobs.join(line["blob"].as_str().expect("文字列")).is_file());
+}
+
+#[test]
+// 知らない範囲は終了コード 3、--expected-revision の違いは 4。どちらも dry-run でも同じで、何も書かない。合う版なら通る。
+fn patch_external_は知らない範囲と違う版を断り何も書かない() {
+    let dir = Workdir::new("patch_external_reject");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    let before = snapshot(&dir.file(".paint"));
+    // どの呼び方にも共通の引数（--from external と、PNG と place）。
+    let base = [
+        "--from", "external", "--path", "ext.png", "--place", "11,9,5,4",
+    ];
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut unknown = vec!["patch", "--region", "r9"];
+        unknown.extend_from_slice(&base);
+        unknown.extend_from_slice(extra);
+        let output = dir.paint(&unknown);
+        assert_eq!(output.status.code(), Some(3), "{unknown:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+
+        let mut stale = vec!["patch", "--region", "r1", "--expected-revision", "1"];
+        stale.extend_from_slice(&base);
+        stale.extend_from_slice(extra);
+        let output = dir.paint(&stale);
+        assert_eq!(output.status.code(), Some(4), "{stale:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let mut ok = vec!["patch", "--region", "r1", "--expected-revision", "2"];
+    ok.extend_from_slice(&base);
+    assert_eq!(dir.paint(&ok).status.code(), Some(0));
+    assert_eq!(dir.read_json(".paint/project.json")["project_revision"], 3);
+}
+
+#[test]
+// 引数の足りない・余る・書き方の誤りは、終了コード 2（usage）。何も出さず、何も書かない。
+fn patch_external_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("patch_external_bad_args");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    let before = snapshot(&dir.file(".paint"));
+
+    // 表の行を順に取り出す。
+    for (args, kind) in BAD_PATCH_EXTERNAL_ARGS {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// プロジェクトが無いフォルダでは終了コード 3。blob が壊れていれば 5、書く側がロックを持っていれば 4。どれも何も書かない。
+fn patch_external_は_paint_が無い_blob_が壊れた_ロック中を断る() {
+    let empty = Workdir::new("patch_external_no_project");
+    write_external(&empty, "ext.png", 5, 4);
+    let args = [
+        "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "11,9,5,4",
+    ];
+    assert_eq!(empty.paint(&args).status.code(), Some(3));
+    assert!(!empty.file(".paint").exists());
+
+    let dir = Workdir::new("patch_external_broken");
+    init_opaque_with_region(&dir, "0");
+    write_external(&dir, "ext.png", 5, 4);
+    let project = dir.read_json(".paint/project.json");
+    let blob = dir
+        .file(".paint/blobs")
+        .join(project["image"]["blob"].as_str().unwrap_or_default());
+    let mut bytes = fs::read(&blob).expect("読める");
+    bytes[0] ^= 1;
+    fs::write(&blob, &bytes).expect("書ける");
+    let before = snapshot(&dir.file(".paint"));
+    assert_eq!(dir.paint(&args).status.code(), Some(5));
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
     holder.try_lock().expect("ロックを取れる");
     let locked = dir.paint(&args);
     assert_eq!(locked.status.code(), Some(4));
