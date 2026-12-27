@@ -231,6 +231,15 @@ fn parse_region(region: &Value) -> Result<Region, Error> {
         // ::<Result<Vec<Point>, Error>> は、集める先の型の指定。点が 1 つでも壊れていれば、Err。
         .collect::<Result<Vec<Point>, Error>>()?;
 
+    // region add が確かめて書いた範囲は、feather が 0 以上の有限の数で、点が 3 つ以上。これを外れた project.json は、壊れているので読み込みの段階で断る（内部エラー、終了コード1）。
+    // 0.0..=f64::MAX は、0 から最大の有限の数まで（含む）の範囲。contains は、範囲の中か。NaN・負の数・無限大は、範囲の外になる。
+    if !(0.0..=f64::MAX).contains(&feather) {
+        return Err(missing("regions[].feather（0 以上の数）"));
+    }
+    // len() は、並びの要素の数。
+    if polygon.len() < 3 {
+        return Err(missing("regions[].polygon（3 点以上）"));
+    }
     // フィールドと同じ名前の変数があるときは、feather, と名前だけで書ける（省略記法）。
     Ok(Region {
         feather,
@@ -694,6 +703,11 @@ mod tests {
             json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0]]}]),
             json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0, "a"]]}]),
             json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0, 2.0, 3.0]]}]),
+            // 範囲として使えない値。feather が負・NaN（JSON では null になる）、点が 3 つ未満。
+            json!([{"id": "r1", "feather": -0.5, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([{"id": "r1", "feather": f64::NAN, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0]]}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": []}]),
         ];
 
         for regions in broken {
