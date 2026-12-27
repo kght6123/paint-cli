@@ -365,10 +365,14 @@ fn remove_if_orphaned(dir: &Path) {
 // 最後に変えた時刻を作成時刻とみなす。lock には作ったあと何も書かない（書くと時刻が新しくなり、古さが分からなくなる）。
 // 時刻が未来のとき（時計が戻った、時刻を進めて作られた）は、経過時間を出せず Err になる。その場合は「古くない」として、消さない。
 pub(crate) fn is_old(meta: &fs::Metadata) -> bool {
+    is_older_than(meta, STALE_AFTER)
+}
+
+pub(crate) fn is_older_than(meta: &fs::Metadata, limit: Duration) -> bool {
     meta.modified()
         .ok()
         .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|age| age >= STALE_AFTER)
+        .is_some_and(|age| age >= limit)
 }
 
 // .paint がすでにあれば競合（終了コード4）。exists() は、あるかどうか。

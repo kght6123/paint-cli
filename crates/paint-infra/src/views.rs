@@ -1,11 +1,14 @@
 use crate::fs_io::{io_error, sync_parent, write_atomic};
-use crate::fs_store::is_old;
+use crate::fs_store::is_older_than;
 use paint_usecase::error::Error;
 use paint_usecase::view::ViewInfo;
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const UNFINISHED_AFTER: Duration = Duration::from_secs(3600);
 
 // viewport_id の番号を取り合ったとき、次の番号を試す回数の上限。これを超えるのは、普通ではない（番号の名前がリンクで埋められている、など）。
 const MAX_CLAIMS: u32 = 1000;
@@ -154,7 +157,7 @@ fn remove_unfinished(dir: &Path) {
             && view_number(&name).is_some()
             && !path.with_extension("json").exists();
         let old = fs::symlink_metadata(&path)
-            .is_ok_and(|meta| meta.file_type().is_file() && is_old(&meta));
+            .is_ok_and(|meta| meta.file_type().is_file() && is_older_than(&meta, UNFINISHED_AFTER));
         if unfinished && old {
             let _ = fs::remove_file(&path);
         }
@@ -176,12 +179,25 @@ fn write_view(
         .and_then(|()| file.sync_all())
         .and_then(|()| sync_parent(png_path))
         .map_err(|error| io_error(&context, &error))
-        .and_then(|()| write_atomic(json_path, record));
+        .and_then(|()| write_atomic(json_path, record))
+        .and_then(|()| ensure_png_remains(png_path));
 
     if result.is_err() {
-        let _ = fs::remove_file(png_path);
+        for path in [png_path, json_path] {
+            let _ = fs::remove_file(path);
+        }
     }
     result
+}
+
+fn ensure_png_remains(png_path: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(png_path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(_) | Err(_) => Err(Error::Internal(format!(
+            "{} が消えました（書いている間に、別の paint の掃除に消された可能性があります）",
+            png_path.display()
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -412,12 +428,43 @@ mod tests {
         let views = dir.path().join("views");
         fs::create_dir(&views).expect("作れる");
         fs::write(views.join("vp-0003.png"), b"half").expect("書ける");
-        age(&views.join("vp-0003.png"), 3600);
+        age(&views.join("vp-0003.png"), 7200);
 
         let id = save_view_in(dir.path(), b"new", &info()).expect("書ける");
 
         assert_eq!(id, "vp-0004");
         assert!(!views.join("vp-0003.png").exists());
+    }
+
+    #[test]
+    fn 掃除の境目は1時間で59分は残り61分は消える() {
+        let dir = TestDir::new("views_sweep_border");
+        let views = dir.path().join("views");
+        fs::create_dir(&views).expect("作れる");
+        fs::write(views.join("vp-0001.png"), b"a").expect("書ける");
+        fs::write(views.join("vp-0002.png"), b"b").expect("書ける");
+        age(&views.join("vp-0001.png"), 59 * 60);
+        age(&views.join("vp-0002.png"), 61 * 60);
+
+        save_view_in(dir.path(), b"new", &info()).expect("書ける");
+
+        assert!(views.join("vp-0001.png").is_file());
+        assert!(!views.join("vp-0002.png").exists());
+    }
+
+    #[test]
+    fn 確保した画像が消えていたら記録を残さず内部エラーになる() {
+        let dir = TestDir::new("views_png_vanished");
+        let views = dir.path().join("views");
+        fs::create_dir(&views).expect("作れる");
+        let (id, file) = claim_png(&views, 1, 1000).expect("取れる");
+        let png = views.join(format!("{id}.png"));
+        fs::remove_file(&png).expect("消せる");
+
+        let result = write_view(file, b"png", &png, &views.join(format!("{id}.json")), b"{}");
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+        assert!(names(&views).is_empty());
     }
 
     #[test]
@@ -428,7 +475,7 @@ mod tests {
         fs::create_dir(&views).expect("作れる");
         fs::write(views.join("vp-0001.png"), b"done").expect("書ける");
         fs::write(views.join("vp-0001.json"), b"{}").expect("書ける");
-        age(&views.join("vp-0001.png"), 3600);
+        age(&views.join("vp-0001.png"), 7200);
         fs::write(views.join("vp-0002.png"), b"fresh").expect("書ける");
         std::os::unix::fs::symlink(dir.path().join("nowhere"), views.join("vp-0003.png"))
             .expect("作れる");
