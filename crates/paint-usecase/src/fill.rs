@@ -188,6 +188,7 @@ pub(crate) fn preview_in_project(
     // dry-run も、本番と同じ確かめ（版と範囲）を通る。
     let region = find_region(project, target)?;
 
+    // 範囲の bbox とタイルの数を返す。最後の式なので戻り値。
     preview_of(project, &region)
 }
 
