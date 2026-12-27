@@ -303,6 +303,7 @@ mod tests {
     }
 
     #[test]
+    // 007 は 7 として読む（parse_bbox と同じ）。
     fn 先頭の0があっても座標として読める() {
         assert_eq!(parse_point("007,01"), Ok((7, 1)));
         assert_eq!(parse_point("000,0"), Ok((0, 0)));

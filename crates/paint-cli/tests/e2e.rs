@@ -1312,6 +1312,7 @@ fn blob_が壊れていれば_pick_は終了コード5で何も出さない() {
 }
 
 #[test]
+// project.json はあるが blob が消えているときは、見つからない（3）。何も出さない。
 fn blob_が無ければ_pick_は終了コード3で何も出さない() {
     let dir = Workdir::new("pick_missing_blob");
     let init = init_sample(&dir, &sample_pixels());
@@ -1325,11 +1326,12 @@ fn blob_が無ければ_pick_は終了コード3で何も出さない() {
 }
 
 #[test]
-// 画像の外の座標（幅 4・高さ 3 なので x は 0〜3、y は 0〜2）と、読めない書き方は、どれも引数の誤り（2）。何も出さず、何も書かない。
+// 座標の誤りは、どれも終了コード 2。何も出さず、何も書かない。画像の外（幅 4・高さ 3 なので x は 0〜3、y は 0〜2）は invalid_input、読めない書き方は usage と、種類まで 1 つずつ確かめる。
 fn pick_の座標の誤りは終了コード2で何も出さない() {
     let dir = Workdir::new("pick_bad_args");
     init_sample(&dir, &sample_pixels());
     let before = snapshot(&dir.file(".paint"));
+    // (引数, 期待する error.kind) の組を並べる。
     let cases: [(&[&str], &str); 12] = [
         (&["pick"], "usage"),
         (&["pick", "4,0"], "invalid_input"),
