@@ -78,6 +78,14 @@ fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     let op = parse_op(&rest)?;
+    if matches!(
+        op,
+        Op::Checkpoint { id: None, .. }
+            | Op::RegionAdd { id: None, .. }
+            | Op::Rollback { id: None, .. }
+    ) {
+        return Err("ログの行には id が要ります".to_string());
+    }
     let logged = logged_image(&all, &op)?;
 
     Ok(LoggedOp {
@@ -158,6 +166,31 @@ mod tests {
 
         assert_eq!(log.ops.len(), 1);
         assert_eq!(log.skipped_line, Some(4));
+    }
+
+    #[test]
+    fn ログの範囲とチェックポイントと巻き戻しの行は_id_が無ければ引数エラーになる() {
+        let rollback = r#"{"type":"op","seq":2,"op":"rollback","id":"rb-0001","restored_from":"cp-0001","image":{"blob":"a","width":4,"height":3}}"#;
+        let cases = [
+            (MARK.to_string(), r#""id":"cp-0001","#),
+            (ADD.replace("\"seq\":3", "\"seq\":2"), r#""id":"r1","#),
+            (rollback.to_string(), r#""id":"rb-0001","#),
+        ];
+
+        for (line, id) in cases {
+            let with_id = format!("{HEADER}\n{INIT}\n{line}\n");
+            let without_id = with_id.replace(id, "");
+
+            let read = parse_log(with_id.as_bytes());
+            let failed = parse_log(without_id.as_bytes()).expect_err(&without_id);
+
+            assert!(read.is_ok(), "{with_id}");
+            assert_eq!(failed.line, Some(3), "{without_id}");
+            assert!(
+                matches!(failed.error, Error::InvalidInput(_)),
+                "{without_id}"
+            );
+        }
     }
 
     #[test]
