@@ -2146,6 +2146,7 @@ fn 書く側が排他ロックを持っていれば_fill_は終了コード4() {
 }
 
 #[test]
+// --dry-run と --expected-revision の組み合わせ。版が合えば bbox とタイルの数を返し、違えば終了コード 4 で何も書かず何も出さない。
 fn fill_の_dry_run_は期待する版が合えば通り違えば終了コード4() {
     let dir = Workdir::new("fill_dry_revision");
     init_with_region(&dir);
