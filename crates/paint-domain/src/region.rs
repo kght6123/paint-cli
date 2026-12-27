@@ -553,6 +553,7 @@ fn feather_radius(feather: f64) -> Result<i64, RegionError> {
         return Err(RegionError::InvalidFeather);
     }
 
+    // 2σ² が 0 に潰れる（アンダーフロー）ほど小さい feather は、重みが 0÷0 で NaN になる。ぼかしの極限は「ぼかさない」なので、半径 0 にする。
     if 2.0 * feather * feather == 0.0 {
         return Ok(0);
     }
@@ -1141,6 +1142,7 @@ mod tests {
         let polygon = vec![(2.5, 1.5), (9.0, 1.5), (9.0, 7.25), (2.5, 7.25)];
         let sharp = region_mask(&polygon, 0.0, 12, 10).expect("作れる");
 
+        // 1e-200 は 2σ² が 0 に潰れる。1e-160 などは潰れず、半径 1 でも端の重みが 0 になる。どちらも値はぼかさないのと同じ。
         for feather in [1e-200, 1e-160, 1e-154, f64::MIN_POSITIVE] {
             let mask = region_mask(&polygon, feather, 12, 10).expect("作れる");
 
@@ -1152,6 +1154,7 @@ mod tests {
                 }
             }
         }
+        // 潰れる feather は、範囲（bbox）も、ぼかさないのと同じ（半径 0）。
         assert_eq!(
             region_bounds(&polygon, 1e-200, 12, 10),
             region_bounds(&polygon, 0.0, 12, 10)
