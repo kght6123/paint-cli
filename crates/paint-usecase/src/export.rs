@@ -33,7 +33,7 @@ pub fn export(source: &impl ProjectReader, codec: &impl ImageCodec) -> Result<Ex
 }
 
 // project.json の幅と高さから、画素列の長さを数える。0 や数えられないほど大きいとき、読み込みの上限（MAX_BYTES）を超えるときは、project.json が壊れているので内部エラー。blob は読まない。
-fn expected_len(reference: &ImageRef) -> Result<usize, Error> {
+pub(crate) fn expected_len(reference: &ImageRef) -> Result<usize, Error> {
     let len = Image::byte_len(reference.width, reference.height)
         .map_err(|error| Error::Internal(format!("project.json の大きさが不正です: {error:?}")))?;
     // MAX_BYTES は、init が受け付ける画素列の上限と同じ。それより大きい project.json は、この paint が作ったものではない。
@@ -47,7 +47,7 @@ fn expected_len(reference: &ImageRef) -> Result<usize, Error> {
 
 // 画素の BLAKE3 が、blob の名前（project.json に書いてあるハッシュ）と同じかを確かめて、同じなら画像にする。
 // 違えば HashMismatch（終了コード5）。ファイルが書き換わった、途中で切れた、などをここで見つける。
-fn verified_image(reference: &ImageRef, pixels: Vec<u8>) -> Result<Image, Error> {
+pub(crate) fn verified_image(reference: &ImageRef, pixels: Vec<u8>) -> Result<Image, Error> {
     let actual = blake3_hex(&pixels);
     if actual != reference.blob {
         return Err(Error::HashMismatch(format!(

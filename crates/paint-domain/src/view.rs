@@ -54,6 +54,27 @@ pub enum ViewError {
 // 1 つの軸（横か縦）で、出力の 1 画素が、元のどの画素をどんな重みで混ぜるか。(元の番号, 重み) の並び。
 type Taps = Vec<Vec<(usize, f32)>>;
 
+impl Sampling {
+    /// 引数や記録に使う名前から、拡大・縮小のやり方を選ぶ。知らない名前なら None。
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "lanczos" => Some(Self::Lanczos),
+            "nearest" => Some(Self::Nearest),
+            _ => None,
+        }
+    }
+
+    /// 引数や記録に使う名前。from_name の逆。
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lanczos => "lanczos",
+            Self::Nearest => "nearest",
+        }
+    }
+}
+
 impl ViewPlan {
     /// 出力画像の座標（viewport）を、キャンバスの座標にする。canvas = origin + viewport / scale。
     #[must_use]
@@ -371,6 +392,17 @@ mod tests {
             image.pixels()[at + 2],
             image.pixels()[at + 3],
         ]
+    }
+
+    #[test]
+    fn やり方の名前は往復できて知らない名前は選べない() {
+        for sampling in [Sampling::Lanczos, Sampling::Nearest] {
+            assert_eq!(Sampling::from_name(sampling.name()), Some(sampling));
+        }
+        assert_eq!(Sampling::from_name("lanczos"), Some(Sampling::Lanczos));
+        assert_eq!(Sampling::from_name("nearest"), Some(Sampling::Nearest));
+        assert_eq!(Sampling::from_name("bicubic"), None);
+        assert_eq!(Sampling::from_name("Lanczos"), None);
     }
 
     #[test]

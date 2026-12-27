@@ -1,4 +1,4 @@
-//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export、操作の記録（record.rs）、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
+//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export と view、操作の記録（record.rs）、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
 
 // codec は画像の読み込みの trait、store は保存の trait と保存する中身の型、init は init コマンドのユースケース。
 pub mod codec;
@@ -9,7 +9,11 @@ pub mod init;
 // record は、操作を1つ記録する部品（blob → ログ → project.json の順）。
 pub mod record;
 pub mod store;
+// view は view コマンドのユースケース（読むだけで、切り出して拡大・縮小した画像を記録する）。
+pub mod view;
 
 // pub use は、別のクレートの名前を、ここから使えるように出し直す（再公開）。
 // paint-infra は paint-domain に直接つながらない（依存の向きの決まり）ので、画像の型は usecase を通して使う。
 pub use paint_domain::image::{Image, ImageError, MAX_BYTES};
+// view の引数の型も、paint-cli が domain に直接つながらないように、ここから出す。
+pub use paint_domain::view::{Bbox, DEFAULT_MAX_SIDE, Sampling, ViewPlan};
