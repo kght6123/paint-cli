@@ -204,6 +204,7 @@ const BAD_PATCH_ARGS: [(&[&str], &str); 13] = [
     ),
 ];
 
+// patch --from external の引数の誤り。(引数, 期待する error.kind)。--path は ext.png（無くてもよい。引数の誤りは、ファイルを読む前に見つかる）。
 const BAD_PATCH_EXTERNAL_ARGS: [(&[&str], &str); 17] = [
     (
         &[
@@ -2516,6 +2517,7 @@ fn patch_self_のぼかしの外の画素も変わらない() {
         bbox["h"].as_u64().unwrap_or(0),
     );
     // ぼかし 2（半径 6）の分だけ、bbox が窓より広い（10-6=4, 8-6=2, 10+12=22, 8+12=20）。
+    // ぼかし 2（半径 6）の分だけ、bbox が窓より広い。patch self のテストと同じ値。
     assert_eq!((bx, by, bw, bh), (4, 2, 22, 20));
     let after = exported_pixels(&dir);
     let mut changed = 0;
@@ -2747,11 +2749,16 @@ fn patch_self_は_paint_が無い_blob_が壊れた_ロック中を断る() {
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
 
+// ここから patch --from external の E2E。
+
+// 幅 w・高さ h の外部の PNG を dir/name に書く。色は位置で決まる（init_opaque_with_region の画像とは違う色）。書いた画素を返す。
+// PNG を書いて、書いた画素（RGBA の並び）を返す。あとで、blob や貼った結果と比べる。
 fn write_external(dir: &Workdir, name: &str, width: u32, height: u32) -> Vec<u8> {
     let mut pixels = Vec::new();
     for y in 0..height {
         for x in 0..width {
             pixels.extend_from_slice(&[
+                // 色は位置で決まる。画像（init_opaque_with_region）とは違う色なので、貼られたかが分かる。
                 u8::try_from(255 - x * 9 % 256).unwrap_or(0),
                 u8::try_from(y * 20 % 256).unwrap_or(0),
                 77,
@@ -2759,11 +2766,14 @@ fn write_external(dir: &Workdir, name: &str, width: u32, height: u32) -> Vec<u8>
             ]);
         }
     }
+    // PNG は、既存の部品（write_png_sized）で書く。
     write_png_sized(&dir.file(name), width, height, &pixels);
     pixels
 }
 
 #[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。place は [x, y, w, h]。
+// 範囲 r1 の窓は x 10〜20・y 8〜16。10×8 の PNG を、同じ位置・同じ大きさに貼る。
 fn patch_external_は範囲に外部の_png_を貼って_json_を1行だけ出す() {
     let dir = Workdir::new("patch_external_ok");
     init_opaque_with_region(&dir, "0");
@@ -2799,6 +2809,8 @@ fn patch_external_は範囲に外部の_png_を貼って_json_を1行だけ出�
 }
 
 #[test]
+// place と同じ大きさの PNG は、範囲の窓にそのまま入る（1 倍の Lanczos は元の画素と同じ）。窓の外の画素は、8bit で 1 つも変わらない。
+// pixel_at(&external, 10, ...) の 10 は、外部の画像の幅。
 fn patch_external_は窓に外部の画素を写し窓の外は変えない() {
     let dir = Workdir::new("patch_external_pixels");
     let before = init_opaque_with_region(&dir, "0");
@@ -2821,6 +2833,7 @@ fn patch_external_は窓に外部の画素を写し窓の外は変えない() {
         for x in 0..40_u32 {
             let inside = (10..20).contains(&x) && (8..16).contains(&y);
             let expected: &[u8] = if inside {
+                // 窓の中の (x, y) は、外部の画像の (x - 10, y - 8)。
                 pixel_at(&external, 10, x - 10, y - 8)
             } else {
                 pixel_at(&before, 40, x, y)
@@ -2831,6 +2844,8 @@ fn patch_external_は窓に外部の画素を写し窓の外は変えない() {
 }
 
 #[test]
+// place が範囲の窓より小さければ、place の中だけが貼られる（範囲の中でも、place の外は触らない）。
+// 4×3 の PNG を (12, 9) に貼る。窓（10〜20）の中でも、place の外は触らない。
 fn patch_external_は_place_の外を範囲の中でも変えない() {
     let dir = Workdir::new("patch_external_small_place");
     let before = init_opaque_with_region(&dir, "0");
@@ -2856,6 +2871,8 @@ fn patch_external_は_place_の外を範囲の中でも変えない() {
 }
 
 #[test]
+// ぼかし（feather 2）のある範囲でも、出力の bbox の外の画素は 8bit で 1 つも変わらず、中は貼られている。place は画像の大半をおおう（拡大）。
+// 7×5 の PNG を、36×26 に拡大して貼る。
 fn patch_external_のぼかしの外の画素も変わらない() {
     let dir = Workdir::new("patch_external_blur");
     let before = init_opaque_with_region(&dir, "2");
@@ -2902,6 +2919,7 @@ fn patch_external_のぼかしの外の画素も変わらない() {
 }
 
 #[test]
+// 画像からはみ出す place でも貼れる。左上が負の place（-5,-4）では、画像の (10, 8) に、外部の画像の (15, 12) が入る。右下にはみ出す place も通る（窓の外なので、画素は変わらない）。
 fn patch_external_は画像からはみ出す_place_も貼れる() {
     let dir = Workdir::new("patch_external_off_image");
     let before = init_opaque_with_region(&dir, "0");
@@ -2942,6 +2960,8 @@ fn patch_external_は画像からはみ出す_place_も貼れる() {
 }
 
 #[test]
+// 外部の画像は、復号した画素が .paint/blobs に写される（名前は画素の BLAKE3）。ログの patch_external の行は、blob の名前・幅・高さ・place・範囲・結果の画像・通し番号を持ち、元のパスは残らない。元の PNG を消しても、blob は残る。
+// blob が 2 つ増える（外部の画像と、結果）。ログは 4 行（header・init・region_add・patch_external）。
 fn patch_external_は外部の画像の_blob_とログと_project_json_を書く() {
     let dir = Workdir::new("patch_external_files");
     init_opaque_with_region(&dir, "0");
@@ -2952,6 +2972,7 @@ fn patch_external_は外部の画像の_blob_とログと_project_json_を書く
     let output = dir.paint(&[
         "patch", "--region", "r1", "--from", "external", "--path", "ext.png", "--place", "11,9,5,4",
     ]);
+    // 元の PNG を消しても、blob から辿れることを確かめる（元のパスを参照しない）。
     fs::remove_file(dir.file("ext.png")).expect("消せる");
 
     assert_eq!(output.status.code(), Some(0));
@@ -2973,6 +2994,7 @@ fn patch_external_は外部の画像の_blob_とログと_project_json_を書く
     assert_eq!(line["image"], project["image"]);
     assert_eq!(line["source"]["width"], 5);
     assert_eq!(line["source"]["height"], 4);
+    // source の blob は、blobs に新しく増えたファイル。中身は、復号した画素そのまま。
     let source = line["source"]["blob"]
         .as_str()
         .unwrap_or_default()
@@ -2982,14 +3004,17 @@ fn patch_external_は外部の画像の_blob_とログと_project_json_を書く
     assert!(blobs_after.contains(&source));
     assert!(blobs_after.contains(&blob));
     let stored = fs::read(dir.file(".paint/blobs").join(&source)).expect("読める");
+    // blobs に写された中身は、PNG を復号した画素そのまま。
     assert_eq!(stored, external);
     let text = fs::read_to_string(dir.file(".paint/log.ndjson")).expect("読める");
+    // contains は、文字が含まれるか。ログにパスが残っていないことを確かめる。
     assert!(!text.contains("ext.png"), "元のパスが残っている");
     let project_text = fs::read_to_string(dir.file(".paint/project.json")).expect("読める");
     assert!(!project_text.contains("ext.png"), "元のパスが残っている");
 }
 
 #[test]
+// --dry-run は本物のファイルを 1 バイトも変えない。出すのは bbox とタイルの数だけ。PNG の読み込みと place の確かめは、本番と同じ。
 fn patch_external_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
     let dir = Workdir::new("patch_external_dry");
     init_opaque_with_region(&dir, "0");
@@ -3023,6 +3048,7 @@ fn patch_external_の_dry_run_は何も書かず_bbox_とタイル数だけ出�
 }
 
 #[test]
+// 外部の PNG が無ければ終了コード 3、PNG として読めなければ 2、place が画像と重ならなければ 2。dry-run でも同じで、何も書かず、何も出さない。
 fn patch_external_は_png_の誤りと_place_の誤りを断り何も書かない() {
     let dir = Workdir::new("patch_external_bad_input");
     init_opaque_with_region(&dir, "0");
@@ -3031,11 +3057,16 @@ fn patch_external_は_png_の誤りと_place_の誤りを断り何も書かな�
     let before = snapshot(&dir.file(".paint"));
 
     for extra in [&[][..], &["--dry-run"][..]] {
+        // (パス, place, 終了コード, error.kind) の組を 3 つ並べる。
         let cases: [(&str, &str, i32, &str); 3] = [
+            // PNG が無い。
             ("missing.png", "11,9,5,4", 3, "not_found"),
+            // PNG ではないファイル。
             ("text.png", "11,9,5,4", 2, "invalid_input"),
+            // place が画像と重ならない。
             ("ext.png", "100,100,5,4", 2, "invalid_input"),
         ];
+        // 組を、4 つの変数に分けて取り出す。
         for (path, place, code, kind) in cases {
             let mut args = vec![
                 "patch", "--region", "r1", "--from", "external", "--path", path, "--place", place,
@@ -3053,11 +3084,13 @@ fn patch_external_は_png_の誤りと_place_の誤りを断り何も書かな�
 }
 
 #[test]
+// 知らない範囲は終了コード 3、--expected-revision の違いは 4。どちらも dry-run でも同じで、何も書かない。合う版なら通る。
 fn patch_external_は知らない範囲と違う版を断り何も書かない() {
     let dir = Workdir::new("patch_external_reject");
     init_opaque_with_region(&dir, "0");
     write_external(&dir, "ext.png", 5, 4);
     let before = snapshot(&dir.file(".paint"));
+    // どの呼び方にも共通の引数（--from external と、PNG と place）。
     let base = [
         "--from", "external", "--path", "ext.png", "--place", "11,9,5,4",
     ];
@@ -3085,12 +3118,14 @@ fn patch_external_は知らない範囲と違う版を断り何も書かない()
 }
 
 #[test]
+// 引数の足りない・余る・書き方の誤りは、終了コード 2（usage）。何も出さず、何も書かない。
 fn patch_external_の引数の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("patch_external_bad_args");
     init_opaque_with_region(&dir, "0");
     write_external(&dir, "ext.png", 5, 4);
     let before = snapshot(&dir.file(".paint"));
 
+    // 表の行を順に取り出す。
     for (args, kind) in BAD_PATCH_EXTERNAL_ARGS {
         let output = dir.paint(args);
 
@@ -3102,6 +3137,7 @@ fn patch_external_の引数の誤りは終了コード2で何も書かない() {
 }
 
 #[test]
+// プロジェクトが無いフォルダでは終了コード 3。blob が壊れていれば 5、書く側がロックを持っていれば 4。どれも何も書かない。
 fn patch_external_は_paint_が無い_blob_が壊れた_ロック中を断る() {
     let empty = Workdir::new("patch_external_no_project");
     write_external(&empty, "ext.png", 5, 4);

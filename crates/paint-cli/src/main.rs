@@ -17,6 +17,7 @@ use paint_usecase::patch::PatchSelf;
 use paint_usecase::region::RegionAdd;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::view::ViewRequest;
+// Place は、貼る長方形（--place を読んだ結果の型）。
 use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
@@ -104,10 +105,15 @@ struct PatchArgs {
     from: PatchFrom,
     // allow_hyphen_values は、-3,4 のように - で始まる値を、別の引数と見なさず値として受け取る指定。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_offset)]
+    // --from self のときだけ使う。Option は、付けなければ None。
     offset: Option<(i32, i32)>,
+    // --from external のときだけ使う、外部の PNG のパス。
     #[arg(long)]
+    // PathBuf は、ファイルの場所（パス）を持つ型。
     path: Option<PathBuf>,
+    // --from external のときだけ使う、貼る長方形 x,y,w,h。x, y は負の値もよい。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_place)]
+    // -5,-4,20,16 のように - で始まる値も受け取るので、allow_hyphen_values を付けた。
     place: Option<Place>,
     #[arg(long)]
     region: String,
@@ -116,6 +122,7 @@ struct PatchArgs {
 // patch の --from の値。self は、画像の中の別の場所から写す（self は Rust の予約語なので、名前だけ Itself にして、書き方は self にする）。
 #[derive(Clone, Copy, ValueEnum)]
 enum PatchFrom {
+    // 外部の PNG（--path）を、--place の長方形に拡大・縮小して写す。
     External,
     // コマンドラインで書く名前は self。Rust では self が予約語なので、enum の名前だけ Itself にする。
     #[value(name = "self")]
@@ -233,7 +240,10 @@ fn run() -> Result<(), Failure> {
     }
 }
 
+// patch の --from ごとに、必要な引数（self は --offset、external は --path と --place）がそろっているかを確かめて、ユースケースを呼ぶ。足りない・余計な引数は、引数のまちがい（終了コード2）。
+// args は、持ち主ごと受け取る。下で、中の値を 1 つずつ取り出して使う。
 fn run_patch(args: PatchArgs) -> Result<(), Failure> {
+    // 名前つきの構造体を、中の値の名前のまま分けて取り出す（分割代入）。持ち主ごと移るので、複製しない。
     let PatchArgs {
         dry_run,
         expected_revision,
@@ -242,16 +252,24 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
         path,
         place,
         region,
+        // = の右の値（args）を、左の形で分ける。
     } = args;
 
+    // (from, offset, path, place) の組で分ける。_ は使わず、from の形ごとに、合う組と、合わない組を書く。
+    // 4 つの値を () でひとまとめにして（タプル）、1 回の match で形を見る。
     match (from, offset, path, place) {
+        // external は、--offset が無く（None）、--path と --place がある（Some）ときだけ。Some(path) の path は、中の値の名前になる。
         (PatchFrom::External, None, Some(path), Some(place)) => {
+            // &path は、パスを借りて渡す。place は Copy。
             commands::run_patch_external(&path, place, region, expected_revision, dry_run)
         }
+        // .. は、残りの値は何でもよい、という印。上の腕に合わなかった external は、引数のまちがい（終了コード2）。
         (PatchFrom::External, ..) => Err(Failure::Usage(
+            // to_string() は、借りた文字から持ち主のある String を作る。
             "--from external には、--path と --place が要ります（--offset は使えません）"
                 .to_string(),
         )),
+        // self は、--offset だけがあるとき。--path か --place が付いていれば、次の腕（引数のまちがい）に回る。
         (PatchFrom::Itself, Some(offset), None, None) => commands::run_patch_self(
             &PatchSelf {
                 expected_revision,
@@ -260,6 +278,7 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
             },
             dry_run,
         ),
+        // self の残り。
         (PatchFrom::Itself, ..) => Err(Failure::Usage(
             "--from self には、--offset が要ります（--path と --place は使えません）".to_string(),
         )),

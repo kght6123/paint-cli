@@ -13,7 +13,7 @@ use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
 use paint_usecase::init::init;
-// patch --from self のユースケースと、頼み方の型。
+// patch のユースケースと、頼み方の型。self（PatchSelf）と external（PatchExternal、本番と dry-run）。
 use paint_usecase::patch::{
     PatchExternal, PatchSelf, patch_external, patch_external_preview, patch_self,
     patch_self_preview,
@@ -22,6 +22,7 @@ use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
 use paint_usecase::store::Project;
 use paint_usecase::view::{ViewRequest, view};
+// Place は、貼る長方形（paint-usecase が再公開したもの）。
 use paint_usecase::{
     Bbox, Bounds, ColorError, Place, Point, Rgba, Sampling, format_color, parse_color,
 };
@@ -229,20 +230,32 @@ pub fn parse_offset(text: &str) -> Result<(i32, i32), String> {
     }
 }
 
+// --place の値 x,y,w,h（カンマで区切った 4 つの整数。x, y は符号つき、w, h は 1 以上）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。空白や小数は許さない。
+// # Errors
+// 4 つの整数でないとき、w か h が 0 のとき、i32・u32 に入りきらないとき。
 pub fn parse_place(text: &str) -> Result<Place, String> {
+    // split(',') でカンマごとに区切り、collect で Vec に集める。&str は、元の文字を借りた一部分。
     let parts: Vec<&str> = text.split(',').collect();
+    // [x, y, w, h] は、ちょうど 4 つの要素のスライスにだけ合うパターン。
+    // as_slice は、Vec を借りたスライスにする。match は値を返せるので、let にそのまま入れる。
     let numbers = match parts.as_slice() {
         [x, y, w, h] => (
+            // parse::<i32>() は、符号つきの整数だけを読む（空白・小数・空の文字は失敗）。ok() で、失敗を None にする。x, y は負の値もよい。
             x.parse::<i32>().ok(),
             y.parse::<i32>().ok(),
+            // w, h は u32（符号なし）。-3 は読めない。
             w.parse::<u32>().ok(),
             h.parse::<u32>().ok(),
         ),
+        // 4 つでないときは、全部 None にする。スライスは enum ではないので、_ を使ってよい。
         _ => (None, None, None, None),
     };
 
+    // 4 つとも読めたか（Some）を、タプルの形で見る。
     match numbers {
+        // if のついた腕（ガード）は、形が合って、条件も true のときだけ選ばれる。幅と高さが 0 の長方形は、貼るものが無い。
         (Some(x), Some(y), Some(w), Some(h)) if w > 0 && h > 0 => Ok(Place { h, w, x, y }),
+        // それ以外（読めない・4 つでない・幅か高さが 0）は、まとめて Err。Err の中身は、clap が読む人向けの文として出す。
         _ => Err(format!(
             "x,y,w,h の4つの整数（x, y は負の値も可、w と h は1以上）をカンマで区切って指定してください（受け取った値: {text}）"
         )),
@@ -423,29 +436,46 @@ fn run_patch_self_write(request: &PatchSelf) -> Result<(), Failure> {
     Ok(())
 }
 
+// paint patch --region r1 --from external --path PNG --place x,y,w,h [--dry-run] [--expected-revision N]: 外部の PNG を place の大きさに拡大・縮小して、範囲の窓に重ねる。PNG は、復号した画素を .paint/blobs に写す（元のパスは、ログにも project.json にも残さない）。
+// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。PNG の読み込みと place の確かめは、本番と同じ。
+// # Errors
+// PNG が無い・範囲が無い（3）、PNG として読めない・place が不正（2）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、読めない・書けない（1）。
+// 順番は、PNG を読む → 復号する → .paint を開く。PNG の失敗では、ロックも取らず、何も書かない。
 pub fn run_patch_external(
+    // &Path は、借りたパス。
     path: &Path,
+    // Place は Copy なので、借りずに渡す。
     place: Place,
+    // 範囲の id は、持ち主ごと渡す（PatchExternal に移す）。
     region: String,
+    // 指定されたときだけ、いまの版と合うか確かめる。
     expected_revision: Option<u64>,
     dry_run: bool,
 ) -> Result<(), Failure> {
+    // init と同じ上限（max_input_bytes）で読む。無ければ「対象なし」（3）。
     let bytes = read_file_limited(path, max_input_bytes())?;
+    // PNG として読めなければ、入力の誤り（2）。復号した画素の大きさにも上限がある（MAX_BYTES）。
     let external = PngCodec.decode(&bytes)?;
+    // 借りた画像（&external）と、place・範囲・期待する版をまとめた頼み方。external は、この関数が持ち主で、request が借りている間は消えない。
     let request = PatchExternal {
         expected_revision,
+        // &external は、復号した画像を借りる。
         external: &external,
         place,
         region,
     };
 
     if dry_run {
+        // dry-run は、読む側だけで動く。
         run_patch_external_preview(&request)
     } else {
+        // 本番は、書く側（排他ロック）で動く。
         run_patch_external_write(&request)
     }
 }
 
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+// '_ は、ライフタイムの名前を省く書き方（借りた external が、この間は生きている）。
 fn run_patch_external_preview(request: &PatchExternal<'_>) -> Result<(), Failure> {
     let store = FsReader::open(Path::new("."))?;
     let preview = patch_external_preview(&store, request)?;
@@ -453,6 +483,7 @@ fn run_patch_external_preview(request: &PatchExternal<'_>) -> Result<(), Failure
     Ok(())
 }
 
+// 貼る。書くので、排他ロックを取る書く側（FsStore）で開く。
 fn run_patch_external_write(request: &PatchExternal<'_>) -> Result<(), Failure> {
     let mut store = FsStore::open(Path::new("."))?;
     let done = patch_external(&mut store, request)?;
@@ -460,12 +491,15 @@ fn run_patch_external_write(request: &PatchExternal<'_>) -> Result<(), Failure> 
     Ok(())
 }
 
+// 貼った結果の 1 行。blob は新しい画像の名前。place は [x, y, w, h]。外部の画像の blob の名前は、ログ（log.ndjson の source）にある。
+// place は [x, y, w, h] の配列にして出す。
 fn patch_external_line(done: &Filled, request: &PatchExternal<'_>) -> Value {
     json!({
         "command": "patch",
         "dry_run": false,
         "from": "external",
         "region_id": request.region,
+        // x, y は負の値もある。
         "place": [request.place.x, request.place.y, request.place.w, request.place.h],
         "blob": done.blob,
         "bbox": bbox_json(&done.preview.bbox),
@@ -536,6 +570,7 @@ mod tests {
     use paint_usecase::fill::{Fill, Filled};
     // テストで、頼み方を作る。
     use paint_usecase::Place;
+    // テストで、頼み方を作る。
     use paint_usecase::patch::{PatchExternal, PatchSelf};
     use paint_usecase::pick::PickResult;
     use paint_usecase::region::{RegionAdded, RegionPreview};
@@ -605,6 +640,7 @@ mod tests {
         for text in [
             "",
             "1,2,3",
+            // 5 つは多い。
             "1,2,3,4,5",
             "1,2,3,x",
             "1,2,3,-4",
@@ -931,7 +967,9 @@ mod tests {
     }
 
     #[test]
+    // クロージャで、Place を作る書き方を短くする。
     fn place_は_x_y_w_h_の整数4つで読む() {
+        // |x, y, w, h| ... は、引数を 4 つ取るクロージャ（その場で書く無名関数）。
         let place = |x, y, w, h| Place { h, w, x, y };
 
         assert_eq!(parse_place("10,20,30,40"), Ok(place(10, 20, 30, 40)));
@@ -944,13 +982,16 @@ mod tests {
     }
 
     #[test]
+    // 読めない書き方を並べて、全部が Err になることを確かめる。
     fn 読めない_place_は読めない() {
         for text in [
             "",
             "1,2,3",
             "1,2,3,4,5",
+            // 幅 0 と高さ 0 は、貼るものが無いので断る。
             "1,2,0,4",
             "1,2,3,0",
+            // 幅と高さは符号なし。
             "1,2,-3,4",
             "1,2,3,-4",
             "a,b,c,d",
@@ -960,6 +1001,7 @@ mod tests {
             "1,2,3,4 ",
             "2147483648,0,1,1",
             "0,-2147483649,1,1",
+            // u32 の最大（4294967295）を超える。
             "0,0,4294967296,1",
             "1;2;3;4",
         ] {
@@ -968,6 +1010,7 @@ mod tests {
     }
 
     #[test]
+    // x が負の place でも、そのまま出ることを確かめる。
     fn 外部の画像を貼った結果の行は範囲と_place_と新しい_blob_と版を持つ() {
         let done = Filled {
             blob: "abc".to_string(),
@@ -977,6 +1020,7 @@ mod tests {
             },
             project_revision: 9,
         };
+        // 頼み方に入れるだけの、1×1 の画像。
         let external = paint_usecase::Image::new(1, 1, vec![0, 0, 0, 255]).expect("作れる");
         let request = PatchExternal {
             expected_revision: None,
