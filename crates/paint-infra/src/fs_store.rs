@@ -345,7 +345,11 @@ fn remove_orphans(project_dir: &Path) {
 // lock が取れる（持ち主が終了している）、かつ古い一時フォルダだけを消す。lock がまだ無いものは、フォルダ自体が古いときだけ消す（作っている途中ではなく、lock を作る前に落ちたもの）。
 fn remove_if_orphaned(dir: &Path) {
     // lock を読み取りで開く。無いとき（NotFound）は、フォルダ自体の古さで決める。ほかの理由で開けないときは触らない。
-    let file = match File::open(dir.join("lock")) {
+    let file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))
+    {
         Ok(file) => file,
         Err(error) => {
             if error.kind() == io::ErrorKind::NotFound
@@ -1005,6 +1009,20 @@ mod tests {
         let _store = FsStore::create(dir.path()).expect("作れる");
 
         assert!(!orphan.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 書き込みで開けない_lock_の一時フォルダは古くても触らない() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("fs_stale_readonly_lock");
+        let readonly = place_temp(&dir, ".paint.tmp-99999-2", 3600);
+        fs::set_permissions(readonly.join("lock"), fs::Permissions::from_mode(0o444))
+            .expect("権限を変えられる");
+
+        let _store = FsStore::create(dir.path()).expect("作れる");
+
+        assert!(readonly.join("blobs").is_dir());
     }
 
     #[test]
