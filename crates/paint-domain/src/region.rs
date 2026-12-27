@@ -21,7 +21,7 @@ pub const TILE_SIZE: u32 = 256;
 const HIT_COVERAGE: f64 = 0.5;
 // 計算の丸め誤差（1e-16 くらい）で、ちょうど半分の画素を外さないための許し幅。
 const HIT_TOLERANCE: f64 = 1e-9;
-// 面積の 2 倍がこれより小さい多角形は、面積 0 とみなす。
+// 面積の 2 倍（や、外積）がこれより小さければ、0 とみなす。面積が 0 で、しかも全部の点が一直線のときだけ、多角形として断る。
 const MIN_DOUBLE_AREA: f64 = 1e-9;
 // 被覆率がこれより小さいときは、足し算の丸め誤差とみなして 0 にそろえる（多角形の外を厳密に 0 にするため）。
 const SNAP: f64 = 1e-9;
@@ -82,9 +82,8 @@ struct Grid {
     width: f64,
 }
 
-// 計算の段取りをまとめる入れ物。cover は被覆率を数える範囲、out はぼかしたあとの値を持つ範囲、area2 は多角形の面積の 2 倍（向きの符号つき）、radius はぼかしの半径。
+// 計算の段取りをまとめる入れ物。cover は被覆率を数える範囲、out はぼかしたあとの値を持つ範囲、radius はぼかしの半径。
 struct Plan {
-    area2: f64,
     cover: Rect,
     out: Rect,
     radius: i64,
@@ -191,9 +190,9 @@ pub fn is_hit(coverage: f64) -> bool {
 
 /// 多角形（閉じた図形。最後の点から最初の点へも辺がある）の被覆率マスクを、幅 width・高さ height の画像の上に作る。ぼかさない。
 /// 被覆率は、画素の四角と多角形の重なりの面積の割合。値を持つ範囲は、多角形を囲む画素の範囲を画像の中に切ったもので、その外は厳密に 0。
-/// 頂点の並びが時計回りでも反時計回りでも、同じマスクになる。辺が交わる図形は、重なりの数で数える（2 重に囲まれた所は 1 に収める。向きが逆の重なりは打ち消し合う）。
+/// 頂点の並びが時計回りでも反時計回りでも、同じマスクになる。辺が交わる図形は、重なりの数で数える（2 重に囲まれた所は 1 に収める。向きが逆の重なりは打ち消し合う）。8 の字のように、向きが逆の輪が混ざる図形は、どの輪の中も塗られる（被覆率は輪ごとの絶対値）。
 /// # Errors
-/// 多角形が不正なとき（3 点未満、有限でない、座標が大きすぎる、面積 0）、範囲が `MAX_MASK_PIXELS` を超えるとき。
+/// 多角形が不正なとき（3 点未満、有限でない、座標が大きすぎる、全部の点が一直線で面積 0）、範囲が `MAX_MASK_PIXELS` を超えるとき。
 // &[Point] は、Point の並びを借りる（スライス）。Vec でも配列でも渡せる。
 pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask, RegionError> {
     // ぼかし（feather）が 0.0 の region_mask と同じ。ぼかさない被覆率マスクを返す。
@@ -206,9 +205,22 @@ pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask,
 pub fn tile_count(bounds: Bounds) -> u64 {
     // 1 つの軸で、start から len 画素の範囲が触れるタイルの数。最初のタイルの番号は start / TILE_SIZE、最後は (start + len - 1) / TILE_SIZE。
     // |start, len| ... は、名前のない小さな関数（クロージャ）。変数 across に入れて、横と縦で同じ計算を使い回す。
-    let across =
-        // u64::from(u32 の値) は、桁の広い整数に、失敗なしで直す。整数の割り算は、小数点以下を切り捨てる。
-        |start: u32, len: u32| u64::from((start + len - 1) / TILE_SIZE - start / TILE_SIZE + 1);
+    // u64 に広げて計算する（u32 のままだと、start + len があふれる）。len が 0 の軸は、触れるタイルが 0 個（0 - 1 の引き算もしない）。
+    let across = |start: u32, len: u32| {
+        // 幅（高さ）が 0 なら、触れるタイルは 0 個。
+        if len == 0 {
+            // return は、クロージャをここで終える（0 個）。
+            return 0;
+        }
+        // タイルの一辺（256）を u64 に広げる。
+        let tile = u64::from(TILE_SIZE);
+        // 最初のタイルの番号。
+        let first = u64::from(start) / tile;
+        // 最後の画素が入るタイルの番号（u64 なので、足してもあふれず、len が 1 以上なので - 1 も負にならない）。
+        let last = (u64::from(start) + u64::from(len) - 1) / tile;
+        // 最初から最後までのタイルの数。ブロックの最後の式なので、これがクロージャの値。
+        last - first + 1
+    };
 
     // 横のタイルの数 × 縦のタイルの数。
     across(bounds.x, bounds.width) * across(bounds.y, bounds.height)
@@ -216,7 +228,7 @@ pub fn tile_count(bounds: Bounds) -> u64 {
 
 /// 多角形とぼかしから、値を持ちうる範囲（多角形の外接する画素の範囲を、ぼかしの半径 `ceil(3σ)` だけ広げて、画像の中に切ったもの）を返す。マスクは作らない。画像の中に何も無ければ None。
 /// # Errors
-/// 多角形か feather が不正なとき（3 点未満、有限でない、座標が大きすぎる、面積 0、feather が 0 以上 `MAX_FEATHER` 以下でない）、範囲が `MAX_MASK_PIXELS` を超えるとき。
+/// 多角形か feather が不正なとき（3 点未満、有限でない、座標が大きすぎる、全部の点が一直線で面積 0、feather が 0 以上 `MAX_FEATHER` 以下でない）、範囲が `MAX_MASK_PIXELS` を超えるとき。
 pub fn region_bounds(
     polygon: &[Point],
     feather: f64,
@@ -234,7 +246,7 @@ pub fn region_bounds(
 /// 頂点の並びが時計回りでも反時計回りでも、同じマスクになる。辺が交わる図形は、重なりの数で数える（2 重に囲まれた所は 1 に収める。向きが逆の重なりは打ち消し合う）。
 /// 画像の外にはみ出した部分も、ぼかしの計算には使う（画像の端のぼかしが、外の分だけ弱くならない）。
 /// # Errors
-/// 多角形か feather が不正なとき（3 点未満、有限でない、座標が大きすぎる、面積 0、feather が 0 以上 `MAX_FEATHER` 以下でない）、範囲が `MAX_MASK_PIXELS` を超えるとき。
+/// 多角形か feather が不正なとき（3 点未満、有限でない、座標が大きすぎる、全部の点が一直線で面積 0、feather が 0 以上 `MAX_FEATHER` 以下でない）、範囲が `MAX_MASK_PIXELS` を超えるとき。
 pub fn region_mask(
     polygon: &[Point],
     feather: f64,
@@ -249,8 +261,8 @@ pub fn region_mask(
     };
     // 変数 coverage と関数 coverage は同じ名前。関数は ( ) を付けた呼び出しで見分ける。
     let coverage = coverage(polygon, &plan);
-    // &kernel(...) は、関数が返した値を、一時的に借りて渡す。
-    let values = blur(&coverage, &plan, &kernel(feather, plan.radius));
+    // ぼかす（半径 0 なら、ぼかさずに被覆率をそのまま使う）。
+    let values = smooth(coverage, &plan, feather);
 
     Ok(Mask {
         bounds: Some(Bounds::from(plan.out)),
@@ -405,7 +417,7 @@ fn accumulate(polygon: &[Point], rect: Rect, grid: Grid) -> Vec<f64> {
     acc
 }
 
-// 被覆率を数える範囲の、画素ごとの被覆率（0.0〜1.0）。辺の足し込みを、行ごとに左から累積和にする。向きは、符号を合わせて、時計回りでも反時計回りでも同じにする。
+// 被覆率を数える範囲の、画素ごとの被覆率（0.0〜1.0）。辺の足し込みを、行ごとに左から累積和にして、絶対値を取る。時計回りでも反時計回りでも同じになる。
 // plan は借りるだけ。
 fn coverage(polygon: &[Point], plan: &Plan) -> Vec<f64> {
     // i64 を usize に変える。
@@ -415,9 +427,6 @@ fn coverage(polygon: &[Point], plan: &Plan) -> Vec<f64> {
         stride: width + 2,
         width: width as f64,
     };
-    // 辺の足し込みは、下向きの辺を正にしている。反時計回り（面積の符号が正）のとき、中は負の値になるので、符号を反転する。
-    // 面積の符号（向き）から、掛ける符号を決める。
-    let sign = if plan.area2 > 0.0 { -1.0 } else { 1.0 };
     // 足し込んだ表。まだ「行ごとの足し算の前」の値。
     let acc = accumulate(polygon, plan.cover, grid);
 
@@ -429,8 +438,8 @@ fn coverage(polygon: &[Point], plan: &Plan) -> Vec<f64> {
             row[..width].iter().scan(0.0, |sum, value| {
                 // 足し込んだ値を左から足していくと、各画素の被覆率になる。
                 *sum += value;
-                // scan のクロージャは、Some(出す値) を返す。向きの符号を掛けて、丸め誤差をそろえる。
-                Some(snap(*sum * sign))
+                // scan のクロージャは、Some(出す値) を返す。足した値の絶対値を取る（abs）。時計回りの輪は正、反時計回りの輪は負になるので、絶対値にすれば、どちらの向きの輪も同じ被覆率になる（8 の字のように、向きが逆の輪が 1 つの図形に混ざっていても、両方が塗られる）。
+                Some(snap(sum.abs()))
             })
         })
         .collect()
@@ -481,6 +490,19 @@ fn tap_sum(kernel: &[f64], start: i64, len: i64, value: impl Fn(usize) -> f64) -
         .sum()
 }
 
+// 被覆率を、ぼかして範囲 out の値にする。半径が 0 なら、ぼかしの計算（横と縦の掛け算と足し算）をせず、被覆率をそのまま返す（重みが [1.0] だけのぼかしは、値を変えないので、結果は同じ）。範囲 cover と out も、半径 0 では同じ。
+// coverage は、持ち主ごと受け取る（そのまま返すとき、複製しない）。
+fn smooth(coverage: Vec<f64>, plan: &Plan, feather: f64) -> Vec<f64> {
+    // 半径が 0 のときは、ぼかさない。
+    if plan.radius == 0 {
+        // 被覆率の Vec を、そのまま返す（持ち主ごと渡されたので、複製しない）。
+        return coverage;
+    }
+
+    // &kernel(...) は、関数が返した値を、一時的に借りて渡す。
+    blur(&coverage, plan, &kernel(feather, plan.radius))
+}
+
 // 被覆率 coverage（範囲 cover）を、横→縦の順にぼかして、範囲 out の値にする。ぼかしは、横と縦に分けて 1 次元ずつ掛けても、2 次元のガウスと同じ。
 // coverage は、cover の範囲の被覆率。返すのは、out の範囲の値。
 fn blur(coverage: &[f64], plan: &Plan, kernel: &[f64]) -> Vec<f64> {
@@ -521,9 +543,9 @@ fn blur(coverage: &[f64], plan: &Plan, kernel: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-// 多角形を確かめて、面積の 2 倍（向きの符号つき）を返す。面積は、最初の点からの座標で計算する（遠くにある小さな多角形で、桁落ちしないように）。
-// Result<f64, RegionError> は、成功なら f64（面積の 2 倍）、失敗なら RegionError。
-fn check(polygon: &[Point]) -> Result<f64, RegionError> {
+// 多角形を確かめる。一直線に並ぶ点（面積が 0 で、全部の点が同じ直線の上にある）だけを、ZeroArea として断る。面積が 0 でも、8 の字のように左右の輪が打ち消し合うだけの図形は、断らない（輪はそれぞれ塗られる）。
+// Result<(), RegionError> は、成功なら () （値なし）、失敗なら RegionError。
+fn check(polygon: &[Point]) -> Result<(), RegionError> {
     // len は要素の数。
     if polygon.len() < 3 {
         return Err(RegionError::TooFewPoints);
@@ -553,13 +575,41 @@ fn check(polygon: &[Point]) -> Result<f64, RegionError> {
         .map(|(a, b)| (a.0 - base.0) * (b.1 - base.1) - (b.0 - base.0) * (a.1 - base.1))
         // sum は、全部を足す。
         .sum();
-    // 面積がほぼ 0（点が一直線に並ぶ、蝶ネクタイの左右が打ち消し合う、など）。
-    if area2.abs() < MIN_DOUBLE_AREA {
+    // 面積がほぼ 0 で、しかも全部の点が一直線の上にあるときだけ断る（&& は「かつ」）。
+    if area2.abs() < MIN_DOUBLE_AREA && is_straight(polygon) {
         return Err(RegionError::ZeroArea);
     }
 
-    // Ok(値) は成功の値。
-    Ok(area2)
+    // Ok(()) は、値の無い成功。
+    Ok(())
+}
+
+// 全部の点が、1 本の直線の上にあるか（幅が 0 の図形）。最初の点から一番遠い点を選び、その向きと各点の外積（面積の 2 倍）が、どれもほぼ 0 なら一直線。全部が同じ点でも、一直線とみなす。
+fn is_straight(polygon: &[Point]) -> bool {
+    // 先頭の点。3 点以上と確かめ済みなので、ある。
+    let base = polygon[0];
+    // 点から base への距離の 2 乗。
+    let distance = |point: &Point| {
+        let (dx, dy) = (point.0 - base.0, point.1 - base.1);
+        dx * dx + dy * dy
+    };
+    // max_by は、比べ方（total_cmp は f64 を全順序で比べる）で一番大きい要素を返す。unwrap_or は、無いとき（起きない）の代わりの値。
+    let far = polygon
+        // iter は、借りて 1 つずつ取り出す形にする。
+        .iter()
+        // copied は、借りた点を値のコピーにする（Point は Copy）。
+        .copied()
+        // 距離が一番大きい点。
+        .max_by(|a, b| distance(a).total_cmp(&distance(b)))
+        // Option を値に直す。無ければ base（点があるので起きない）。
+        .unwrap_or(base);
+    // all は、全部の要素が条件に合えば true。外積は、base から far への向きと、base から各点への向きの、面積の 2 倍。
+    polygon.iter().all(|point| {
+        // 外積。一直線なら 0。
+        let cross = (far.0 - base.0) * (point.1 - base.1) - (point.0 - base.0) * (far.1 - base.1);
+        // ほぼ 0 か。ブロックの最後の式なので、これがクロージャの結果（bool）。
+        cross.abs() < MIN_DOUBLE_AREA
+    })
 }
 
 // feather（ガウスの σ）を確かめて、ぼかしの半径 ceil(3σ) を返す。0 以上 MAX_FEATHER 以下の数だけ受け付ける（NaN と無限大は範囲に入らないので断られる）。
@@ -608,7 +658,20 @@ fn plan(
 ) -> Result<Option<Plan>, RegionError> {
     // feather が不正なら、ここで抜ける。
     let radius = feather_radius(feather)?;
-    let area2 = check(polygon)?;
+    // 多角形が不正なら、ここで抜ける。確かめるのは実行の文なので、このあとの let は plan_rect に分ける。
+    check(polygon)?;
+
+    // 確かめ済みの多角形と半径で、範囲と段取りを作る。最後の式なので、その結果をそのまま返す。
+    plan_rect(polygon, radius, width, height)
+}
+
+// 多角形を囲む範囲を、半径だけ広げて画像の中に切って、段取りにする（多角形と feather は確かめ済み）。
+fn plan_rect(
+    polygon: &[Point],
+    radius: i64,
+    width: u32,
+    height: u32,
+) -> Result<Option<Plan>, RegionError> {
     let bbox = pixel_rect(polygon);
     let canvas = Rect {
         x0: 0,
@@ -631,20 +694,15 @@ fn plan(
     }
 
     // 段取りに、広げた範囲と半径も入れる。
-    Ok(Some(Plan {
-        area2,
-        cover,
-        out,
-        radius,
-    }))
+    Ok(Some(Plan { cover, out, radius }))
 }
 
 #[cfg(test)]
 mod tests {
     // use super::名前 は、1 つ上のモジュール（このファイルの本体）の名前を使う。
     use super::{
-        Bounds, MAX_FEATHER, Mask, RegionError, coverage_mask, is_hit, region_bounds, region_mask,
-        tile_count,
+        Bounds, MAX_FEATHER, Mask, Plan, Rect, RegionError, coverage_mask, is_hit, region_bounds,
+        region_mask, smooth, tile_count,
     };
 
     // 一辺 10 の四角（左上 (2, 3)、右下 (12, 13)）。
@@ -864,8 +922,9 @@ mod tests {
     fn 不正な多角形は誤りになる() {
         // 一直線に並ぶ 3 点（面積 0）。
         let line = vec![(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)];
-        // 蝶ネクタイの形（辺が交わり、左右の面積が打ち消し合う）。
-        let bowtie = vec![(0.0, 0.0), (2.0, 2.0), (2.0, 0.0), (0.0, 2.0)];
+        // 一直線の上を行って戻る 4 点（点は 4 つあるが、幅が 0）。
+        // vec![...] は、点を並べた Vec。
+        let back_and_forth = vec![(0.0, 0.0), (4.0, 4.0), (2.0, 2.0), (3.0, 3.0)];
         // (入力, 期待する誤り) の組の配列。1 つのテストで、全部の誤りを確かめる。
         let cases = [
             (vec![(0.0, 0.0), (1.0, 1.0)], RegionError::TooFewPoints),
@@ -887,7 +946,14 @@ mod tests {
                 RegionError::OutOfRange,
             ),
             (line, RegionError::ZeroArea),
-            (bowtie, RegionError::ZeroArea),
+            // 幅 0 の 4 点も、一直線として断る。
+            (back_and_forth, RegionError::ZeroArea),
+            // 小数で、丸め誤差のぶん一直線から外れる 3 点。許容差（1e-9）の内側なので、一直線とみなす。
+            (
+                // 小数の点。
+                vec![(0.1, 0.3), (0.7, 2.1), (1.3, 3.9), (0.37, 1.11)],
+                RegionError::ZeroArea,
+            ),
             (
                 vec![(1.0, 1.0), (1.0, 1.0), (1.0, 1.0)],
                 RegionError::ZeroArea,
@@ -903,6 +969,54 @@ mod tests {
                 "{polygon:?}"
             );
         }
+    }
+
+    #[test]
+    fn 面積が_0_でも一直線でなければ断らず両方の輪が塗られる() {
+        // 左右が対称な 8 の字（符号つきの面積は 0）。左の輪は (0,0)-(4,4)-(0,8)、右の輪は (4,4)-(8,8)-(8,0)。
+        // 8 の字の点（辺が真ん中で交わる）。
+        let figure_eight = vec![(0.0, 0.0), (8.0, 8.0), (8.0, 0.0), (0.0, 8.0)];
+
+        // 断られずに作れる。expect は、失敗ならテストを落とす。
+        let mask = coverage_mask(&figure_eight, 10, 10).expect("作れる");
+
+        // どちらの輪の中も、被覆率 1.0 で当たり。
+        assert_eq!(mask.get(0, 3), 1.0);
+        // 右の輪の中も 1.0。
+        assert_eq!(mask.get(6, 3), 1.0);
+        // && は「かつ」。どちらも当たり。
+        assert!(is_hit(mask.get(0, 3)) && is_hit(mask.get(6, 3)));
+        // 輪の外（上と下の三角の外）は 0。
+        assert_eq!(mask.get(3, 0), 0.0);
+        // 右下の隅も 0。
+        assert_eq!(mask.get(9, 9), 0.0);
+    }
+
+    #[test]
+    fn 大きさの違う_8_の字は小さい輪も大きい輪も塗られる() {
+        // 小さい輪（0,0)-(8/3,8/3)-(0,4) と大きい輪 (8/3,8/3)-(8,8)-(8,0) は、符号つきの面積の向きが逆。小さい方が 0 にならないこと。
+        let figure_eight = vec![(0.0, 0.0), (8.0, 8.0), (8.0, 0.0), (0.0, 4.0)];
+
+        // 作る。
+        let mask = coverage_mask(&figure_eight, 10, 10).expect("作れる");
+        // 点の並びを逆にしたマスク（ブロックの最後の式が値になる）。
+        let reversed = {
+            // clone は複製。
+            let mut points = figure_eight.clone();
+            // reverse は、並びを逆にする。
+            points.reverse();
+            // 逆向きのマスク。
+            coverage_mask(&points, 10, 10).expect("作れる")
+        };
+
+        // 小さい輪の中 (0, 2) も、大きい輪の中 (6, 3) も、被覆率 1.0。
+        assert_eq!(mask.get(0, 2), 1.0);
+        // 大きい輪の中も 1.0。
+        assert_eq!(mask.get(6, 3), 1.0);
+        // どちらも当たり。
+        assert!(is_hit(mask.get(0, 2)) && is_hit(mask.get(6, 3)));
+        // 向きを逆にしても同じ。
+        assert_eq!(mask, reversed);
     }
 
     #[test]
@@ -1183,6 +1297,64 @@ mod tests {
     }
 
     #[test]
+    fn 幅か高さが_0_の範囲でも落ちずタイルは_0_個になる() {
+        // Bounds は pub のフィールドで、0 の幅や高さも作れる。0 - 1 の引き算で落ちない。
+        // 幅が 0 の範囲。
+        let zero_width = Bounds {
+            height: 5,
+            width: 0,
+            x: 10,
+            y: 10,
+        };
+        // 高さが 0 の範囲。
+        let zero_height = Bounds {
+            height: 0,
+            width: 5,
+            x: 10,
+            y: 10,
+        };
+        // 幅も高さも 0 の範囲。
+        let empty = Bounds {
+            height: 0,
+            width: 0,
+            x: 0,
+            y: 0,
+        };
+
+        // 落ちずに 0 個。
+        assert_eq!(tile_count(zero_width), 0);
+        // 高さが 0 でも 0 個。
+        assert_eq!(tile_count(zero_height), 0);
+        // 両方 0 でも 0 個。
+        assert_eq!(tile_count(empty), 0);
+    }
+
+    #[test]
+    fn u32_の端までの範囲でもあふれず正しい数になる() {
+        // x が u32 の最大のあたりで、幅も大きい（u32 の足し算なら start + len があふれる）。x は 4_294_967_295 - 99、幅 100 なら、最後の画素が u32 の最大で、触れるタイルは 1 つ。
+        // x が u32 の最大のあたり。
+        let edge = Bounds {
+            height: 1,
+            width: 100,
+            x: u32::MAX - 99,
+            y: 0,
+        };
+        // 幅が u32 の最大の範囲。
+        let wide = Bounds {
+            height: 1,
+            width: u32::MAX,
+            x: 0,
+            y: 0,
+        };
+
+        // u32 のままなら足し算があふれる範囲でも、1 つ。
+        assert_eq!(tile_count(edge), 1);
+        // 幅 u32::MAX は、2^32 - 1 画素。256 で割ると 2^24 タイル（最後の 1 画素が 2^24 番目の手前）。
+        // 1 << 24 は 2 の 24 乗（16,777,216）。
+        assert_eq!(tile_count(wide), 1 << 24);
+    }
+
+    #[test]
     fn 極小の_feather_は_nan_にならずぼかさないのと同じになる() {
         let polygon = vec![(2.5, 1.5), (9.0, 1.5), (9.0, 7.25), (2.5, 7.25)];
         let sharp = region_mask(&polygon, 0.0, 12, 10).expect("作れる");
@@ -1204,5 +1376,51 @@ mod tests {
             region_bounds(&polygon, 1e-200, 12, 10),
             region_bounds(&polygon, 0.0, 12, 10)
         );
+    }
+
+    #[test]
+    fn 半径が_0_ならぼかしの計算をせず被覆率をそのまま返す() {
+        // 半径 0 の段取り。ふつうは、被覆率の範囲（cover）と値の範囲（out）は同じ。ここでは、ぼかしの計算をしたかを見分けるために、あえて out を 1 画素にする（ぼかせば 1 画素分の値になるが、ぼかさなければ 4 画素分のまま）。
+        // 手で作った段取り（半径 0）。cover は 2×2 画素、out は 1 画素。
+        let plan = Plan {
+            // 被覆率を数える範囲（横 0〜2・縦 0〜2）。
+            cover: Rect {
+                x0: 0,
+                x1: 2,
+                y0: 0,
+                y1: 2,
+            },
+            // 値を持つ範囲（横 0〜1・縦 0〜1）。
+            out: Rect {
+                x0: 0,
+                x1: 1,
+                y0: 0,
+                y1: 1,
+            },
+            // ぼかしの半径は 0。
+            radius: 0,
+        };
+        // 2×2 の被覆率。
+        let coverage = vec![0.25, 0.5, 0.75, 1.0];
+
+        // ぼかす。clone は複製（あとで比べるために残す）。
+        let values = smooth(coverage.clone(), &plan, 0.0);
+
+        // ぼかしの計算をしていれば 1 画素分の値になる。そのままなら 4 つとも同じ。
+        assert_eq!(values, coverage);
+    }
+
+    #[test]
+    fn feather_が_0_のマスクは被覆率だけのマスクと同じになる() {
+        // 斜めの辺のある四角形。
+        let polygon = vec![(1.3, 1.1), (9.7, 2.2), (8.1, 8.8), (2.4, 7.5)];
+
+        // feather 0 のマスク（半径 0）。
+        let feathered = region_mask(&polygon, 0.0, 12, 12).expect("作れる");
+        // ぼかしを持たない、被覆率だけのマスク。
+        let plain = coverage_mask(&polygon, 12, 12).expect("作れる");
+
+        // Mask どうしを == で比べる。同じ。
+        assert_eq!(feathered, plain);
     }
 }

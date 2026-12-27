@@ -145,7 +145,7 @@ fn parse_digits(part: &str) -> Option<u32> {
 pub fn parse_point(text: &str) -> Result<(u32, u32), String> {
     let parts: Option<Vec<u32>> = text.split(',').map(parse_digits).collect();
     match parts.as_deref() {
-        // [x, y] は、ちょうど 2 つの要素の並びに合う。x と y は借りているので、* で値を取り出す（f64 はコピーできる）。
+        // [x, y] は、ちょうど 2 つの要素の並びに合う。x と y は借りているので、* で値を取り出す（u32 はコピーできる）。
         Some([x, y]) => Ok((*x, *y)),
         Some(_) | None => Err(format!(
             "x,y の2つの0以上の整数をカンマで区切って指定してください（受け取った値: {text}）"
