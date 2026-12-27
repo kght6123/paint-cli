@@ -12,6 +12,9 @@ pub const MAX_FEATHER: f64 = 1000.0;
 // マスクの窓（値を持つ範囲）の画素数の上限。f64 で持つので 1 画素 8 バイト。2^25 画素なら 256 MiB。
 // i64 は、負の値も持てる 64 ビットの整数。1 << 25 は、1 を左に 25 ビットずらす（2 の 25 乗 = 33,554,432）。
 pub const MAX_MASK_PIXELS: i64 = 1 << 25;
+// タイルの一辺（画素）。DESIGN §3 のタイル（256×256）。dry-run が「何枚のタイルに触れるか」を数えるのに使う。
+// u32 は、0 以上の 32 ビットの整数。画像の座標（x, y, 幅, 高さ）と同じ型にそろえている。
+pub const TILE_SIZE: u32 = 256;
 
 // 被覆率がこの値以上なら「当たり」（設計書 §8-2）。
 // pub の無い const は、このファイルの中だけで使う。
@@ -194,6 +197,33 @@ pub fn is_hit(coverage: f64) -> bool {
 pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask, RegionError> {
     // ぼかし（feather）が 0.0 の region_mask と同じ。ぼかさない被覆率マスクを返す。
     region_mask(polygon, 0.0, width, height)
+}
+
+/// 範囲 bounds に触れるタイル（`TILE_SIZE` 四方の格子）の数。画像の左上を格子の原点にする。
+#[must_use]
+// Bounds は Copy（コピーできる）ので、借りずに値で受け取る。#[must_use] は、返す値を使わずに捨てると警告が出る指定。
+pub fn tile_count(bounds: Bounds) -> u64 {
+    // 1 つの軸で、start から len 画素の範囲が触れるタイルの数。最初のタイルの番号は start / TILE_SIZE、最後は (start + len - 1) / TILE_SIZE。
+    // |start, len| ... は、名前のない小さな関数（クロージャ）。変数 across に入れて、横と縦で同じ計算を使い回す。
+    // u64 に広げて計算する（u32 のままだと、start + len があふれる）。len が 0 の軸は、触れるタイルが 0 個（0 - 1 の引き算もしない）。
+    let across = |start: u32, len: u32| {
+        // 幅（高さ）が 0 なら、触れるタイルは 0 個。
+        if len == 0 {
+            // return は、クロージャをここで終える（0 個）。
+            return 0;
+        }
+        // タイルの一辺（256）を u64 に広げる。
+        let tile = u64::from(TILE_SIZE);
+        // 最初のタイルの番号。
+        let first = u64::from(start) / tile;
+        // 最後の画素が入るタイルの番号（u64 なので、足してもあふれず、len が 1 以上なので - 1 も負にならない）。
+        let last = (u64::from(start) + u64::from(len) - 1) / tile;
+        // 最初から最後までのタイルの数。ブロックの最後の式なので、これがクロージャの値。
+        last - first + 1
+    };
+
+    // 横のタイルの数 × 縦のタイルの数。
+    across(bounds.x, bounds.width) * across(bounds.y, bounds.height)
 }
 
 /// 多角形とぼかしから、値を持ちうる範囲（多角形の外接する画素の範囲を、ぼかしの半径 `ceil(3σ)` だけ広げて、画像の中に切ったもの）を返す。マスクは作らない。画像の中に何も無ければ None。
@@ -663,7 +693,7 @@ mod tests {
     // use super::名前 は、1 つ上のモジュール（このファイルの本体）の名前を使う。
     use super::{
         Bounds, MAX_FEATHER, Mask, Plan, Rect, RegionError, coverage_mask, is_hit, plan,
-        region_bounds, region_mask, smooth,
+        region_bounds, region_mask, smooth, tile_count,
     };
 
     // 一辺 10 の四角（左上 (2, 3)、右下 (12, 13)）。
@@ -1285,6 +1315,91 @@ mod tests {
 
         assert_eq!(result, Err(RegionError::TooLarge));
     }
+
+    #[test]
+    // (x, y, 幅, 高さ, 期待するタイルの数) の組を並べて、1 つずつ確かめる。
+    fn タイルの数は範囲が触れる256四方の格子の数になる() {
+        let cases = [
+            (0, 0, 1, 1, 1),
+            (0, 0, 256, 256, 1),
+            (0, 0, 257, 256, 2),
+            (255, 255, 2, 2, 4),
+            (256, 0, 256, 1, 1),
+            (100, 100, 700, 10, 4),
+        ];
+
+        // for の ( ) は、組を分けて受け取る。
+        for (x, y, width, height, expected) in cases {
+            let bounds = Bounds {
+                height,
+                width,
+                x,
+                y,
+            };
+
+            // 最後の引数は、失敗したときに出す文。{bounds:?} は、値をデバッグ用の形で入れる。
+            assert_eq!(tile_count(bounds), expected, "{bounds:?}");
+        }
+    }
+
+    #[test]
+    fn 幅か高さが_0_の範囲でも落ちずタイルは_0_個になる() {
+        // Bounds は pub のフィールドで、0 の幅や高さも作れる。0 - 1 の引き算で落ちない。
+        // 幅が 0 の範囲。
+        let zero_width = Bounds {
+            height: 5,
+            width: 0,
+            x: 10,
+            y: 10,
+        };
+        // 高さが 0 の範囲。
+        let zero_height = Bounds {
+            height: 0,
+            width: 5,
+            x: 10,
+            y: 10,
+        };
+        // 幅も高さも 0 の範囲。
+        let empty = Bounds {
+            height: 0,
+            width: 0,
+            x: 0,
+            y: 0,
+        };
+
+        // 落ちずに 0 個。
+        assert_eq!(tile_count(zero_width), 0);
+        // 高さが 0 でも 0 個。
+        assert_eq!(tile_count(zero_height), 0);
+        // 両方 0 でも 0 個。
+        assert_eq!(tile_count(empty), 0);
+    }
+
+    #[test]
+    fn u32_の端までの範囲でもあふれず正しい数になる() {
+        // x が u32 の最大のあたりで、幅も大きい（u32 の足し算なら start + len があふれる）。x は 4_294_967_295 - 99、幅 100 なら、最後の画素が u32 の最大で、触れるタイルは 1 つ。
+        // x が u32 の最大のあたり。
+        let edge = Bounds {
+            height: 1,
+            width: 100,
+            x: u32::MAX - 99,
+            y: 0,
+        };
+        // 幅が u32 の最大の範囲。
+        let wide = Bounds {
+            height: 1,
+            width: u32::MAX,
+            x: 0,
+            y: 0,
+        };
+
+        // u32 のままなら足し算があふれる範囲でも、1 つ。
+        assert_eq!(tile_count(edge), 1);
+        // 幅 u32::MAX は、2^32 - 1 画素。256 で割ると 2^24 タイル（最後の 1 画素が 2^24 番目の手前）。
+        // 1 << 24 は 2 の 24 乗（16,777,216）。
+        assert_eq!(tile_count(wide), 1 << 24);
+    }
+
     #[test]
     fn 極小の_feather_は_nan_にならずぼかさないのと同じになる() {
         let polygon = vec![(2.5, 1.5), (9.0, 1.5), (9.0, 7.25), (2.5, 7.25)];

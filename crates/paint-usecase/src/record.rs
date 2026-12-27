@@ -1,5 +1,6 @@
 use crate::error::Error;
-use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
+// Region は、範囲 1 つ分の型。
+use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
 
 // 新しく書く blob。名前（ハッシュ）と画素。
 // 'a は、借りた値が生きている長さの名前（ライフタイム）。hash と pixels は、呼ぶ側の持ち物を借りるだけで、コピーしない。
@@ -21,6 +22,30 @@ pub fn record(
     image: ImageRef,
     make_line: impl FnOnce(u64) -> LogLine,
 ) -> Result<Project, Error> {
+    // record は、いまの範囲の一覧をそのまま引き継いで、record_with_regions に任せる。
+    record_with_regions(
+        store,
+        project,
+        blobs,
+        image,
+        // clone() は、一覧の複製。借りている project の持ち物は、そのままでは渡せない。
+        project.regions.clone(),
+        make_line,
+    )
+}
+
+/// `record` と同じ順番で書くが、操作のあとの範囲の一覧（regions）も渡す。region add のように、画像は変えずに範囲だけ変える操作のため。渡す regions は、操作のあとの一覧の全部（`record` は、いまの一覧をそのまま引き継ぐ）。
+/// # Errors
+/// `record` と同じ。
+pub fn record_with_regions(
+    store: &mut (impl Store + ProjectReader),
+    project: &Project,
+    blobs: &[NewBlob<'_>],
+    image: ImageRef,
+    // 操作のあとの範囲の一覧（持ち主ごと渡す）。
+    regions: Vec<Region>,
+    make_line: impl FnOnce(u64) -> LogLine,
+) -> Result<Project, Error> {
     // 通し番号を先に決める。あふれるなら、ここで抜けて、何も書かない。
     let seq = next_seq(project)?;
     // project_revision も同じ。止まるまで上げ続けると、同じ番号が 2 回出て、読み込み直しの確かめが効かなくなるので、最大値で止めずにエラーにする。
@@ -30,6 +55,8 @@ pub fn record(
         image,
         last_seq: seq,
         project_revision: revision,
+        // フィールドと同じ名前の変数は、名前だけで書ける。
+        regions,
     };
 
     // 書く前に確かめる。違えば Conflict（終了コード4）で、何も書かずに抜ける。
@@ -46,6 +73,25 @@ pub fn record(
     store.write_project(&next)?;
 
     Ok(next)
+}
+
+/// --expected-revision が指定されていて、いまの project_revision と違えば、競合（終了コード4）。何も書く前に呼ぶ。
+/// # Errors
+/// 指定された版が、project の project_revision と違うとき（`Error::Conflict`）。
+pub fn ensure_expected_revision(project: &Project, expected: Option<u64>) -> Result<(), Error> {
+    // Option の中身を取り出す。指定が無い（None）なら、確かめない。
+    if let Some(expected) = expected
+        // if let の条件に && で続ける（let チェーン）。指定があって、かつ版が違うときだけ中に入る。
+        && expected != project.project_revision
+    {
+        // 早期 return。何も書く前に、競合として終わる。
+        return Err(Error::Conflict(format!(
+            "project_revision が違います（指定 {expected}、現在 {}）。読み直してください",
+            project.project_revision
+        )));
+    }
+    // () は「値なし」。確かめ終わっただけで、返す値は無い。
+    Ok(())
 }
 
 // 渡された project が、保存先の project.json と同じかを確かめる。違えば Conflict（終了コード4）。
@@ -76,9 +122,9 @@ fn next_revision(project: &Project) -> Result<u64, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NewBlob, record};
+    use super::{NewBlob, ensure_expected_revision, record, record_with_regions};
     use crate::error::Error;
-    use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
+    use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
 
     #[derive(Default)]
     struct FakeStore {
@@ -150,6 +196,7 @@ mod tests {
             image: image("old"),
             last_seq: 4,
             project_revision: 7,
+            regions: Vec::new(),
         }
     }
 
@@ -379,5 +426,71 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(store.calls, ["truncate"]);
+    }
+
+    fn region(id: &str) -> Region {
+        Region {
+            feather: 0.5,
+            id: id.to_string(),
+            polygon: vec![(0.0, 0.0), (4.0, 0.0), (0.0, 4.0)],
+        }
+    }
+
+    #[test]
+    fn record_はいまの範囲の一覧をそのまま引き継ぐ() {
+        let with_regions = Project {
+            regions: vec![region("r1")],
+            ..current()
+        };
+        let mut store = FakeStore {
+            project: Some(with_regions.clone()),
+            ..FakeStore::default()
+        };
+
+        let project = record(
+            &mut store,
+            &with_regions,
+            &[],
+            image("new"),
+            line(image("new")),
+        )
+        .expect("記録できる");
+
+        assert_eq!(project.regions, [region("r1")]);
+    }
+
+    #[test]
+    fn record_with_regions_は渡した範囲の一覧を新しい_project_にする() {
+        let mut store = stored();
+
+        let project = record_with_regions(
+            &mut store,
+            &current(),
+            &[],
+            image("old"),
+            vec![region("r1"), region("r2")],
+            line(image("old")),
+        )
+        .expect("記録できる");
+
+        assert_eq!(project.regions, [region("r1"), region("r2")]);
+        assert_eq!(store.project, Some(project));
+        assert_eq!(store.calls, ["truncate", "log", "project"]);
+    }
+
+    #[test]
+    fn 指定した版が違えば競合で合うか指定が無ければ通る() {
+        let project = current();
+
+        assert!(ensure_expected_revision(&project, None).is_ok());
+        assert!(ensure_expected_revision(&project, Some(7)).is_ok());
+        assert!(matches!(
+            ensure_expected_revision(&project, Some(6)),
+            Err(Error::Conflict(_))
+        ));
+        assert!(matches!(
+            ensure_expected_revision(&project, Some(8)),
+            Err(Error::Conflict(_))
+        ));
     }
 }

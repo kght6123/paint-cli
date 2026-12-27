@@ -1,7 +1,11 @@
 // 保存する JSON の形を決める。ここだけが、ファイルの中の名前（"seq" など）を知っている。
 // project.json を読むとき、壊れていれば paint の Error にして返す。
+// Point は (f64, f64) の別名（座標の組）。paint-usecase が paint-domain から再公開したものを使う。
 use paint_usecase::error::Error;
-use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project};
+use paint_usecase::store::{FORMAT_VERSION, ImageRef, LogLine, Project, Region};
+use paint_usecase::{MAX_FEATHER, Point};
+// BTreeSet は、重ならない値の集まり（標準ライブラリ）。
+use std::collections::BTreeSet;
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
 use serde_json::{Value, json};
 
@@ -27,6 +31,14 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "op": "init",
             "image": image_json(image),
         }),
+        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
+        LogLine::RegionAdd { region, seq } => json!({
+            "type": "op",
+            "seq": seq,
+            "op": "region_add",
+            // 範囲の JSON は、project.json と同じ形（region_json）にする。
+            "region": region_json(region),
+        }),
     }
 }
 
@@ -38,6 +50,8 @@ pub fn project_json(project: &Project) -> Value {
         "project_revision": project.project_revision,
         "last_seq": project.last_seq,
         "image": image_json(&project.image),
+        // iter().map(関数).collect() は、1 つずつ関数で変えて、新しい Vec に集める。::<Vec<_>> は、集める先の型の指定（_ は中身の型を推論に任せる）。
+        "regions": project.regions.iter().map(region_json).collect::<Vec<_>>(),
     })
 }
 
@@ -72,6 +86,8 @@ fn project_fields(value: &Value) -> Result<Project, Error> {
         },
         last_seq: field_u64(value, "last_seq")?,
         project_revision: field_u64(value, "project_revision")?,
+        // ? は、失敗なら、その場で呼び出し元へ Err を返す。
+        regions: parse_regions(value)?,
     })
 }
 
@@ -166,6 +182,122 @@ fn field_u64(value: &Value, name: &str) -> Result<u64, Error> {
     value[name].as_u64().ok_or_else(|| missing(name))
 }
 
+// regions の項目。無ければ空（範囲を持たない project.json）。あるのに配列でなければ壊れている。
+// 古い project.json（regions が無い）も読めるように、無いときは空にする。
+fn parse_regions(value: &Value) -> Result<Vec<Region>, Error> {
+    // value["名前"] は、無ければ null の値になる（落ちない）。& で借りる。
+    let list = &value["regions"];
+    // null は、JSON の「値が無い」。
+    if list.is_null() {
+        return Ok(Vec::new());
+    }
+    // as_array は、配列なら Some、そうでなければ None。ok_or_else は、None を、関数が作る Err に変える。|| は、引数の無いクロージャ。
+    let items = list.as_array().ok_or_else(|| missing("regions"))?;
+    // collect は、Result の並びを、Result<Vec<_>, _> にまとめる（途中で Err があれば、最初の Err を返す）。
+    // 項目を 1 つずつ範囲にして、Vec にまとめる（1 つでも壊れていれば、その Err）。
+    let regions = items
+        .iter()
+        .map(parse_region)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // 範囲の id は重ならない（region add は、新しい id を連番で作る）。重なる project.json は壊れているので断る。
+    // 同じ id の範囲があれば、
+    if has_duplicate_id(&regions) {
+        // 壊れた project.json として断る。
+        return Err(missing("regions[].id（重ならない名前）"));
+    }
+
+    // 読めた範囲を、成功として返す。
+    Ok(regions)
+}
+
+// 同じ id の範囲が 2 つ以上あるか。
+fn has_duplicate_id(regions: &[Region]) -> bool {
+    // BTreeSet は、重ならない値の集まり。insert は、新しい値なら true、すでにあれば false を返す。
+    // これまでに見た id の集まり。mut は、あとで足すので書き換えられる変数。
+    let mut seen = BTreeSet::new();
+
+    // all は、全部が true のときだけ true（1 つでも false なら、そこで止まる）。全部が新しい id でなければ、重なりがある。! で反転。
+    // 重なった id が 1 つでもあれば true（all は、全部が新しいときだけ true）。
+    !regions.iter().all(|region| seen.insert(&region.id))
+}
+
+// 範囲 1 つ分（id・feather・polygon）。
+// 1 つの項目から、id・feather・polygon を取り出す。1 つでも欠ければ、壊れた project.json として Err。
+fn parse_region(region: &Value) -> Result<Region, Error> {
+    // as_str は、文字なら Some(&str)。to_string() で、持ち主のある String にする。
+    let id = region["id"]
+        .as_str()
+        .ok_or_else(|| missing("regions[].id"))?
+        .to_string();
+    // as_f64 は、数なら Some(f64)。整数で書かれていても読める。
+    let feather = region["feather"]
+        .as_f64()
+        .ok_or_else(|| missing("regions[].feather"))?;
+    // 配列の各要素を parse_point で点にして、Vec<Point> に集める。
+    let polygon = region["polygon"]
+        .as_array()
+        .ok_or_else(|| missing("regions[].polygon"))?
+        .iter()
+        .map(parse_point)
+        // ::<Result<Vec<Point>, Error>> は、集める先の型の指定。点が 1 つでも壊れていれば、Err。
+        .collect::<Result<Vec<Point>, Error>>()?;
+
+    // region add が確かめて書いた範囲は、id が空でなく、feather が 0 以上 MAX_FEATHER 以下の数で、点が 3 つ以上。これを外れた project.json は、壊れているので読み込みの段階で断る（内部エラー、終了コード1）。
+    // is_empty は、文字が 1 つも無いか。空の id は、region の名前として使えない。
+    // id が空文字なら、
+    if id.is_empty() {
+        // 壊れた project.json として断る。
+        return Err(missing("regions[].id（空でない文字）"));
+    }
+    // 0.0..=MAX_FEATHER は、0 から MAX_FEATHER まで（含む）の範囲（region add が受け付ける上限）。contains は、範囲の中か。NaN・負の数・無限大・上限を超える数は、範囲の外になる。
+    // feather が範囲の外（負・NaN・無限大・上限超え）なら、
+    if !(0.0..=MAX_FEATHER).contains(&feather) {
+        // 壊れた project.json として断る。format! は、文に値を埋める。
+        return Err(missing(&format!(
+            "regions[].feather（0 以上 {MAX_FEATHER} 以下の数）"
+        )));
+    }
+    // len() は、並びの要素の数。
+    if polygon.len() < 3 {
+        return Err(missing("regions[].polygon（3 点以上）"));
+    }
+    // フィールドと同じ名前の変数があるときは、feather, と名前だけで書ける（省略記法）。
+    Ok(Region {
+        feather,
+        id,
+        polygon,
+    })
+}
+
+// 点 [x, y]。数が 2 つの並びだけ受け付ける。
+// [x, y] の 2 つの数だけを点として読む。
+fn parse_point(point: &Value) -> Result<Point, Error> {
+    // Option の map は、Some のときだけ中身を変える。Vec::as_slice は、Vec を借りたスライス（&[Value]）にする関数。
+    let coords = point.as_array().map(Vec::as_slice);
+    // [x, y] は、ちょうど 2 つの要素のスライスにだけ合うパターン。数が違えば合わない。
+    if let Some([x, y]) = coords
+        // if let を && でつなぐ（let チェーン）。両方が数のときだけ中に入る。
+        && let (Some(x), Some(y)) = (x.as_f64(), y.as_f64())
+    {
+        // (x, y) は 2 つの値の組（タプル）。Point と同じ形。
+        return Ok((x, y));
+    }
+    // ここまで来たら、点の形が違う。
+    Err(missing("regions[].polygon の点"))
+}
+
+// 範囲 1 つ分の JSON。多角形は [x, y] の並び。ログと project.json の両方で同じ形にする。
+// ログ（region_add の行）と project.json の両方で、同じ関数を使う。
+fn region_json(region: &Region) -> Value {
+    json!({
+        "id": region.id,
+        // point.0 と point.1 は、組（タプル）の 1 つめと 2 つめ。json!([ ... ]) は、JSON の配列を作る。
+        "polygon": region.polygon.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        "feather": region.feather,
+    })
+}
+
 // 画像の参照（blob の名前・幅・高さ）の JSON。ログと project.json の両方で同じ形にする。
 fn image_json(image: &ImageRef) -> Value {
     json!({
@@ -187,7 +319,8 @@ mod tests {
     // テストでは、作った JSON と、書いたとおりの json! を比べる。
     use super::{confirmed_log_len, log_line_json, parse_project, project_json};
     use paint_usecase::error::Error;
-    use paint_usecase::store::{ImageRef, LogLine, Project};
+    // テストでも Region を使う。
+    use paint_usecase::store::{ImageRef, LogLine, Project, Region};
     use serde_json::json;
 
     fn image() -> ImageRef {
@@ -233,11 +366,12 @@ mod tests {
     }
 
     #[test]
-    fn プロジェクトは版と通し番号と画像の参照を持つ() {
+    fn プロジェクトは版と通し番号と画像の参照と範囲の一覧を持つ() {
         let project = Project {
             image: image(),
             last_seq: 1,
             project_revision: 1,
+            regions: Vec::new(),
         };
 
         let value = project_json(&project);
@@ -246,7 +380,8 @@ mod tests {
             value,
             json!({
                 "format": 1, "project_revision": 1, "last_seq": 1,
-                "image": {"blob": "abc", "width": 2, "height": 3}
+                "image": {"blob": "abc", "width": 2, "height": 3},
+                "regions": []
             })
         );
     }
@@ -257,6 +392,7 @@ mod tests {
             image: image(),
             last_seq: 7,
             project_revision: 3,
+            regions: Vec::new(),
         }
     }
 
@@ -454,5 +590,170 @@ mod tests {
         let result = confirmed_log_len(b"{\"type\":\"header\"}\n{\"seq\":1}\n", 2);
 
         assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    fn region() -> Region {
+        Region {
+            feather: 1.5,
+            id: "r1".to_string(),
+            polygon: vec![(1.0, 2.0), (30.5, 2.0), (30.5, 9.25)],
+        }
+    }
+
+    #[test]
+    fn region_add_の行は通し番号と範囲の全部を持つ() {
+        let line = LogLine::RegionAdd {
+            region: region(),
+            seq: 5,
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 5, "op": "region_add",
+                "region": {
+                    "id": "r1", "feather": 1.5,
+                    "polygon": [[1.0, 2.0], [30.5, 2.0], [30.5, 9.25]]
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn プロジェクトは範囲の一覧を持つ() {
+        let project = Project {
+            regions: vec![region()],
+            ..sample_project()
+        };
+
+        let value = project_json(&project);
+
+        assert_eq!(
+            value["regions"],
+            json!([{
+                "id": "r1", "feather": 1.5,
+                "polygon": [[1.0, 2.0], [30.5, 2.0], [30.5, 9.25]]
+            }])
+        );
+    }
+
+    #[test]
+    fn 範囲を持つプロジェクトは書いて読むと元に戻る() {
+        let project = Project {
+            regions: vec![
+                region(),
+                Region {
+                    id: "r2".to_string(),
+                    ..region()
+                },
+            ],
+            ..sample_project()
+        };
+
+        let bytes = project_json(&project).to_string().into_bytes();
+
+        assert_eq!(parse_project(&bytes).expect("読める"), project);
+    }
+
+    #[test]
+    fn 小数の座標は何桁でも1ビットも変わらず戻る() {
+        // 2 進数で割り切れない値（0.1 や 1/3 など）と、17 桁の値。serde_json の float_roundtrip を外すと、最後の桁がずれる値がある。
+        let points = vec![
+            (0.1, 1.0 / 3.0),
+            (3_942.702_096_257_863_6, 906.936_731_525_110_3),
+            (3_903.724_718_837_718_8, 1e-7),
+        ];
+        let project = Project {
+            regions: vec![Region {
+                feather: 0.1 + 0.2,
+                id: "r1".to_string(),
+                polygon: points.clone(),
+            }],
+            ..sample_project()
+        };
+
+        let bytes = project_json(&project).to_string().into_bytes();
+        let back = parse_project(&bytes).expect("読める");
+
+        assert_eq!(back.regions[0].polygon, points);
+        assert_eq!(back.regions[0].feather.to_bits(), (0.1_f64 + 0.2).to_bits());
+    }
+
+    #[test]
+    fn regions_が無い_project_json_は範囲なしとして読める() {
+        let mut value = project_json(&sample_project());
+        value
+            .as_object_mut()
+            .expect("オブジェクト")
+            .remove("regions");
+
+        let project = parse_project(value.to_string().as_bytes()).expect("読める");
+
+        assert!(project.regions.is_empty());
+    }
+
+    #[test]
+    fn regions_の形が壊れていれば内部エラーになる() {
+        let broken = [
+            json!("x"),
+            json!([{"feather": 1.0, "polygon": []}]),
+            json!([{"id": "r1", "polygon": []}]),
+            json!([{"id": "r1", "feather": 1.0}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0]]}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0, "a"]]}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": [[1.0, 2.0, 3.0]]}]),
+            // 範囲として使えない値。feather が負・NaN（JSON では null になる）、点が 3 つ未満。
+            json!([{"id": "r1", "feather": -0.5, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([{"id": "r1", "feather": f64::NAN, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0]]}]),
+            json!([{"id": "r1", "feather": 1.0, "polygon": []}]),
+            // id が空文字。
+            // id が空文字。
+            json!([{"id": "", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            // feather が上限（MAX_FEATHER = 1000）を超える。
+            // feather が上限（1000）を少し超える。
+            json!([{"id": "r1", "feather": 1000.5, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            // feather が桁違いに大きい（1e300 は 10 の 300 乗）。
+            json!([{"id": "r1", "feather": 1e300, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}]),
+            // id の重複（2 つとも、1 つずつ見れば正しい範囲）。
+            json!([
+                {"id": "r1", "feather": 1.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
+                {"id": "r1", "feather": 2.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}
+            ]),
+        ];
+
+        for regions in broken {
+            let mut value = project_json(&sample_project());
+            value["regions"] = regions.clone();
+
+            let result = parse_project(value.to_string().as_bytes());
+
+            assert!(matches!(result, Err(Error::Internal(_))), "{regions}");
+        }
+    }
+
+    #[test]
+    fn 範囲の_feather_は_0_と上限ちょうどと違う_id_の並びなら読める() {
+        // feather は 0 以上 MAX_FEATHER（1000）以下ならよい（境目の 0 と 1000 は通る）。id が違えば、同じ形の範囲が並んでもよい。
+        // 3 つの範囲（feather は 0・上限ちょうど・上限ちょうど、id は違う）。
+        let regions = json!([
+            {"id": "r1", "feather": 0.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
+            {"id": "r2", "feather": 1000.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]},
+            {"id": "r3", "feather": 1000.0, "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]]}
+        ]);
+        // 正しい project.json の JSON を作り、regions だけ差し替える。
+        let mut value = project_json(&sample_project());
+        // regions を書き換える。
+        value["regions"] = regions;
+
+        // 読める。
+        let project = parse_project(value.to_string().as_bytes()).expect("読める");
+
+        // id の並び（&str にして比べる）。
+        let ids: Vec<&str> = project.regions.iter().map(|r| r.id.as_str()).collect();
+        // 3 つとも、順番どおり。
+        assert_eq!(ids, ["r1", "r2", "r3"]);
     }
 }

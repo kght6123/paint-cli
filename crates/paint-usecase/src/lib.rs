@@ -19,4 +19,8 @@ pub mod view;
 pub use paint_domain::image::{Image, ImageError, MAX_BYTES};
 // view の引数の型も、paint-cli が domain に直接つながらないように、ここから出す。
 pub use paint_domain::pick::Picked;
+// region の引数の型（点と範囲）も、同じ理由でここから出す。
+// feather の上限（MAX_FEATHER）も、paint-infra が project.json を読むときの確かめに使うので、ここから出す。
+// pub use は、別のクレートの名前を、このクレートの名前として出し直す。
+pub use paint_domain::region::{Bounds, MAX_FEATHER, Point};
 pub use paint_domain::view::{Bbox, DEFAULT_MAX_SIDE, Sampling, ViewPlan};

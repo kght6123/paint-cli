@@ -1,4 +1,5 @@
 use crate::error::Error;
+use paint_domain::region::Point;
 
 // const は、変わらない値（定数）。保存するファイルの形式の版。形を変えたら上げる。
 pub const FORMAT_VERSION: u32 = 1;
@@ -12,7 +13,7 @@ pub struct ImageRef {
     pub width: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LogLine {
     // ログの1行。形ごとに持つ値が違う。名前つきの { } で持つ形も作れる。
     // Header は先頭の行（形式の版・アプリの版・入力画像のハッシュ）。Init は init の操作で、通し番号 seq を持つ。
@@ -26,15 +27,33 @@ pub enum LogLine {
         image: ImageRef,
         seq: u64,
     },
+    // region add の操作。範囲（id・多角形・ぼかし）をそのまま持つ。あとで apply がリプレイできる形。
+    // 名前つきの { } で持つ形。region は範囲そのもの、seq は通し番号。
+    RegionAdd {
+        region: Region,
+        seq: u64,
+    },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+// 範囲（region）。id は r1、r2… の順。polygon は閉じた多角形の頂点（画像の座標、f64）、feather はぼかしの σ（画素）。画像は変わらないので、blob は持たない。
+#[derive(Clone, Debug, PartialEq)]
+// derive から Eq を外している。f64（小数）は、NaN があるので Eq（全部の値が自分と等しい）を名乗れない。PartialEq だけ付ける。
+pub struct Region {
+    pub feather: f64,
+    pub id: String,
+    pub polygon: Vec<Point>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 // project.json の中身。これが「いまの状態」の正本。last_seq は、反映済みのログの最後の通し番号。
 // project_revision は、状態が変わるたびに上がる番号。
 pub struct Project {
     pub image: ImageRef,
     pub last_seq: u64,
     pub project_revision: u64,
+    // 範囲の一覧（正本は project.json のここだけ）。
+    // Vec<Region> は、Region を並べて持つ可変長の並び。
+    pub regions: Vec<Region>,
 }
 
 // 保存の約束。中身は paint-infra が実装する。

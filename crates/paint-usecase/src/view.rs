@@ -156,6 +156,7 @@ mod tests {
                 },
                 last_seq: 3,
                 project_revision: 7,
+                regions: Vec::new(),
             }),
             blob: pixels,
         }
