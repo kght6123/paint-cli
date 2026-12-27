@@ -17,7 +17,7 @@ const HIT_COVERAGE: f64 = 0.5;
 // 計算の丸め誤差（1e-16 くらい）で、ちょうど半分の画素を外さないための許し幅。
 const HIT_TOLERANCE: f64 = 1e-9;
 // 面積の 2 倍（や、外積）がこれより小さければ、0 とみなす。面積が 0 で、しかも全部の点が一直線のときだけ、多角形として断る。
-const MIN_DOUBLE_AREA: f64 = 1e-9;
+const STRAIGHT_TOLERANCE: f64 = 1e-9;
 // 被覆率がこれより小さいときは、足し算の丸め誤差とみなして 0 にそろえる（多角形の外を厳密に 0 にするため）。
 const SNAP: f64 = 1e-9;
 
@@ -399,19 +399,8 @@ fn check(polygon: &[Point]) -> Result<(), RegionError> {
     {
         return Err(RegionError::OutOfRange);
     }
-    // polygon[0] は先頭の点（3 点以上と確かめたので、ある）。Point は Copy なのでコピーされる。
-    let base = polygon[0];
-    // 型を書いた変数。sum() が何の型の合計かを決めるため。
-    let area2: f64 = polygon
-        .iter()
-        // zip は、2 つの並びを組にする。cycle は並びを繰り返す。skip(1) は最初の 1 つを飛ばす。点とその次の点の組が、全部の辺になる（最後は最初に戻る）。
-        .zip(polygon.iter().cycle().skip(1))
-        // (a, b) は、組をその場で分けて受け取る。辺ごとの外積（面積の 2 倍の部分）。
-        .map(|(a, b)| (a.0 - base.0) * (b.1 - base.1) - (b.0 - base.0) * (a.1 - base.1))
-        // sum は、全部を足す。
-        .sum();
-    // 面積がほぼ 0 で、しかも全部の点が一直線の上にあるときだけ断る（&& は「かつ」）。
-    if area2.abs() < MIN_DOUBLE_AREA && is_straight(polygon) {
+    // 全部の点が一直線の上にあるときだけ断る。
+    if is_straight(polygon) {
         return Err(RegionError::ZeroArea);
     }
 
@@ -438,12 +427,12 @@ fn is_straight(polygon: &[Point]) -> bool {
         .max_by(|a, b| distance(a).total_cmp(&distance(b)))
         // Option を値に直す。無ければ base（点があるので起きない）。
         .unwrap_or(base);
+    let length = libm::sqrt(distance(&far));
     // all は、全部の要素が条件に合えば true。外積は、base から far への向きと、base から各点への向きの、面積の 2 倍。
     polygon.iter().all(|point| {
         // 外積。一直線なら 0。
         let cross = (far.0 - base.0) * (point.1 - base.1) - (point.0 - base.0) * (far.1 - base.1);
-        // ほぼ 0 か。ブロックの最後の式なので、これがクロージャの結果（bool）。
-        cross.abs() < MIN_DOUBLE_AREA
+        cross.abs() <= STRAIGHT_TOLERANCE * length * length.max(1.0)
     })
 }
 
@@ -817,6 +806,42 @@ mod tests {
         assert!(is_hit(mask.get(0, 2)) && is_hit(mask.get(6, 3)));
         // 向きを逆にしても同じ。
         assert_eq!(mask, reversed);
+    }
+
+    #[test]
+    fn 座標が大きくても一直線なら断る() {
+        for scale in [1.0, 1e3, 1e7, 1e8] {
+            let line: Vec<(f64, f64)> = [(0.1, 0.3), (0.7, 2.1), (1.3, 3.9), (0.37, 1.11)]
+                .iter()
+                .map(|point| (point.0 * scale, point.1 * scale))
+                .collect();
+
+            let result = coverage_mask(&line, 10, 10);
+
+            assert_eq!(result, Err(RegionError::ZeroArea), "{scale}");
+        }
+    }
+
+    #[test]
+    fn 一直線に近くても幅があれば断らない() {
+        let thin = vec![(0.0, 0.0), (100.0, 0.0), (50.0, 0.001)];
+        let big = vec![(0.0, 0.0), (1e8, 0.0), (5e7, 1.0)];
+
+        assert!(coverage_mask(&thin, 200, 10).is_ok());
+        assert!(coverage_mask(&big, 10, 10).is_ok());
+    }
+
+    #[test]
+    fn 面積が_0_のとげは断らず被覆率が全部_0_のマスクになる() {
+        let spike = vec![(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (4.0, 0.0)];
+
+        let mask = coverage_mask(&spike, 10, 10).expect("作れる");
+
+        for y in 0..10 {
+            for x in 0..10 {
+                assert_eq!(mask.get(x, y), 0.0, "({x}, {y})");
+            }
+        }
     }
 
     #[test]
