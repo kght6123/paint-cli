@@ -122,6 +122,7 @@ fn replay_line(mut line: Value, replayed: &Replayed, request: &ReplayRequest<'_>
     line
 }
 
+// 画像の参照（blob・幅・高さ）を JSON にする。
 fn image_json(image: &ImageRef) -> Value {
     json!({ "blob": image.blob, "width": image.width, "height": image.height })
 }

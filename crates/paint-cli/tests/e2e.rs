@@ -4411,6 +4411,7 @@ fn replay_args(blobs: &str) -> [&str; 4] {
     ["apply", "log.ndjson", "--blobs", blobs]
 }
 
+// 元の blobs を、別のフォルダに 1 つずつ複製する。
 fn copy_blobs(original: &Workdir, into: &Path) {
     fs::create_dir_all(into).unwrap_or_else(|error| panic!("作れません: {error}"));
     for name in blob_names(original) {

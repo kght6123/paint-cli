@@ -78,6 +78,7 @@ fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     let op = parse_op(&rest)?;
+    // id を省くと番号が振り直されるので、ログの行では必須。{ id: None, .. } は「id が無い」形。| は「または」。
     if matches!(
         op,
         Op::Checkpoint { id: None, .. }

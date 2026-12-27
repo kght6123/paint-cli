@@ -91,6 +91,7 @@ impl FsBlobs {
             )));
         }
 
+        // リンクや .. を解いた実体の場所どうしを比べる。
         let dir = real_path(dir)?;
         let project_dir = real_path(project_dir)?;
         ensure_outside_temp(&dir, &project_dir)?;
@@ -237,6 +238,7 @@ impl Store for FsStore {
     }
 }
 
+// canonicalize は、リンクと .. を解いた絶対パスを返す。
 fn real_path(path: &Path) -> Result<PathBuf, Error> {
     fs::canonicalize(path).map_err(|error| {
         io_error(
@@ -246,6 +248,8 @@ fn real_path(path: &Path) -> Result<PathBuf, Error> {
     })
 }
 
+// strip_prefix は先頭の共通部分を取り除く（中に無ければ Err）。components().next() は残りの最初の名前。
+// ok() は Result を Option にし、and_then と is_some_and でつなぐ。
 fn ensure_outside_temp(dir: &Path, project_dir: &Path) -> Result<(), Error> {
     let inside_temp = dir
         .strip_prefix(project_dir)
