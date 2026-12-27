@@ -10,6 +10,7 @@ use failure::Failure;
 // RegionAdd は、region add のユースケースへ渡す頼み方の型。
 // Rgba は、色（赤・緑・青・透明度の 4 バイト）。--color を読んだ結果の型。
 use paint_usecase::Rgba;
+use paint_usecase::checkpoint::CheckpointRequest;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
 // PatchSelf は、patch --from self のユースケースへ渡す頼み方の型。
@@ -37,8 +38,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch がある。
 enum Command {
+    Checkpoint(CheckpointArgs),
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
         out: PathBuf,
@@ -89,6 +90,15 @@ enum Command {
         #[arg(long)]
         scale: f64,
     },
+}
+
+#[derive(Args)]
+struct CheckpointArgs {
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    name: Option<String>,
 }
 
 // patch の引数。--from self は、画像の中の別の場所（コピー先 + --offset dx,dy）から写す。-3,4 のように - で始まる値も受け取る。
@@ -178,6 +188,7 @@ fn run() -> Result<(), Failure> {
     match parsed {
         // match の中に match を入れて、サブコマンドごとの処理を呼ぶ。コマンドを足すときは、ここに腕を足す。
         Ok(cli) => match cli.command {
+            Command::Checkpoint(args) => run_checkpoint(args),
             Command::Export { out } => commands::run_export(&out),
             // 取り出した値から Fill を作って渡す。dry_run は、Fill には入れず、run_fill の別の引数にする。
             Command::Fill {
@@ -283,4 +294,14 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
             "--from self には、--offset が要ります（--path と --place は使えません）".to_string(),
         )),
     }
+}
+
+fn run_checkpoint(args: CheckpointArgs) -> Result<(), Failure> {
+    commands::run_checkpoint(
+        &CheckpointRequest {
+            expected_revision: args.expected_revision,
+            name: args.name,
+        },
+        args.dry_run,
+    )
 }

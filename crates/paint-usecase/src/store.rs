@@ -19,6 +19,12 @@ pub struct ImageRef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogLine {
     // ログの1行。形ごとに持つ値が違う。名前つきの { } で持つ形も作れる。形は名前順に並べる（clippy の決まり）。
+    Checkpoint {
+        id: String,
+        image: ImageRef,
+        name: Option<String>,
+        seq: u64,
+    },
     // Fill は fill の操作。どの範囲（id）に、どの色を塗って、できた画像（blob）は何か。あとで apply がリプレイできる形。
     // color の Rgba は、赤・緑・青・透明度の 4 バイト。ログに書くときは #rrggbbaa の文字にする。
     Fill {

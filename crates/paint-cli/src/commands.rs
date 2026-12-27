@@ -6,6 +6,9 @@ use paint_infra::fs_store::{FsReader, FsStore};
 use paint_infra::png_codec::PngCodec;
 use paint_infra::views::view_json;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
+use paint_usecase::checkpoint::{
+    CheckpointRequest, Planned, Saved, checkpoint, checkpoint_preview,
+};
 use paint_usecase::codec::ImageCodec;
 // 出力先の誤りを、paint-usecase の Error（入力の誤り）にするために使う。
 use paint_usecase::error::Error;
@@ -535,6 +538,53 @@ fn patch_self_line(done: &Filled, request: &PatchSelf) -> Value {
     })
 }
 
+/// paint checkpoint [name] [--dry-run] [--expected-revision N]: いまの状態（画像と範囲の一覧）を、新しい id（cp-0001 の形）で残す。画像は変わらない（blob は書かない）。
+/// --dry-run は、何も書かずに、次の id と、影響する範囲（画像の全体の bbox と触れるタイルの数）だけを返す。
+/// # Errors
+/// .paint が無い（3）、--expected-revision が違う・ロックを取れない（4）、名前が不正（2）、読めない・書けない（1）。
+// run_fill と同じ作り。dry-run は読む側、本番は書く側で開く。
+pub fn run_checkpoint(request: &CheckpointRequest, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_checkpoint_preview(request)
+    } else {
+        run_checkpoint_write(request)
+    }
+}
+
+fn run_checkpoint_preview(request: &CheckpointRequest) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let planned = checkpoint_preview(&store, request)?;
+    println!("{}", planned_line(&planned, "checkpoint"));
+    Ok(())
+}
+
+fn run_checkpoint_write(request: &CheckpointRequest) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let saved = checkpoint(&mut store, request)?;
+    println!(
+        "{}",
+        saved_line(&saved, "checkpoint", request.name.as_deref())
+    );
+    Ok(())
+}
+
+fn planned_line(planned: &Planned, command: &str) -> Value {
+    let mut line = region_preview_line(&planned.preview, command);
+    line["checkpoint_id"] = json!(planned.id);
+    line
+}
+
+fn saved_line(saved: &Saved, command: &str, name: Option<&str>) -> Value {
+    json!({
+        "command": command,
+        "dry_run": false,
+        "checkpoint_id": saved.id,
+        "name": name,
+        "blob": saved.blob,
+        "project_revision": saved.project_revision,
+    })
+}
+
 // bbox の JSON。x, y は左上、w, h は幅と高さ（view の --bbox と同じ並び）。
 // Value は serde_json の JSON の値。
 fn bbox_json(bbox: &Bounds) -> Value {
@@ -575,13 +625,14 @@ mod tests {
     use super::{
         Polygon, external_input_bytes, fill_line, init_line, max_input_bytes, parse_bbox,
         parse_offset, parse_place, parse_point, parse_polygon, parse_rgba, parse_sampling,
-        patch_external_line, patch_self_line, pick_line, region_added_line, region_preview_line,
-        round6,
+        patch_external_line, patch_self_line, pick_line, planned_line, region_added_line,
+        region_preview_line, round6, saved_line,
     };
     use paint_usecase::Picked;
     use paint_usecase::fill::{Fill, Filled};
     // テストで、頼み方を作る。
     use paint_usecase::Place;
+    use paint_usecase::checkpoint::{Planned, Saved};
     // テストで、頼み方を作る。
     use paint_usecase::patch::{PatchExternal, PatchSelf};
     use paint_usecase::pick::PickResult;
@@ -822,6 +873,49 @@ mod tests {
                 "tiles": 3
             })
         );
+    }
+
+    #[test]
+    fn checkpoint_の_dry_run_の行は新しい_id_と_bbox_とタイルの数を持つ() {
+        let planned = Planned {
+            id: "cp-0004".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+        };
+
+        let line = planned_line(&planned, "checkpoint");
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "checkpoint", "dry_run": true, "checkpoint_id": "cp-0004",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3
+            })
+        );
+    }
+
+    #[test]
+    fn checkpoint_の結果の行は_id_と名前と_blob_と版を持つ() {
+        let saved = Saved {
+            blob: "abc".to_string(),
+            id: "cp-0002".to_string(),
+            project_revision: 6,
+        };
+
+        let named = saved_line(&saved, "checkpoint", Some("下書き"));
+        let unnamed = saved_line(&saved, "checkpoint", None);
+
+        assert_eq!(
+            named,
+            json!({
+                "command": "checkpoint", "dry_run": false, "checkpoint_id": "cp-0002",
+                "name": "下書き", "blob": "abc", "project_revision": 6
+            })
+        );
+        assert_eq!(unnamed["name"], json!(null));
     }
 
     #[test]
