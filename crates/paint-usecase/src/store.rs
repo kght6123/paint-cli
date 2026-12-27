@@ -71,6 +71,14 @@ pub enum LogLine {
         region: Region,
         seq: u64,
     },
+    // rollback の操作。戻した状態に付けた新しい id と、戻し元（restored_from）のチェックポイントの id、戻した画像。あとで apply がリプレイできる形（別環境で `rollback cp-0001` を再生する）。
+    // 形は名前順（Checkpoint, Fill, Header, Init, PatchExternal, PatchSelf, RegionAdd, Rollback）。
+    Rollback {
+        id: String,
+        image: ImageRef,
+        restored_from: String,
+        seq: u64,
+    },
 }
 
 // 範囲（region）。id は r1、r2… の順。polygon は閉じた多角形の頂点（画像の座標、f64）、feather はぼかしの σ（画素）。画像は変わらないので、blob は持たない。
