@@ -231,8 +231,7 @@ pub fn region_mask(
     };
     // 変数 coverage と関数 coverage は同じ名前。関数は ( ) を付けた呼び出しで見分ける。
     let coverage = coverage(polygon, &plan);
-    // &kernel(...) は、関数が返した値を、一時的に借りて渡す。
-    let values = blur(&coverage, &plan, &kernel(feather, plan.radius));
+    let values = smooth(coverage, &plan, feather);
 
     Ok(Mask {
         bounds: Some(Bounds::from(plan.out)),
@@ -460,6 +459,15 @@ fn tap_sum(kernel: &[f64], start: i64, len: i64, value: impl Fn(usize) -> f64) -
         .sum()
 }
 
+// coverage は、持ち主ごと受け取る（そのまま返すとき、複製しない）。
+fn smooth(coverage: Vec<f64>, plan: &Plan, feather: f64) -> Vec<f64> {
+    if plan.radius == 0 {
+        return coverage;
+    }
+
+    blur(&coverage, plan, &kernel(feather, plan.radius))
+}
+
 // 被覆率 coverage（範囲 cover）を、横→縦の順にぼかして、範囲 out の値にする。ぼかしは、横と縦に分けて 1 次元ずつ掛けても、2 次元のガウスと同じ。
 // coverage は、cover の範囲の被覆率。返すのは、out の範囲の値。
 fn blur(coverage: &[f64], plan: &Plan, kernel: &[f64]) -> Vec<f64> {
@@ -658,7 +666,8 @@ fn plan_rect(
 mod tests {
     // use super::名前 は、1 つ上のモジュール（このファイルの本体）の名前を使う。
     use super::{
-        Bounds, MAX_FEATHER, Mask, RegionError, coverage_mask, is_hit, region_bounds, region_mask,
+        Bounds, MAX_FEATHER, Mask, Plan, Rect, RegionError, coverage_mask, is_hit, region_bounds,
+        region_mask, smooth,
     };
 
     // 一辺 10 の四角（左上 (2, 3)、右下 (12, 13)）。
@@ -1247,5 +1256,39 @@ mod tests {
             region_bounds(&polygon, 1e-200, 12, 10),
             region_bounds(&polygon, 0.0, 12, 10)
         );
+    }
+
+    #[test]
+    fn 半径が_0_ならぼかしの計算をせず被覆率をそのまま返す() {
+        let plan = Plan {
+            cover: Rect {
+                x0: 0,
+                x1: 2,
+                y0: 0,
+                y1: 2,
+            },
+            out: Rect {
+                x0: 0,
+                x1: 1,
+                y0: 0,
+                y1: 1,
+            },
+            radius: 0,
+        };
+        let coverage = vec![0.25, 0.5, 0.75, 1.0];
+
+        let values = smooth(coverage.clone(), &plan, 0.0);
+
+        assert_eq!(values, coverage);
+    }
+
+    #[test]
+    fn feather_が_0_のマスクは被覆率だけのマスクと同じになる() {
+        let polygon = vec![(1.3, 1.1), (9.7, 2.2), (8.1, 8.8), (2.4, 7.5)];
+
+        let feathered = region_mask(&polygon, 0.0, 12, 12).expect("作れる");
+        let plain = coverage_mask(&polygon, 12, 12).expect("作れる");
+
+        assert_eq!(feathered, plain);
     }
 }
