@@ -90,7 +90,11 @@ pub fn confirmed_log_len(bytes: &[u8], last_seq: u64) -> Result<usize, Error> {
             break;
         }
         // seq は、この行の通し番号（1 行目のヘッダには無いので Option。ヘッダなら None）。
-        let seq = line_seq(chunk, index == 0)?;
+        let seq = match line_seq(chunk, index == 0) {
+            Ok(seq) => seq,
+            Err(_) if index > 0 => break,
+            Err(error) => return Err(error),
+        };
         // last_seq より後ろの行が最初に出たところで止める。それより後ろは、有効な行に見えても、全部捨てる。is_some_and は、Some のときだけ条件を調べる。
         if seq.is_some_and(|seq| seq > last_seq) {
             break;
@@ -343,7 +347,7 @@ mod tests {
 
     #[test]
     fn 確定している範囲の壊れた行は内部エラーになる() {
-        let result = confirmed_log_len(b"{\"seq\":1}\nnot json\n", 1);
+        let result = confirmed_log_len(b"{\"seq\":1}\nnot json\n", 2);
 
         assert!(matches!(result, Err(Error::Internal(_))));
     }
@@ -361,9 +365,9 @@ mod tests {
     #[test]
     // 文字の "2" は数ではない。通し番号 1 までが確定なので、末尾の行も読んで断る。
     fn 通し番号が数でない行は内部エラーになる() {
-        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":\"2\"}\n";
+        let log = b"{\"type\":\"header\"}\n{\"seq\":1}\n{\"seq\":\"2\"}\n{\"seq\":2}\n";
 
-        let result = confirmed_log_len(log, 1);
+        let result = confirmed_log_len(log, 2);
 
         assert!(matches!(result, Err(Error::Internal(_))));
     }
@@ -379,9 +383,33 @@ mod tests {
     #[test]
     // type が header でも、許すのは 1 行目だけ。
     fn ヘッダが2行目にあっても通し番号が無ければ内部エラーになる() {
-        let log = b"{\"seq\":1}\n{\"type\":\"header\"}\n";
+        let log = b"{\"seq\":1}\n{\"type\":\"header\"}\n{\"seq\":2}\n";
 
-        let result = confirmed_log_len(log, 1);
+        let result = confirmed_log_len(log, 2);
+
+        assert!(matches!(result, Err(Error::Internal(_))));
+    }
+
+    #[test]
+    fn 確定範囲に届いたあとの改行で終わる壊れた行は内部エラーにせず切る() {
+        for broken in ["壊れ\n", "not json\n", "{\"x\":1}\n", "{\"seq\":\"2\"}\n"] {
+            let log = format!("{{\"type\":\"header\"}}\n{{\"seq\":1}}\n{broken}");
+
+            assert_eq!(
+                confirmed_log_len(log.as_bytes(), 1),
+                Ok(b"{\"type\":\"header\"}\n{\"seq\":1}\n".len()),
+                "{broken}"
+            );
+        }
+        assert_eq!(
+            confirmed_log_len("{\"seq\":1}\n壊れ\n".as_bytes(), 1),
+            Ok(10)
+        );
+    }
+
+    #[test]
+    fn 先頭の行が壊れていれば確定した操作が無くても内部エラーになる() {
+        let result = confirmed_log_len(b"not json\n", 0);
 
         assert!(matches!(result, Err(Error::Internal(_))));
     }
