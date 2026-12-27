@@ -1,0 +1,462 @@
+// crate:: は、このクレートの一番上から数えた場所。
+use crate::error::Error;
+// 保存の順番（blob → ログ → project.json）と、版の確かめは、record.rs の部品を使う。
+use crate::record::{ensure_expected_revision, record_with_regions};
+use crate::store::{LogLine, Project, ProjectReader, Region, Store};
+use paint_domain::region::{Bounds, Point, region_bounds, tile_count};
+
+// region add の頼み方。polygon は閉じた多角形の頂点（画像の座標）、feather はぼかしの σ（画素）、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
+// フィールドは名前順に並べる（clippy の決まり）。Vec<Point> は、借りずに持ち主ごと受け取る。
+pub struct RegionAdd {
+    pub expected_revision: Option<u64>,
+    pub feather: f64,
+    pub polygon: Vec<Point>,
+}
+
+// region add の結果。bbox はぼかしの分も含む、マスクが値を持ちうる範囲。tiles はその範囲が触れるタイルの数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+// #[derive(Clone, Copy)] は、代入や関数の引数で、値がそのまま複製される（移動しない）ようにする。Bounds と u64 だけなので Copy にできる。
+pub struct RegionPreview {
+    pub bbox: Bounds,
+    pub tiles: u64,
+}
+
+// 実際に足したときの結果。region_id は足した範囲の id、project_revision は足したあとの版。
+#[derive(Clone, Debug, PartialEq)]
+// 足したあとの結果。preview は dry-run と同じ形で、中に bbox とタイルの数を持つ。
+pub struct RegionAdded {
+    pub preview: RegionPreview,
+    pub project_revision: u64,
+    pub region_id: String,
+}
+
+/// 範囲を足す。保存の順番は `record_with_regions` のとおり（画像は変わらないので blob は書かない）。project_revision と last_seq は上がる。
+/// # Errors
+/// プロジェクトが無いとき（3）、`expected_revision` が違うとき（4）、多角形か feather が不正・画像の外・大きすぎるとき（2）、保存に失敗したとき。
+pub fn region_add(
+    // impl A + B は、「A と B の両方を満たす型」なら何でも受け取る。&mut は書き換える借り方。
+    store: &mut (impl Store + ProjectReader),
+    request: &RegionAdd,
+) -> Result<RegionAdded, Error> {
+    // いまの project.json を読む。無ければ、対象なし（終了コード3）で抜ける。
+    let project = store.read_project()?;
+    // 書く前に、版・多角形・ぼかし・範囲を全部確かめる。ここで失敗すれば、何も書かない。
+    let preview = plan(&project, request)?;
+    // 新しい範囲。id は、いまある一覧から決める。
+    let region = Region {
+        feather: request.feather,
+        id: next_region_id(&project.regions)?,
+        polygon: request.polygon.clone(),
+    };
+    // 一覧を複製して、末尾に足す（mut は、あとで書き換える印）。project 自体は、借りたまま変えない。
+    let mut regions = project.regions.clone();
+    // push は、並びの末尾に足す。clone() で複製を足し、region はあとで id を使うために残す。
+    regions.push(region.clone());
+    // ログの行に渡す複製。クロージャが、これを持ち去って使う。
+    let line = region.clone();
+
+    // blob → ログ → project.json の順で書く。画像は変わらないので、blob は空（&[]）、image は元のまま。
+    let next = record_with_regions(
+        store,
+        &project,
+        // &[] は、空のスライス（書く blob は無い）。
+        &[],
+        project.image.clone(),
+        regions,
+        // |seq| ... は、通し番号を受け取って、ログの行を作るクロージャ。通し番号は record が決める。
+        |seq| LogLine::RegionAdd { region: line, seq },
+    )?;
+
+    // preview は、足す前に確かめたときの値。版は、書き終えた project から取る。
+    Ok(RegionAdded {
+        preview,
+        project_revision: next.project_revision,
+        region_id: region.id,
+    })
+}
+
+/// 範囲を足したときの bbox（ぼかしの分を含む）と、触れるタイルの数だけを返す。何も書かない。
+/// # Errors
+/// `region_add` と同じ（書き込みの失敗を除く）。
+pub fn region_preview(
+    // 読む約束だけを受け取る。書く約束（Store）は受け取らないので、何も書けない。
+    source: &impl ProjectReader,
+    request: &RegionAdd,
+) -> Result<RegionPreview, Error> {
+    // 読むだけ。
+    let project = source.read_project()?;
+
+    // 最後の式が、戻り値。
+    plan(&project, request)
+}
+
+// 次の範囲の id。r1、r2… のうち、いちばん大きい番号に 1 を足す（r の後ろが数でない id は数えない）。
+// &[Region] は、一覧を借りたスライス。
+fn next_region_id(regions: &[Region]) -> Result<String, Error> {
+    // いまある id のうち、いちばん大きい番号。
+    let largest = regions
+        .iter()
+        // filter_map は、Some の値だけを残す。strip_prefix('r') は、先頭の r を外して残りを返す（r で始まらなければ None）。クロージャの中の ? は、None ならその場で None を返す。parse::<u64>() は、文字を数にする。
+        .filter_map(|region| region.id.strip_prefix('r')?.parse::<u64>().ok())
+        // max() は、並びの最大（空なら None）。
+        .max()
+        // None（1 つも無い）のときは 0。次の番号は 1 になる。
+        .unwrap_or(0);
+    // checked_add は、足し算があふれたときに None を返す（普通の + は、あふれると止まる）。
+    let next = largest
+        // あふれは、まず起きないが、起きたら内部エラー（終了コード1）として扱う。
+        .checked_add(1)
+        .ok_or_else(|| Error::Internal("範囲の番号があふれました".to_string()))?;
+
+    // format! で、r と番号をつないだ文字にする。
+    Ok(format!("r{next}"))
+}
+
+// 版を確かめてから、bbox とタイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
+// dry-run と本番の両方が、同じ確かめを通る。
+fn plan(project: &Project, request: &RegionAdd) -> Result<RegionPreview, Error> {
+    ensure_expected_revision(project, request.expected_revision)?;
+    // 宣言 → 実行 → 戻り値の順を守るため、let の並びは preview に分けた。
+    preview(project, request)
+}
+
+// 多角形と feather を確かめて、bbox（ぼかしを含む）とタイルの数を出す。
+// bbox は、ぼかしの半径も含めて、画像の中に切った範囲。
+fn preview(project: &Project, request: &RegionAdd) -> Result<RegionPreview, Error> {
+    // region_bounds は、多角形と feather が不正なら Err、画像の中に何も無ければ Ok(None)。
+    let bounds = region_bounds(
+        &request.polygon,
+        request.feather,
+        project.image.width,
+        project.image.height,
+    )?;
+    // let ... else は、形が合うときだけ変数を作り、合わなければ else の中で抜ける。
+    let Some(bbox) = bounds else {
+        return Err(Error::InvalidInput(
+            "範囲が画像の外です（多角形が、ぼかしの分を含めても画像に届きません）".to_string(),
+        ));
+    };
+
+    Ok(RegionPreview {
+        bbox,
+        // 触れるタイルの数（256 四方）。bbox は Copy なので、このあとも使える。
+        tiles: tile_count(bbox),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RegionAdd, region_add, region_preview};
+    use crate::error::Error;
+    use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
+
+    // 保存の偽物。呼ばれた段の記録と、書かれた行と project を持つ（record.rs のテストと同じ形）。
+    #[derive(Default)]
+    // #[derive(Default)] は、全部のフィールドが「空」の値を作れるようにする（Default::default()）。
+    struct FakeStore {
+        // &'static str は、プログラムの最後まで生きる文字（文字列リテラル）の借り。呼ばれた段の名前を並べる。
+        calls: Vec<&'static str>,
+        lines: Vec<LogLine>,
+        project: Option<Project>,
+    }
+
+    // trait（約束）を、偽物の型に実装する。
+    impl ProjectReader for FakeStore {
+        // 先頭が _ の引数は、使わない印。
+        fn read_blob(&self, _hash: &str, _expected_len: usize) -> Result<Vec<u8>, Error> {
+            Err(Error::NotFound("blob".to_string()))
+        }
+
+        fn read_project(&self) -> Result<Project, Error> {
+            // Option<Project> を clone() で複製し、ok_or_else で、None を「対象なし」の Err にする。
+            self.project
+                .clone()
+                .ok_or_else(|| Error::NotFound("project.json".to_string()))
+        }
+    }
+
+    // 書く側の約束。呼ばれた順を calls に積んで、あとで確かめる。
+    impl Store for FakeStore {
+        fn discard_unconfirmed(&mut self, _last_seq: u64) -> Result<(), Error> {
+            self.calls.push("truncate");
+            Ok(())
+        }
+
+        fn append_log(&mut self, line: &LogLine) -> Result<(), Error> {
+            self.calls.push("log");
+            self.lines.push(line.clone());
+            Ok(())
+        }
+
+        fn commit(&mut self) -> Result<(), Error> {
+            self.calls.push("commit");
+            Ok(())
+        }
+
+        fn put_blob(&mut self, _hash: &str, _pixels: &[u8]) -> Result<(), Error> {
+            self.calls.push("blob");
+            Ok(())
+        }
+
+        fn write_project(&mut self, project: &Project) -> Result<(), Error> {
+            self.calls.push("project");
+            self.project = Some(project.clone());
+            Ok(())
+        }
+    }
+
+    // 幅 1000・高さ 600 の画像のプロジェクト（版 7、通し番号 4）。画素は読まないので、blob は偽でよい。
+    fn project_with(regions: Vec<Region>) -> Project {
+        Project {
+            image: ImageRef {
+                blob: "image".to_string(),
+                height: 600,
+                width: 1000,
+            },
+            last_seq: 4,
+            project_revision: 7,
+            regions,
+        }
+    }
+
+    fn stored(regions: Vec<Region>) -> FakeStore {
+        FakeStore {
+            project: Some(project_with(regions)),
+            ..FakeStore::default()
+        }
+    }
+
+    fn region(id: &str) -> Region {
+        Region {
+            feather: 1.0,
+            id: id.to_string(),
+            polygon: vec![(1.0, 1.0), (5.0, 1.0), (5.0, 5.0)],
+        }
+    }
+
+    fn request() -> RegionAdd {
+        RegionAdd {
+            expected_revision: None,
+            feather: 2.0,
+            polygon: vec![
+                (100.0, 100.0),
+                (400.0, 100.0),
+                (400.0, 300.0),
+                (100.0, 300.0),
+            ],
+        }
+    }
+
+    #[test]
+    fn 範囲を足すと_id_は_r1_で版と通し番号が上がる() {
+        let mut store = stored(Vec::new());
+
+        let added = region_add(&mut store, &request()).expect("足せる");
+
+        assert_eq!(added.region_id, "r1");
+        assert_eq!(added.project_revision, 8);
+        let project = store.project.expect("書かれている");
+        assert_eq!((project.last_seq, project.project_revision), (5, 8));
+        assert_eq!(project.regions.len(), 1);
+        assert_eq!(project.regions[0].id, "r1");
+        assert_eq!(project.regions[0].polygon, request().polygon);
+        assert_eq!(project.regions[0].feather, 2.0);
+    }
+
+    #[test]
+    fn 画像は変わらないので_blob_は書かず_ログとプロジェクトだけ書く() {
+        let mut store = stored(Vec::new());
+
+        region_add(&mut store, &request()).expect("足せる");
+
+        assert_eq!(store.calls, ["truncate", "log", "project"]);
+        assert_eq!(
+            store.project.expect("書かれている").image,
+            project_with(Vec::new()).image
+        );
+    }
+
+    #[test]
+    fn ログの行は通し番号と範囲の全部を持つ() {
+        let mut store = stored(Vec::new());
+
+        region_add(&mut store, &request()).expect("足せる");
+
+        assert_eq!(
+            store.lines,
+            [LogLine::RegionAdd {
+                region: Region {
+                    feather: 2.0,
+                    id: "r1".to_string(),
+                    polygon: request().polygon,
+                },
+                seq: 5
+            }]
+        );
+    }
+
+    #[test]
+    fn id_は既にある番号の最大に1を足す() {
+        // r1 と r5 がある（r2 から r4 は無い）。r の後ろが数でない id は数えない。
+        let mut store = stored(vec![region("r1"), region("r5"), region("rx"), region("a9")]);
+
+        let added = region_add(&mut store, &request()).expect("足せる");
+
+        assert_eq!(added.region_id, "r6");
+        assert_eq!(store.project.expect("書かれている").regions.len(), 5);
+    }
+
+    #[test]
+    fn 二つめの範囲は_r2_になり一つめも残る() {
+        let mut store = stored(Vec::new());
+
+        region_add(&mut store, &request()).expect("足せる");
+        let second = region_add(&mut store, &request()).expect("足せる");
+
+        assert_eq!(second.region_id, "r2");
+        let regions = store.project.expect("書かれている").regions;
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0].id, "r1");
+    }
+
+    #[test]
+    fn bbox_はぼかしの分を含み_タイルの数は256四方で数える() {
+        // 多角形は x が 100〜400、y が 100〜300。σ = 2（半径 6）で 94〜406 と 94〜306。タイルは 256 四方なので、横は 0 番と 1 番、縦も 0 番と 1 番に触れる。
+        let mut store = stored(Vec::new());
+
+        let added = region_add(&mut store, &request()).expect("足せる");
+
+        let bbox = added.preview.bbox;
+        assert_eq!(
+            (bbox.x, bbox.y, bbox.width, bbox.height),
+            (94, 94, 312, 212)
+        );
+        assert_eq!(added.preview.tiles, 4);
+    }
+
+    #[test]
+    fn dry_run_は何も書かず_bbox_とタイルの数だけ返す() {
+        let store = stored(Vec::new());
+
+        let preview = region_preview(&store, &request()).expect("決められる");
+
+        assert_eq!(preview.tiles, 4);
+        assert_eq!(preview.bbox.width, 312);
+        assert!(store.calls.is_empty());
+        assert_eq!(store.project, Some(project_with(Vec::new())));
+    }
+
+    #[test]
+    fn 版が違えば競合で何も書かない() {
+        let mut store = stored(Vec::new());
+        let stale = RegionAdd {
+            expected_revision: Some(6),
+            ..request()
+        };
+
+        let result = region_add(&mut store, &stale);
+
+        assert!(matches!(result, Err(Error::Conflict(_))));
+        assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    fn dry_run_でも版が違えば競合になる() {
+        let store = stored(Vec::new());
+        let stale = RegionAdd {
+            expected_revision: Some(8),
+            ..request()
+        };
+
+        assert!(matches!(
+            region_preview(&store, &stale),
+            Err(Error::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn 版が合えば足せる() {
+        let mut store = stored(Vec::new());
+        let current = RegionAdd {
+            expected_revision: Some(7),
+            ..request()
+        };
+
+        assert!(region_add(&mut store, &current).is_ok());
+    }
+
+    #[test]
+    fn 不正な多角形とぼかしは入力の誤りで何も書かない() {
+        let cases = [
+            RegionAdd {
+                polygon: vec![(1.0, 1.0), (2.0, 2.0)],
+                ..request()
+            },
+            RegionAdd {
+                polygon: vec![(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)],
+                ..request()
+            },
+            RegionAdd {
+                feather: -1.0,
+                ..request()
+            },
+            RegionAdd {
+                feather: f64::NAN,
+                ..request()
+            },
+        ];
+
+        for case in cases {
+            let mut store = stored(Vec::new());
+
+            let result = region_add(&mut store, &case);
+
+            assert!(
+                matches!(result, Err(Error::InvalidInput(_))),
+                "{:?}",
+                case.polygon
+            );
+            assert!(store.calls.is_empty());
+        }
+    }
+
+    #[test]
+    fn 画像の外にある範囲は入力の誤りで何も書かない() {
+        let mut store = stored(Vec::new());
+        let outside = RegionAdd {
+            feather: 0.0,
+            polygon: vec![(2000.0, 100.0), (2100.0, 100.0), (2100.0, 200.0)],
+            ..request()
+        };
+
+        let result = region_add(&mut store, &outside);
+
+        assert!(matches!(result, Err(Error::InvalidInput(_))));
+        assert!(store.calls.is_empty());
+    }
+
+    #[test]
+    fn 画像の端にはみ出す範囲は足せる() {
+        let mut store = stored(Vec::new());
+        let partly = RegionAdd {
+            feather: 0.0,
+            polygon: vec![(-50.0, 100.0), (50.0, 100.0), (50.0, 200.0)],
+            ..request()
+        };
+
+        let added = region_add(&mut store, &partly).expect("足せる");
+
+        assert_eq!(added.preview.bbox.x, 0);
+        assert_eq!(added.preview.bbox.width, 50);
+    }
+
+    #[test]
+    fn プロジェクトが無ければ対象なしで何も書かない() {
+        let mut store = FakeStore::default();
+
+        let result = region_add(&mut store, &request());
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(store.calls.is_empty());
+    }
+}

@@ -7,6 +7,8 @@ mod failure;
 // Subcommand は、paint init のような「サブコマンド」を enum から作る clap の trait。
 use clap::{Parser, Subcommand};
 use failure::Failure;
+// RegionAdd は、region add のユースケースへ渡す頼み方の型。
+use paint_usecase::region::RegionAdd;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::view::ViewRequest;
 use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Sampling};
@@ -28,7 +30,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export と pick と view。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region がある。
 enum Command {
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
@@ -45,6 +47,12 @@ enum Command {
         #[arg(value_parser = commands::parse_point)]
         point: (u32, u32),
     },
+    // Region は範囲の操作。いまは add だけ（サブコマンドの中のサブコマンド）。
+    Region {
+        // この項目の値を、サブコマンドとして読む指定。
+        #[command(subcommand)]
+        action: RegionAction,
+    },
     // View は、画像の一部を切り出して拡大・縮小し、.paint/views/ に記録する。--bbox x,y,w,h と --scale は必須。
     // value_parser = 関数 は、文字を自分の関数で値にする（失敗は引数エラーになる）。default_value_t は、値で決める既定値。default_value は、文字で決める既定値（value_parser を通る）。
     View {
@@ -58,6 +66,27 @@ enum Command {
         sampling: Sampling,
         #[arg(long)]
         scale: f64,
+    },
+}
+
+// paint region の下のサブコマンド。add は、多角形とぼかしから範囲を作って project.json に足す。
+#[derive(Subcommand)]
+// region の下の操作を並べる enum。1 つの形が 1 つのサブコマンド（Add → add）。
+enum RegionAction {
+    // --polygon "x,y x,y x,y" は、空白で区切った点（3 つ以上）。allow_hyphen_values は、"-5,3 ..." のように - で始まる値を、オプションの名前と間違えず値として受け取る指定。
+    Add {
+        #[arg(long)]
+        // bool の引数は、付ければ true、付けなければ false（--dry-run）。
+        dry_run: bool,
+        #[arg(long)]
+        // Option は、付けなければ None。付ければ Some(値)。
+        expected_revision: Option<u64>,
+        #[arg(long, allow_hyphen_values = true)]
+        // f64 は小数。-1 のような負の値も、まず値として受け取り、範囲の確かめは、ユースケースがする（終了コード2）。
+        feather: f64,
+        #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_polygon)]
+        // value_parser に自分の関数を渡して、文字を Polygon にする。失敗は引数エラー（終了コード2）。
+        polygon: commands::Polygon,
     },
 }
 
@@ -91,6 +120,24 @@ fn run() -> Result<(), Failure> {
             Command::Export { out } => commands::run_export(&out),
             Command::Init { from } => commands::run_init(&from),
             Command::Pick { point } => commands::run_pick(point.0, point.1),
+            Command::Region {
+                // { action: ... } のように、入れ子の形を 1 回の match で分けて取り出す。
+                action:
+                    RegionAction::Add {
+                        dry_run,
+                        expected_revision,
+                        feather,
+                        polygon,
+                    },
+                // 取り出した値から RegionAdd を作って渡す。polygon.0 は、Polygon の中の Vec。
+            } => commands::run_region_add(
+                &RegionAdd {
+                    expected_revision,
+                    feather,
+                    polygon: polygon.0,
+                },
+                dry_run,
+            ),
             Command::View {
                 bbox,
                 context_pad,
