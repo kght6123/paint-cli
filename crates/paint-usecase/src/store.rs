@@ -71,6 +71,8 @@ pub enum LogLine {
         region: Region,
         seq: u64,
     },
+    // rollback の操作。戻した状態に付けた新しい id と、戻し元（restored_from）のチェックポイントの id、戻した画像。あとで apply がリプレイできる形（別環境で `rollback cp-0001` を再生する）。
+    // 形は名前順（Checkpoint, Fill, Header, Init, PatchExternal, PatchSelf, RegionAdd, Rollback）。
     Rollback {
         id: String,
         image: ImageRef,

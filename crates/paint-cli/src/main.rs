@@ -17,6 +17,7 @@ use paint_usecase::fill::Fill;
 // PatchSelf は、patch --from self のユースケースへ渡す頼み方の型。
 use paint_usecase::patch::PatchSelf;
 use paint_usecase::region::RegionAdd;
+// RollbackRequest は、rollback のユースケースへ渡す頼み方の型。
 use paint_usecase::rollback::RollbackRequest;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::view::ViewRequest;
@@ -40,6 +41,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch・checkpoint・rollback がある。
 enum Command {
     // Checkpoint は、いまの状態を新しい id（cp-0001 の形）で残す。引数は CheckpointArgs にまとめる。
     Checkpoint(CheckpointArgs),
@@ -79,6 +81,7 @@ enum Command {
         #[command(subcommand)]
         action: RegionAction,
     },
+    // Rollback は、指定したチェックポイントの状態へ戻して、戻した状態を新しい id で残す。引数は RollbackArgs にまとめる。
     Rollback(RollbackArgs),
     // View は、画像の一部を切り出して拡大・縮小し、.paint/views/ に記録する。--bbox x,y,w,h と --scale は必須。
     // value_parser = 関数 は、文字を自分の関数で値にする（失敗は引数エラーになる）。default_value_t は、値で決める既定値。default_value は、文字で決める既定値（value_parser を通る）。
@@ -107,8 +110,10 @@ struct CheckpointArgs {
     name: Option<String>,
 }
 
+// rollback の引数。戻し先のチェックポイントの id は、位置で受け取る（paint rollback cp-0001）。
 #[derive(Args)]
 struct RollbackArgs {
+    // 戻し先の id。付けなければ clap が引数エラー（終了コード2）にする。
     checkpoint: String,
     #[arg(long)]
     dry_run: bool,
@@ -242,6 +247,7 @@ fn run() -> Result<(), Failure> {
                 },
                 dry_run,
             ),
+            // checkpoint と同じ形で、分岐は run_rollback に分けた。
             Command::Rollback(args) => run_rollback(args),
             Command::View {
                 bbox,
@@ -324,6 +330,7 @@ fn run_checkpoint(args: CheckpointArgs) -> Result<(), Failure> {
     )
 }
 
+// rollback の引数を、ユースケースの頼み方（RollbackRequest）にして呼ぶ。dry_run は、別の引数にする。
 fn run_rollback(args: RollbackArgs) -> Result<(), Failure> {
     commands::run_rollback(
         &RollbackRequest {

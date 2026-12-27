@@ -575,6 +575,7 @@ fn run_checkpoint_write(request: &CheckpointRequest) -> Result<(), Failure> {
 /// --dry-run は、何も書かずに、新しい id と、影響する範囲（画像の全体の bbox と触れるタイルの数）だけを返す。
 /// # Errors
 /// .paint かチェックポイントか、その blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の中身がハッシュと合わない（5）、読めない・書けない（1）。
+// run_checkpoint と同じ作り。dry-run は読む側（blob は読まない）、本番は書く側で開く。
 pub fn run_rollback(request: &RollbackRequest, dry_run: bool) -> Result<(), Failure> {
     if dry_run {
         run_rollback_preview(request)
@@ -591,6 +592,7 @@ fn run_rollback_preview(request: &RollbackRequest) -> Result<(), Failure> {
     Ok(())
 }
 
+// 戻す。書くので、排他ロックを取る書く側（FsStore）で開く。
 fn run_rollback_write(request: &RollbackRequest) -> Result<(), Failure> {
     let mut store = FsStore::open(Path::new("."))?;
     let saved = rollback(&mut store, request)?;
@@ -598,12 +600,14 @@ fn run_rollback_write(request: &RollbackRequest) -> Result<(), Failure> {
     Ok(())
 }
 
+// rollback の dry-run の 1 行。checkpoint の dry-run と同じ形に、戻し元の id（restored_from）を足す。
 fn rollback_planned_line(planned: &Planned, restored_from: &str) -> Value {
     let mut line = planned_line(planned, "rollback");
     line["restored_from"] = json!(restored_from);
     line
 }
 
+// 戻した結果の 1 行。checkpoint_id は戻した状態に付けた新しい id、restored_from は戻し元の id。blob は戻した画像の名前。
 fn rollback_line(saved: &Saved, restored_from: &str) -> Value {
     json!({
         "command": "rollback",

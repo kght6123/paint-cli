@@ -96,6 +96,7 @@ pub fn checkpoint_preview(
     plan(&project, request)
 }
 
+// 操作のあとの project（通し番号と版は進めてある）の、画像と範囲を残したチェックポイント。
 fn snapshot(
     next: &Project,
     id: String,

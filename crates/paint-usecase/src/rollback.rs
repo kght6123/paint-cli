@@ -1,9 +1,12 @@
+// crate:: は、このクレートの一番上から数えたパス（checkpoint.rs で説明済み）。
 use crate::checkpoint::{Planned, Saved, planned};
 use crate::error::Error;
+// 画素の長さの計算と、ハッシュの確かめは、export・fill・view・pick と同じ部品を使う。
 use crate::export::{expected_len, verified_image};
 use crate::record::{ensure_expected_revision, record_with};
 use crate::store::{Checkpoint, LogLine, Project, ProjectReader, Store};
 
+// rollback の頼み方。checkpoint は戻し先のチェックポイントの id（cp-0001 など）、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
 pub struct RollbackRequest {
     pub checkpoint: String,
     pub expected_revision: Option<u64>,
@@ -14,23 +17,32 @@ pub struct RollbackRequest {
 /// 戻し先の画像の blob は、書く前に読んでハッシュを確かめる（無い・壊れているものを指す project.json を書かないため）。
 /// # Errors
 /// プロジェクトか、チェックポイントか、その blob が無いとき（3）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、project.json が壊れているとき・番号があふれるとき（1）、保存に失敗したとき。どれも、何も書かない。
+// `&mut (impl Store + ProjectReader)` は、「書く約束（Store）と読む約束（ProjectReader）の両方を満たす値」を、書き換える借り方で受け取る、の意味。+ で約束を並べる。
 pub fn rollback(
     store: &mut (impl Store + ProjectReader),
     request: &RollbackRequest,
 ) -> Result<Saved, Error> {
+    // ? は、失敗ならその場で関数を抜けて Err を返す（checkpoint.rs で説明済み）。
     let project = store.read_project()?;
+    // 版とチェックポイントを確かめて、新しい id を決める。ここで失敗すれば、何も書かない。
     let plan = plan(&project, request)?;
+    // 戻し先（複製）。blob を読んで、ハッシュまで確かめてある。クロージャが持ち去って使う。
     let target = restorable(store, &project, &request.checkpoint)?;
+    // ログの行・編集のクロージャが、それぞれ持ち去る複製。
     let id = plan.id.clone();
     let restored = target.id.clone();
     let line_image = target.image.clone();
     let line_restored = target.id.clone();
     let edit_id = plan.id.clone();
 
+    // record_with へ渡すのは、保存の窓口・元の project・書く blob の一覧（戻すだけなので空 `&[]`）・編集のクロージャ・ログの行を作るクロージャ。
     let next = record_with(
         store,
         &project,
         &[],
+        // 編集は、画像と範囲の一覧を戻し先のものにして、戻した状態のチェックポイントを足す。next_region・チェックポイントの一覧は、そのまま（足すだけ）。
+        // 戻した状態のチェックポイントは、戻し先の画像と範囲を複製し、seq と版は、操作のあとの値（next）から取る。変数を先に作ってから、next を書き換える（宣言 → 実行の順）。
+        // `|next| { ... }` はクロージャ。引数 next は、通し番号と版を進めたあとの project（書き換える借り方）。外の変数（target・edit_id・restored）は、ここへ持ち込まれる（`move` を書かなくても、使う値は 1 回きりなので持ち去られる）。
         |next| {
             let made = Checkpoint {
                 id: edit_id,
@@ -45,6 +57,7 @@ pub fn rollback(
             next.regions = target.regions;
             next.checkpoints.push(made);
         },
+        // 2 つ目のクロージャは、記録の通し番号 seq を受け取って、ログの 1 行（LogLine::Rollback）を作って返す。
         |seq| LogLine::Rollback {
             id,
             image: line_image,
@@ -53,6 +66,7 @@ pub fn rollback(
         },
     )?;
 
+    // 返すのは、戻した画像の blob の名前・新しい id・進めたあとの版。`Ok(...)` で成功を包む。
     Ok(Saved {
         blob: next.image.blob,
         id: plan.id,
@@ -72,6 +86,8 @@ pub fn rollback_preview(
     plan(&project, request)
 }
 
+// 戻し先を探して、その画像の blob を読み、ハッシュを確かめてから返す。
+// blob を読む前に、あるべき長さ（幅×高さ×4）を決める。長さが違うファイルは、読む側が先に断る（無ければ終了コード3、中身が違えば終了コード5）。
 fn restorable(
     store: &impl ProjectReader,
     project: &Project,
@@ -80,23 +96,29 @@ fn restorable(
     let target = find(project, id)?;
     let expected = expected_len(&target.image)?;
     let pixels = store.read_blob(&target.image.blob, expected)?;
+    // 画素の BLAKE3 が名前と合うかを確かめる。画像そのものは、ここでは使わない。
     verified_image(&target.image, pixels)?;
 
     Ok(target)
 }
 
+// 戻し先を id で探して、複製を返す。無ければ「対象なし」（終了コード3）。diff も使う。
 pub(crate) fn find(project: &Project, id: &str) -> Result<Checkpoint, Error> {
     project
         .checkpoints
+        // iter() は並びを順に借りる。find は条件に合う最初の 1 つを Option で返す。cloned は借りた値を複製して Option<Checkpoint> にする。
+        // ok_or_else は、None のときだけ（遅れて）エラーを作って Result にする。
         .iter()
         .find(|checkpoint| checkpoint.id == id)
         .cloned()
         .ok_or_else(|| Error::NotFound(format!("チェックポイント {id} がありません")))
 }
 
+// 版と戻し先を確かめてから、新しい id と範囲を決める。dry-run と本番の両方が、同じ確かめを通る。
 fn plan(project: &Project, request: &RollbackRequest) -> Result<Planned, Error> {
     ensure_expected_revision(project, request.expected_revision)?;
     find(project, &request.checkpoint)?;
+    // 宣言 → 実行 → 戻り値の順を守るため、id の決定は planned に分けた（checkpoint と同じ）。
     planned(project)
 }
 
@@ -108,6 +130,7 @@ mod tests {
     use paint_domain::hash::blake3_hex;
     use std::collections::BTreeMap;
 
+    // 保存の偽物。blob は名前から画素を引く表で持つ。呼ばれた段の記録と、書かれた行と project も持つ。
     #[derive(Default)]
     struct FakeStore {
         blobs: BTreeMap<String, Vec<u8>>,
@@ -165,6 +188,7 @@ mod tests {
         }
     }
 
+    // 1×1 画素の画像。赤の値 value で、blob の名前（BLAKE3）も決まる。
     fn pixels(value: u8) -> Vec<u8> {
         vec![value, 0, 0, 255]
     }
@@ -197,6 +221,7 @@ mod tests {
         }
     }
 
+    // いまの画像は赤 20、範囲は r1 と r2、次の範囲の番号は 3。チェックポイントは、cp-0001（赤 10、範囲は r1 だけ）と cp-0002（赤 20、r1 と r2）。
     fn stored() -> FakeStore {
         let mut blobs = BTreeMap::new();
         blobs.insert(image(10).blob, pixels(10));
@@ -269,6 +294,7 @@ mod tests {
 
         rollback(&mut store, &request("cp-0001")).expect("戻せる");
 
+        // r2 は戻して消えたが、次の番号は 3 のまま。
         let project = store.project.expect("書かれている");
         assert_eq!(project.next_region, 3);
         assert!(project.regions.iter().all(|region| region.id != "r2"));
@@ -280,6 +306,7 @@ mod tests {
 
         rollback(&mut store, &request("cp-0001")).expect("戻せる");
 
+        // 画像の blob は、もうある（新しい blob は書かない）。
         assert_eq!(store.calls, ["truncate", "log", "project"]);
     }
 
@@ -354,6 +381,7 @@ mod tests {
     #[test]
     fn dry_run_は何も書かず_blob_も読まず_新しい_id_と画像全体の範囲を返す() {
         let mut store = stored();
+        // blob が無くても、dry-run は読まないので成功する。
         store.blobs.clear();
 
         let planned = rollback_preview(&store, &request("cp-0001")).expect("決められる");

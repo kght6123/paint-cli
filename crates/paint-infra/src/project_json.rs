@@ -73,6 +73,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
             // 範囲の JSON は、project.json と同じ形（region_json）にする。
             "region": region_json(region),
         }),
+        // rollback の行は、別の関数（rollback_log_json）に分ける。
         LogLine::Rollback {
             id,
             image,
@@ -479,6 +480,7 @@ fn checkpoint_log_json(id: &str, image: &ImageRef, name: Option<&str>, seq: u64)
     })
 }
 
+// rollback の行。id は戻した状態に付けた新しい id、restored_from は戻し元のチェックポイントの id、image は戻した画像（リプレイで同じ画像になったかを確かめる）。
 fn rollback_log_json(id: &str, image: &ImageRef, restored_from: &str, seq: u64) -> Value {
     json!({
         "type": "op",

@@ -18,6 +18,7 @@ pub mod pick;
 pub mod record;
 // region は region add コマンドのユースケース（範囲を project.json に足す）。
 pub mod region;
+// rollback は rollback コマンドのユースケース（チェックポイントの状態へ戻して、新しい id で残す）。
 pub mod rollback;
 pub mod store;
 // view は view コマンドのユースケース（読むだけで、切り出して拡大・縮小した画像を記録する）。

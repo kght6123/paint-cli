@@ -3608,6 +3608,9 @@ fn checkpoint_の引数の誤りは終了コード2で何も書かない() {
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }
 
+// ここから rollback の E2E。
+
+// 見本の画像（4×3）に範囲 r1 を足し、チェックポイント cp-0001 を残す。そのあと、範囲 r2 を足し、r1 を赤で塗って、cp-0002 を残す。版は 6、通し番号は 6。
 fn init_with_two_checkpoints(dir: &Workdir) {
     init_with_region(dir);
     for args in [
@@ -3621,6 +3624,7 @@ fn init_with_two_checkpoints(dir: &Workdir) {
 }
 
 #[test]
+// 戻すと、画素が戻し先と 1 つも違わなくなり、標準出力に JSON を 1 行だけ出す。新しい id は cp-0003、戻し元は cp-0001、blob は戻した画像（もう blobs にあるもの）で、blob は増えない。
 fn rollback_は画像を戻し先と同じにして_json_を1行だけ出す() {
     let dir = Workdir::new("rb_ok");
     init_with_region(&dir);
@@ -3649,6 +3653,7 @@ fn rollback_は画像を戻し先と同じにして_json_を1行だけ出す() {
 }
 
 #[test]
+// 履歴は追記だけ。既存のチェックポイントとログの行は 1 つも変わらず、戻した状態が新しい id のチェックポイントとして末尾に足される。ログには rollback の行（新しい id・戻し元・戻した画像）が増え、版と通し番号は進む（戻らない）。
 fn rollback_は履歴を追記するだけで既存のチェックポイントとログを消さない() {
     let dir = Workdir::new("rb_append");
     init_with_two_checkpoints(&dir);
@@ -3688,6 +3693,7 @@ fn rollback_は履歴を追記するだけで既存のチェックポイント�
 }
 
 #[test]
+// 範囲の一覧も戻る（cp-0001 の時点には r2 は無い）。戻したあとに足した範囲は、戻して消えた r2 ではなく r3 になる。戻して消えた r2 は、あとから足した範囲に使い回されず、fill --region r2 は対象なし（3）のまま。
 fn rollback_で消えた範囲の_id_はあとから足した範囲に使い回されない() {
     let dir = Workdir::new("rb_region_id");
     init_with_two_checkpoints(&dir);
@@ -3709,6 +3715,7 @@ fn rollback_で消えた範囲の_id_はあとから足した範囲に使い回�
     assert_eq!(ids(&dir), ["r1", "r3"]);
     let fill = dir.paint(&["fill", "--region", "r2", "--color", "#00ff00"]);
     assert_eq!(fill.status.code(), Some(3));
+    // r2 を持つ cp-0002 へ戻すと r2 が戻る。次の範囲の番号は戻らず、そのあとの範囲は r4。
     dir.paint(&["rollback", "cp-0002"]);
     assert_eq!(ids(&dir), ["r1", "r2"]);
     let again = dir.paint(&["region", "add", "--polygon", SQUARE, "--feather", "0"]);
@@ -3716,6 +3723,7 @@ fn rollback_で消えた範囲の_id_はあとから足した範囲に使い回�
 }
 
 #[test]
+// 戻したあと、元の状態（cp-0002）へも戻せる。戻すたびに新しい id が増え、画素は戻し先と同じになる。
 fn rollback_は何度でも行き来でき_そのたびに新しい_id_が増える() {
     let dir = Workdir::new("rb_roundtrip");
     init_with_two_checkpoints(&dir);
@@ -3732,6 +3740,7 @@ fn rollback_は何度でも行き来でき_そのたびに新しい_id_が増え
 }
 
 #[test]
+// --dry-run は、実ファイルを 1 バイトも変えない。出すのは、新しい id・戻し元・画像全体の bbox とタイルの数だけ。戻し先の blob は読まないので、無くても成功する。
 fn rollback_の_dry_run_は何も書かず新しい_id_と画像全体の範囲だけ出す() {
     let dir = Workdir::new("rb_dry");
     init_with_two_checkpoints(&dir);
@@ -3756,6 +3765,7 @@ fn rollback_の_dry_run_は何も書かず新しい_id_と画像全体の範囲�
 }
 
 #[test]
+// 無いチェックポイントは終了コード 3。dry-run でも同じ。cp-0003 のように、まだ無い id も同じ。何も書かない。
 fn rollback_は無いチェックポイントを終了コード3で何も書かない() {
     let dir = Workdir::new("rb_unknown");
     init_with_two_checkpoints(&dir);
@@ -3777,6 +3787,7 @@ fn rollback_は無いチェックポイントを終了コード3で何も書か�
 }
 
 #[test]
+// --expected-revision が合えば戻せ、違えば終了コード 4 で何も書かない。dry-run でも同じ。
 fn rollback_は期待する版が違えば終了コード4で何も書かない() {
     let dir = Workdir::new("rb_revision");
     init_with_two_checkpoints(&dir);
@@ -3799,6 +3810,7 @@ fn rollback_は期待する版が違えば終了コード4で何も書かない(
 }
 
 #[test]
+// プロジェクトが無ければ 3（.paint は作らない）、書く側がロックを持っていれば 4、戻し先の blob が無ければ 3、壊れていれば 5。どれも何も書かない。
 fn rollback_は_paint_が無い_ロック中_blob_の欠けと破損を断る() {
     let empty = Workdir::new("rb_no_project");
     assert_eq!(empty.paint(&["rollback", "cp-0001"]).status.code(), Some(3));
@@ -3807,6 +3819,7 @@ fn rollback_は_paint_が無い_ロック中_blob_の欠けと破損を断る() 
     let dir = Workdir::new("rb_blob");
     init_with_two_checkpoints(&dir);
     let project = dir.read_json(".paint/project.json");
+    // cp-0001 の画像は、塗る前のもの（いまの画像とは別の blob）。
     let blob = dir.file(".paint/blobs").join(
         project["checkpoints"][0]["image"]["blob"]
             .as_str()
@@ -3843,6 +3856,7 @@ fn rollback_は_paint_が無い_ロック中_blob_の欠けと破損を断る() 
 }
 
 #[test]
+// id を付けない・余計な引数・知らない引数は、終了コード 2（usage）。何も出さず、何も書かない。
 fn rollback_の引数の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("rb_bad_args");
     init_with_two_checkpoints(&dir);
