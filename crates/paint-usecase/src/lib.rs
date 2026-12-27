@@ -8,6 +8,7 @@ pub mod export;
 // fill は fill コマンドのユースケース（範囲を単色で塗って、新しい画像にする）。
 pub mod fill;
 pub mod init;
+pub mod patch;
 // pick は pick コマンドのユースケース（読むだけで、1 画素の色を返す）。
 pub mod pick;
 // record は、操作を1つ記録する部品（blob → ログ → project.json の順）。

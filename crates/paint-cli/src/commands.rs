@@ -13,6 +13,7 @@ use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
 use paint_usecase::init::init;
+use paint_usecase::patch::{PatchSelf, patch_self, patch_self_preview};
 use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
 use paint_usecase::store::Project;
@@ -202,6 +203,19 @@ pub fn parse_rgba(text: &str) -> Result<Rgba, String> {
     })
 }
 
+/// --offset の値 dx,dy（カンマで区切った 2 つの符号つき整数。空白や小数は許さない）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
+/// # Errors
+/// 2 つの整数でないとき、整数が i32 に入りきらないとき。
+pub fn parse_offset(text: &str) -> Result<(i32, i32), String> {
+    let parts: Option<Vec<i32>> = text.split(',').map(|part| part.parse().ok()).collect();
+    match parts.as_deref() {
+        Some([dx, dy]) => Ok((*dx, *dy)),
+        Some(_) | None => Err(format!(
+            "dx,dy の2つの整数（負の値も可）をカンマで区切って指定してください（受け取った値: {text}）"
+        )),
+    }
+}
+
 /// --sampling の値（lanczos か nearest）を読む。clap の value_parser として使う。
 /// # Errors
 /// 知らない名前のとき。
@@ -342,6 +356,46 @@ fn fill_line(filled: &Filled, request: &Fill) -> Value {
     })
 }
 
+/// paint patch --region r1 --from self --offset dx,dy [--dry-run] [--expected-revision N]: 範囲の窓に、画像の中の別の場所（コピー先 + offset）の画素を重ねて、新しい画像（blob）にする。
+/// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
+/// # Errors
+/// .paint か範囲か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、読めない・書けない（1）。
+pub fn run_patch_self(request: &PatchSelf, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_patch_self_preview(request)
+    } else {
+        run_patch_self_write(request)
+    }
+}
+
+fn run_patch_self_preview(request: &PatchSelf) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let preview = patch_self_preview(&store, request)?;
+    println!("{}", region_preview_line(&preview, "patch"));
+    Ok(())
+}
+
+fn run_patch_self_write(request: &PatchSelf) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let done = patch_self(&mut store, request)?;
+    println!("{}", patch_self_line(&done, request));
+    Ok(())
+}
+
+fn patch_self_line(done: &Filled, request: &PatchSelf) -> Value {
+    json!({
+        "command": "patch",
+        "dry_run": false,
+        "from": "self",
+        "region_id": request.region,
+        "offset": [request.offset.0, request.offset.1],
+        "blob": done.blob,
+        "bbox": bbox_json(&done.preview.bbox),
+        "tiles": done.preview.tiles,
+        "project_revision": done.project_revision,
+    })
+}
+
 // bbox の JSON。x, y は左上、w, h は幅と高さ（view の --bbox と同じ並び）。
 // Value は serde_json の JSON の値。
 fn bbox_json(bbox: &Bounds) -> Value {
@@ -380,11 +434,13 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::{
-        Polygon, fill_line, init_line, max_input_bytes, parse_bbox, parse_point, parse_polygon,
-        parse_rgba, parse_sampling, pick_line, region_added_line, region_preview_line, round6,
+        Polygon, fill_line, init_line, max_input_bytes, parse_bbox, parse_offset, parse_point,
+        parse_polygon, parse_rgba, parse_sampling, patch_self_line, pick_line, region_added_line,
+        region_preview_line, round6,
     };
     use paint_usecase::Picked;
     use paint_usecase::fill::{Fill, Filled};
+    use paint_usecase::patch::PatchSelf;
     use paint_usecase::pick::PickResult;
     use paint_usecase::region::{RegionAdded, RegionPreview};
     use paint_usecase::store::{ImageRef, Project};
@@ -704,6 +760,68 @@ mod tests {
             json!({
                 "command": "fill", "dry_run": false,
                 "region_id": "r2", "color": "#01abff00", "blob": "abc",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 9
+            })
+        );
+    }
+    #[test]
+    fn offset_は符号つきの整数2つで読む() {
+        assert_eq!(parse_offset("3,4"), Ok((3, 4)));
+        assert_eq!(parse_offset("-3,+4"), Ok((-3, 4)));
+        assert_eq!(parse_offset("0,0"), Ok((0, 0)));
+        assert_eq!(
+            parse_offset("-2147483648,2147483647"),
+            Ok((i32::MIN, i32::MAX))
+        );
+    }
+
+    #[test]
+    fn 読めない_offset_は読めない() {
+        for text in [
+            "",
+            "1",
+            "1,2,3",
+            "a,b",
+            "1.5,2",
+            " 1,2",
+            "1, 2",
+            "1,2 ",
+            "1;2",
+            ",1",
+            "1,",
+            "2147483648,0",
+            "0,-2147483649",
+            "--1,2",
+            "1e2,3",
+        ] {
+            assert!(parse_offset(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn 貼った結果の行は範囲と_offset_と新しい_blob_と版を持つ() {
+        let done = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        let request = PatchSelf {
+            expected_revision: None,
+            offset: (-3, 12),
+            region: "r2".to_string(),
+        };
+
+        let line = patch_self_line(&done, &request);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "patch", "dry_run": false, "from": "self",
+                "region_id": "r2", "offset": [-3, 12], "blob": "abc",
                 "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
                 "tiles": 3, "project_revision": 9
             })

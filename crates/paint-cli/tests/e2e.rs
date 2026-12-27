@@ -131,6 +131,74 @@ const BAD_FILL_ARGS: [(&[&str], &str); 9] = [
     ),
 ];
 
+const BAD_PATCH_ARGS: [(&[&str], &str); 13] = [
+    (
+        &["patch", "--region", "r1", "--from", "self", "--offset", "1"],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1,2,3",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1.5,2",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "a,b",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1, 2",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", " 1,2",
+        ],
+        "usage",
+    ),
+    (
+        &["patch", "--region", "r1", "--from", "self", "--offset", ""],
+        "usage",
+    ),
+    (
+        &[
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "self",
+            "--offset",
+            "2147483648,0",
+        ],
+        "usage",
+    ),
+    (&["patch", "--region", "r1", "--from", "self"], "usage"),
+    (&["patch", "--region", "r1", "--offset", "1,2"], "usage"),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "nowhere", "--offset", "1,2",
+        ],
+        "usage",
+    ),
+    (&["patch", "--from", "self", "--offset", "1,2"], "usage"),
+    (
+        &[
+            "patch", "--region", "r1", "--from", "self", "--offset", "1,2", "extra",
+        ],
+        "usage",
+    ),
+];
+
 // テスト用の空の一時フォルダ。paint はこのフォルダを「いまのフォルダ」として動かす。Drop で片付ける（paint-infra の test_dir.rs と同じ形）。
 struct Workdir {
     path: PathBuf,
@@ -2180,5 +2248,329 @@ fn fill_の_dry_run_は期待する版が合えば通り違えば終了コード
     let line = stdout_json(&current);
     assert_eq!(line["dry_run"], true);
     assert_eq!(line["tiles"], 1);
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+fn init_opaque_with_region(dir: &Workdir, feather: &str) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            pixels.extend_from_slice(&[
+                u8::try_from(x * 6).unwrap_or(0),
+                u8::try_from(y * 8).unwrap_or(0),
+                u8::try_from((x + y) % 256).unwrap_or(0),
+                255,
+            ]);
+        }
+    }
+    write_png_sized(&dir.file("in.png"), 40, 30, &pixels);
+    assert_eq!(
+        dir.paint(&["init", "--from", "in.png"]).status.code(),
+        Some(0)
+    );
+    let region = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "10,8 20,8 20,16 10,16",
+        "--feather",
+        feather,
+    ]);
+    assert_eq!(region.status.code(), Some(0));
+    pixels
+}
+
+#[test]
+fn patch_self_は範囲に別の場所を貼って_json_を1行だけ出す() {
+    let dir = Workdir::new("patch_self_ok");
+    init_opaque_with_region(&dir, "0");
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "self", "--offset", "12,5",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "patch");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["from"], "self");
+    assert_eq!(line["region_id"], "r1");
+    assert_eq!(line["offset"], serde_json::json!([12, 5]));
+    assert_eq!(line["project_revision"], 3);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(line["blob"].as_str().map(str::len), Some(64));
+}
+
+#[test]
+fn patch_self_はコピー先にコピー元の画素を写し範囲の外は変えない() {
+    let dir = Workdir::new("patch_self_pixels");
+    let before = init_opaque_with_region(&dir, "0");
+
+    dir.paint(&[
+        "patch", "--region", "r1", "--from", "self", "--offset", "2,1",
+    ]);
+
+    let after = exported_pixels(&dir);
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside = (10..20).contains(&x) && (8..16).contains(&y);
+            let expected: &[u8] = if inside {
+                pixel_at(&before, 40, x + 2, y + 1)
+            } else {
+                pixel_at(&before, 40, x, y)
+            };
+            assert_eq!(pixel_at(&after, 40, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn patch_self_は負の_offset_も受け取る() {
+    let dir = Workdir::new("patch_self_negative");
+    let before = init_opaque_with_region(&dir, "0");
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "self", "--offset", "-4,-3",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let after = exported_pixels(&dir);
+    assert_eq!(pixel_at(&after, 40, 10, 8), pixel_at(&before, 40, 6, 5));
+    assert_eq!(pixel_at(&after, 40, 19, 15), pixel_at(&before, 40, 15, 12));
+}
+
+#[test]
+fn patch_self_のぼかしの外の画素も変わらない() {
+    let dir = Workdir::new("patch_self_blur");
+    let before = init_opaque_with_region(&dir, "2");
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "self", "--offset", "9,6",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let bbox = stdout_json(&output)["bbox"].clone();
+    let (bx, by) = (
+        bbox["x"].as_u64().unwrap_or(0),
+        bbox["y"].as_u64().unwrap_or(0),
+    );
+    let (bw, bh) = (
+        bbox["w"].as_u64().unwrap_or(0),
+        bbox["h"].as_u64().unwrap_or(0),
+    );
+    assert_eq!((bx, by, bw, bh), (4, 2, 22, 20));
+    let after = exported_pixels(&dir);
+    let mut changed = 0;
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let (px, py) = (u64::from(x), u64::from(y));
+            let inside = px >= bx && px < bx + bw && py >= by && py < by + bh;
+            let same = pixel_at(&after, 40, x, y) == pixel_at(&before, 40, x, y);
+            if !inside {
+                assert!(same, "bbox の外が変わった: ({x}, {y})");
+            } else if !same {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 100, "bbox の中は貼られている: {changed}");
+}
+
+#[test]
+fn patch_self_の_offset_0_0_は画素を変えず版とログは進む() {
+    let dir = Workdir::new("patch_self_zero");
+    let before = init_opaque_with_region(&dir, "1");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "self", "--offset", "0,0",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(exported_pixels(&dir), before);
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 3);
+    assert_eq!(project["last_seq"], 3);
+    assert_eq!(blob_names(&dir), blobs_before);
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[3]["op"], "patch_self");
+    assert_eq!(lines[3]["offset"], serde_json::json!([0, 0]));
+}
+
+#[test]
+fn patch_self_はコピー元が画像の外なら何も貼らない() {
+    let dir = Workdir::new("patch_self_outside");
+    let before = init_opaque_with_region(&dir, "0");
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "self", "--offset", "100,0",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(exported_pixels(&dir), before);
+}
+
+#[test]
+fn patch_self_は新しい_blob_とログと_project_json_を書く() {
+    let dir = Workdir::new("patch_self_files");
+    init_opaque_with_region(&dir, "0");
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&[
+        "patch", "--region", "r1", "--from", "self", "--offset", "-3,4",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let blob = stdout_json(&output)["blob"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["image"]["blob"], blob.as_str());
+    assert_ne!(project["image"]["blob"], before["image"]["blob"]);
+    assert_eq!(project["regions"], before["regions"]);
+    let blobs_after = blob_names(&dir);
+    assert_eq!(blobs_after.len(), blobs_before.len() + 1);
+    assert!(blobs_before.iter().all(|name| blobs_after.contains(name)));
+    let lines = log_lines(&dir);
+    assert_eq!(lines[3]["seq"], 3);
+    assert_eq!(lines[3]["op"], "patch_self");
+    assert_eq!(lines[3]["region"], "r1");
+    assert_eq!(lines[3]["offset"], serde_json::json!([-3, 4]));
+    assert_eq!(lines[3]["image"], project["image"]);
+}
+
+#[test]
+fn patch_self_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("patch_self_dry");
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "self",
+        "--offset",
+        "1,1",
+        "--dry-run",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "patch");
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert!(line.get("blob").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn patch_self_は知らない範囲と違う版を断り何も書かない() {
+    let dir = Workdir::new("patch_self_reject");
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut unknown = vec![
+            "patch", "--region", "r9", "--from", "self", "--offset", "1,1",
+        ];
+        unknown.extend_from_slice(extra);
+        let output = dir.paint(&unknown);
+        assert_eq!(output.status.code(), Some(3), "{unknown:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(error_json(&output)["error"]["kind"], "not_found");
+
+        let mut stale = vec![
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "self",
+            "--offset",
+            "1,1",
+            "--expected-revision",
+            "1",
+        ];
+        stale.extend_from_slice(extra);
+        let output = dir.paint(&stale);
+        assert_eq!(output.status.code(), Some(4), "{stale:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let ok = dir.paint(&[
+        "patch",
+        "--region",
+        "r1",
+        "--from",
+        "self",
+        "--offset",
+        "1,1",
+        "--expected-revision",
+        "2",
+    ]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert_eq!(dir.read_json(".paint/project.json")["project_revision"], 3);
+}
+
+#[test]
+fn patch_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("patch_bad_args");
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
+
+    for (args, kind) in BAD_PATCH_ARGS {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+fn patch_self_は_paint_が無い_blob_が壊れた_ロック中を断る() {
+    let empty = Workdir::new("patch_self_no_project");
+    let output = empty.paint(&[
+        "patch", "--region", "r1", "--from", "self", "--offset", "1,1",
+    ]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(!empty.file(".paint").exists());
+
+    let dir = Workdir::new("patch_self_broken");
+    init_opaque_with_region(&dir, "0");
+    let project = dir.read_json(".paint/project.json");
+    let blob = dir
+        .file(".paint/blobs")
+        .join(project["image"]["blob"].as_str().unwrap_or_default());
+    let mut bytes = fs::read(&blob).expect("読める");
+    bytes[0] ^= 1;
+    fs::write(&blob, &bytes).expect("書ける");
+    let before = snapshot(&dir.file(".paint"));
+    let args = [
+        "patch", "--region", "r1", "--from", "self", "--offset", "1,1",
+    ];
+    assert_eq!(dir.paint(&args).status.code(), Some(5));
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+
+    let holder = fs::File::open(dir.file(".paint/lock")).expect("開ける");
+    holder.try_lock().expect("ロックを取れる");
+    let locked = dir.paint(&args);
+    assert_eq!(locked.status.code(), Some(4));
+    assert_eq!(error_json(&locked)["error"]["kind"], "conflict");
     assert_eq!(snapshot(&dir.file(".paint")), before);
 }

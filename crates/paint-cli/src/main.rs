@@ -5,13 +5,14 @@ mod failure;
 
 // Parser は、引数を読む処理を作る clap の trait。
 // Subcommand は、paint init のような「サブコマンド」を enum から作る clap の trait。
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use failure::Failure;
 // RegionAdd は、region add のユースケースへ渡す頼み方の型。
 // Rgba は、色（赤・緑・青・透明度の 4 バイト）。--color を読んだ結果の型。
 use paint_usecase::Rgba;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
+use paint_usecase::patch::PatchSelf;
 use paint_usecase::region::RegionAdd;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::view::ViewRequest;
@@ -59,6 +60,7 @@ enum Command {
         #[arg(long)]
         from: PathBuf,
     },
+    Patch(PatchArgs),
     // Pick は、画像の 1 画素の色を sRGB・線形・OKLab で返す。位置で受け取る引数 x,y（paint pick 3,4）。
     Pick {
         #[arg(value_parser = commands::parse_point)]
@@ -84,6 +86,26 @@ enum Command {
         #[arg(long)]
         scale: f64,
     },
+}
+
+#[derive(Args)]
+struct PatchArgs {
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    #[arg(long, value_enum)]
+    from: PatchFrom,
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_offset)]
+    offset: (i32, i32),
+    #[arg(long)]
+    region: String,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PatchFrom {
+    #[value(name = "self")]
+    Itself,
 }
 
 // paint region の下のサブコマンド。add は、多角形とぼかしから範囲を作って project.json に足す。
@@ -150,6 +172,7 @@ fn run() -> Result<(), Failure> {
                 dry_run,
             ),
             Command::Init { from } => commands::run_init(&from),
+            Command::Patch(args) => run_patch(args),
             Command::Pick { point } => commands::run_pick(point.0, point.1),
             Command::Region {
                 // { action: ... } のように、入れ子の形を 1 回の match で分けて取り出す。
@@ -191,5 +214,18 @@ fn run() -> Result<(), Failure> {
         )),
         // exit() は clap が表示して終了コード 0 で終わらせる。戻らない関数（型は !）なので、どの型にも合う。
         Err(error) => error.exit(),
+    }
+}
+
+fn run_patch(args: PatchArgs) -> Result<(), Failure> {
+    match args.from {
+        PatchFrom::Itself => commands::run_patch_self(
+            &PatchSelf {
+                expected_revision: args.expected_revision,
+                offset: args.offset,
+                region: args.region,
+            },
+            args.dry_run,
+        ),
     }
 }

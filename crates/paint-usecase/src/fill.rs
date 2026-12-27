@@ -8,7 +8,8 @@ use crate::region::RegionPreview;
 use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
 use paint_domain::fill::{Rgba, fill_image};
 use paint_domain::hash::blake3_hex;
-use paint_domain::region::{region_bounds, region_mask, tile_count};
+use paint_domain::image::{Image, ImageError};
+use paint_domain::region::{Mask, region_bounds, region_mask, tile_count};
 
 // fill の頼み方。region は塗る範囲の id（r1 など）、color は塗る色、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
 // color は Copy の配列。region は、持ち主のある文字（String）で受け取る。
@@ -27,14 +28,58 @@ pub struct Filled {
     pub project_revision: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Target<'a> {
+    pub expected_revision: Option<u64>,
+    pub region: &'a str,
+}
+
 /// 範囲を単色で塗って、新しい画像（blob）にする。保存の順番は `record` のとおり（blob → ログ → project.json）。範囲の外とぼかしの外の画素は、8bit で 1 つも変わらない。
 /// # Errors
 /// プロジェクトか blob か範囲が無いとき（3）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、project.json が壊れているとき（1）、保存に失敗したとき。
 // 書く約束 Store と、読む約束 ProjectReader の両方を満たす値を、書き換える借り方（&mut）で受け取る。
 pub fn fill(store: &mut (impl Store + ProjectReader), request: &Fill) -> Result<Filled, Error> {
+    let color = request.color;
+    let target = Target {
+        expected_revision: request.expected_revision,
+        region: &request.region,
+    };
+
+    apply_to_region(
+        store,
+        target,
+        |image, mask| fill_image(image, mask, color).map_err(image_error),
+        |image, region, seq| LogLine::Fill {
+            color,
+            image,
+            region,
+            seq,
+        },
+    )
+}
+
+/// 塗ったときの bbox（ぼかしを含む）と触れるタイルの数だけを返す。blob は読まず、何も書かない。
+/// # Errors
+/// `fill` と同じ（blob と書き込みの失敗を除く）。
+// 読む約束だけを受け取るので、何も書けない。
+pub fn fill_preview(source: &impl ProjectReader, request: &Fill) -> Result<RegionPreview, Error> {
+    let target = Target {
+        expected_revision: request.expected_revision,
+        region: &request.region,
+    };
+
+    preview_for_region(source, target)
+}
+
+pub(crate) fn apply_to_region(
+    store: &mut (impl Store + ProjectReader),
+    target: Target<'_>,
+    paint: impl FnOnce(&Image, &Mask) -> Result<Image, Error>,
+    make_line: impl FnOnce(ImageRef, String, u64) -> LogLine,
+) -> Result<Filled, Error> {
     let project = store.read_project()?;
     // 版と範囲を確かめる。ここで失敗すれば、blob も読まず、何も書かない。
-    let region = find_region(&project, request)?;
+    let region = find_region(&project, target)?;
     // 塗る範囲の bbox とタイルの数。保存されている範囲が使えなければ、ここで内部エラー。
     let preview = preview_of(&project, &region)?;
     // blob を読む前に、あるべき長さ（幅×高さ×4）を決める。
@@ -53,10 +98,9 @@ pub fn fill(store: &mut (impl Store + ProjectReader), request: &Fill) -> Result<
     // map_err は、Err の中身だけを別の型に変える。{error:?} は、Debug の形の文字。保存されている範囲の誤りは、入力の誤りではなく、project.json が壊れている（内部エラー）。
     .map_err(|error| stored_error(&region, &format!("{error:?}")))?;
     // image と mask は借りるだけ。新しい画像を作る。
-    let filled = fill_image(&image, &mask, request.color)
-        .map_err(|error| Error::Internal(format!("塗った画像を作れません: {error:?}")))?;
+    let painted = paint(&image, &mask)?;
     // 新しい blob の名前は、画素の BLAKE3。同じ画素なら、同じ名前になる。
-    let hash = blake3_hex(filled.pixels());
+    let hash = blake3_hex(painted.pixels());
     // project.json に書く、新しい画像の参照。
     let reference = ImageRef {
         // clone() は複製。hash は、このあとも借りて使う。
@@ -66,8 +110,7 @@ pub fn fill(store: &mut (impl Store + ProjectReader), request: &Fill) -> Result<
     };
     // ログの行に渡す複製。reference は、record に渡して使う。
     let line_image = reference.clone();
-    // 組にして 2 つの変数に分ける。region.id は、持ち主ごと取り出す（region はこのあと使わない）。
-    let (color, id) = (request.color, region.id);
+    let id = region.id;
 
     // blob → ログ → project.json の順で書く。範囲の一覧は、record が、いまのまま引き継ぐ。
     let next = record(
@@ -76,16 +119,11 @@ pub fn fill(store: &mut (impl Store + ProjectReader), request: &Fill) -> Result<
         // &[ ... ] は、1 つだけの並びを借りる。
         &[NewBlob {
             hash: &hash,
-            pixels: filled.pixels(),
+            pixels: painted.pixels(),
         }],
         reference,
         // 通し番号を受け取って、ログの行を作るクロージャ。通し番号は、record が決める。
-        |seq| LogLine::Fill {
-            color,
-            image: line_image,
-            region: id,
-            seq,
-        },
+        |seq| make_line(line_image, id, seq),
     )?;
 
     Ok(Filled {
@@ -95,23 +133,26 @@ pub fn fill(store: &mut (impl Store + ProjectReader), request: &Fill) -> Result<
     })
 }
 
-/// 塗ったときの bbox（ぼかしを含む）と触れるタイルの数だけを返す。blob は読まず、何も書かない。
-/// # Errors
-/// `fill` と同じ（blob と書き込みの失敗を除く）。
-// 読む約束だけを受け取るので、何も書けない。
-pub fn fill_preview(source: &impl ProjectReader, request: &Fill) -> Result<RegionPreview, Error> {
+pub(crate) fn preview_for_region(
+    source: &impl ProjectReader,
+    target: Target<'_>,
+) -> Result<RegionPreview, Error> {
     let project = source.read_project()?;
-    let region = find_region(&project, request)?;
+    let region = find_region(&project, target)?;
 
     preview_of(&project, &region)
 }
 
+pub(crate) fn image_error(error: ImageError) -> Error {
+    Error::Internal(format!("できた画像を作れません: {error:?}"))
+}
+
 // 版を確かめてから、範囲を id で探す。版の確かめは実行の文なので、let の並びとは別の関数に分ける。
 // dry-run と本番の両方が、同じ確かめを通る。
-fn find_region(project: &Project, request: &Fill) -> Result<Region, Error> {
-    ensure_expected_revision(project, request.expected_revision)?;
+fn find_region(project: &Project, target: Target<'_>) -> Result<Region, Error> {
+    ensure_expected_revision(project, target.expected_revision)?;
     // 宣言 → 実行 → 戻り値の順を守るため、探す処理は lookup に分けた。
-    lookup(project, &request.region)
+    lookup(project, target.region)
 }
 
 // 範囲を id で探して、複製を返す。無ければ「対象なし」（終了コード3）。

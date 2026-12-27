@@ -5,6 +5,7 @@ pub mod color;
 pub mod fill;
 pub mod hash;
 pub mod image;
+pub mod patch;
 pub mod pick;
 pub mod region;
 pub mod view;

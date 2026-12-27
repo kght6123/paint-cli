@@ -36,6 +36,12 @@ pub enum LogLine {
         image: ImageRef,
         seq: u64,
     },
+    PatchSelf {
+        image: ImageRef,
+        offset: (i32, i32),
+        region: String,
+        seq: u64,
+    },
     // region add の操作。範囲（id・多角形・ぼかし）をそのまま持つ。あとで apply がリプレイできる形。
     // 名前つきの { } で持つ形。region は範囲そのもの、seq は通し番号。
     RegionAdd {

@@ -60,17 +60,20 @@ pub fn format_color(color: Rgba) -> String {
 /// 画像を作れないとき（元の画像と同じ大きさなので、ふつうは起きない）。
 // image は借りるだけで、元の画像は変えない。結果は、新しい Image。
 pub fn fill_image(image: &Image, mask: &Mask, color: Rgba) -> Result<Image, ImageError> {
+    composite(image, mask, |_, _| Some(color))
+}
+
+/// 画像のうち、マスクが 0 でない画素に、`source(x, y)` が返す色を重ねる（source-over）。強さは、マスクの値 × その色の透明度。
+/// `source` が None を返す画素（重ねるものが無い）は、強さ 0 と同じで、バイトに触れない。計算は `fill_image` と同じ（線形の f32・premultiplied、確定は sRGB 8bit の straight alpha）。
+/// # Errors
+/// 画像を作れないとき（元の画像と同じ大きさなので、ふつうは起きない）。
+pub fn composite(
+    image: &Image,
+    mask: &Mask,
+    source: impl Fn(u32, u32) -> Option<Rgba>,
+) -> Result<Image, ImageError> {
     // 0〜255 の線形の値の表を 1 回だけ作り、画素ごとに引く（powf を何度も呼ばない）。
     let table = linear_table();
-    // 塗る色の、赤・緑・青を線形にした値。透明度は、色ではなく強さとして別に使う。
-    let paint = [
-        // usize::from(u8) は、配列の番号に使える整数に広げる（失敗しない）。
-        table[usize::from(color[0])],
-        table[usize::from(color[1])],
-        table[usize::from(color[2])],
-    ];
-    // 色の透明度を 0.0〜1.0 にする。f64::from は、整数を小数に広げる（失敗しない）。
-    let strength = f64::from(color[3]) / 255.0;
     let width = image.width();
     // to_vec() は、借りたスライスの複製（持ち主のある Vec）。mut は、あとで書き換える印。元の画像は変えない。
     let mut pixels = image.pixels().to_vec();
@@ -83,16 +86,24 @@ pub fn fill_image(image: &Image, mask: &Mask, color: Rgba) -> Result<Image, Imag
         // a..b は、a から b の手前まで。窓の中だけを、上の行から順に回る。
         for y in bounds.y..bottom {
             for x in bounds.x..right {
-                // 重ねる強さ = マスクの値 × 色の透明度。f64 で掛けてから、as f32 で f32 に変える（合成は f32）。
-                let weight = (mask.get(x, y) * strength) as f32;
-                // 強さが 0 の画素（範囲の外・ぼかしの外・色が透明）は、バイトに触れない。
-                if weight > 0.0 {
-                    // 画素の先頭のバイトの番号。1 行ずつ左から右に並び、1 画素が 4 バイト。as usize は、番号に使える整数への型の変換。
-                    let at = (y as usize * width as usize + x as usize) * 4;
-                    // pixels[a..b] は、a から b の手前までのスライス。& で借りて、blend に渡す。
-                    let blended = blend(&pixels[at..at + 4], paint, weight, &table);
-                    // copy_from_slice は、同じ長さのスライスの中身を、まるごと書き込む。
-                    pixels[at..at + 4].copy_from_slice(&blended);
+                if let Some(color) = source(x, y) {
+                    // 重ねる強さ = マスクの値 × 色の透明度。f64 で掛けてから、as f32 で f32 に変える（合成は f32）。
+                    let weight = (mask.get(x, y) * (f64::from(color[3]) / 255.0)) as f32;
+                    // 強さが 0 の画素（範囲の外・ぼかしの外・色が透明）は、バイトに触れない。
+                    if weight > 0.0 {
+                        // 画素の先頭のバイトの番号。1 行ずつ左から右に並び、1 画素が 4 バイト。as usize は、番号に使える整数への型の変換。
+                        let at = (y as usize * width as usize + x as usize) * 4;
+                        // 重ねる色の、赤・緑・青を線形にした値。usize::from(u8) は、配列の番号に使える整数に広げる（失敗しない）。透明度は、色ではなく強さとして使う。
+                        let paint = [
+                            table[usize::from(color[0])],
+                            table[usize::from(color[1])],
+                            table[usize::from(color[2])],
+                        ];
+                        // pixels[a..b] は、a から b の手前までのスライス。& で借りて、blend に渡す。
+                        let blended = blend(&pixels[at..at + 4], paint, weight, &table);
+                        // copy_from_slice は、同じ長さのスライスの中身を、まるごと書き込む。
+                        pixels[at..at + 4].copy_from_slice(&blended);
+                    }
                 }
             }
         }
