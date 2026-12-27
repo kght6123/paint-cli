@@ -83,6 +83,7 @@ pub fn rollback_preview(
 ) -> Result<Planned, Error> {
     let project = source.read_project()?;
     let planned = plan(&project, request)?;
+    // 戻し先の blob も、本番と同じに読んで確かめる（無ければ 3、ハッシュ違いは 5）。読むだけで、何も書かない。
     restorable(source, &project, &request.checkpoint)?;
 
     Ok(planned)
@@ -406,6 +407,7 @@ mod tests {
         assert!(matches!(missing_result, Err(Error::NotFound(_))));
         assert!(matches!(broken_result, Err(Error::HashMismatch(_))));
         assert!(broken.calls.is_empty() && broken.lines.is_empty());
+        // 戻し先でない cp-0002 の blob は見ない（壊れていても、cp-0002 への dry-run には関係しない）。
         assert!(rollback_preview(&broken, &request("cp-0002")).is_ok());
     }
 

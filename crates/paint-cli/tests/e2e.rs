@@ -3740,6 +3740,7 @@ fn rollback_は何度でも行き来でき_そのたびに新しい_id_が増え
 }
 
 #[test]
+// --dry-run は、実ファイルを 1 バイトも変えない。出すのは、新しい id・戻し元・画像全体の bbox とタイルの数だけ。戻し先の blob は本番と同じに読んで確かめる（欠けや破損の dry-run は下のテスト）。
 fn rollback_の_dry_run_は何も書かず新しい_id_と画像全体の範囲だけ出す() {
     let dir = Workdir::new("rb_dry");
     init_with_two_checkpoints(&dir);
@@ -3764,6 +3765,7 @@ fn rollback_の_dry_run_は何も書かず新しい_id_と画像全体の範囲�
 }
 
 #[test]
+// 戻し先の blob が無ければ 3、壊れていれば 5。dry-run でも本番と同じ結果で、何も書かない。
 fn rollback_の_dry_run_も戻し先の_blob_の欠けと破損を本番と同じに断る() {
     let dir = Workdir::new("rb_dry_blob");
     init_with_two_checkpoints(&dir);
