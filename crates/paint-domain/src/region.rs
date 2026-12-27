@@ -1,12 +1,13 @@
-// paint region の計算（DESIGN §4・§5・§8）。閉じた多角形（f64）から、被覆率マスクを作る（ぼかしは次の部品）。
+// paint region の計算（DESIGN §4・§5・§8）。閉じた多角形（f64）から、ぼかし（feather）付きの被覆率マスクを作る。
 // 被覆率は、画素の四角（(x, y) から (x+1, y+1)。真ん中が (x+0.5, y+0.5)）のうち、多角形に入っている面積の割合（0.0〜1.0）。
 // 設計書は描画に tiny-skia を想定していたが、使わない。tiny-skia の被覆率は 8bit で粗く（辺が画素の 0.48 でも 0.52 でも同じ 128 になり、半分の三角形は 160 になった）、「50% 以上を当たりとする」境目を決められないため。
-// ここでは、辺ごとの面積を足し合わせて被覆率を正確に（f64 で）求める。外のクレートは増やさない。
+// ここでは、辺ごとの面積を足し合わせて被覆率を正確に（f64 で）求める。外のクレートは増やさない（exp は libm）。
 // ここは計算だけ。保存や JSON は paint-infra と paint-cli が受け持つ。
 
 // 座標の絶対値の上限。これより大きい座標は、計算があふれないよう断る。
 // pub const は、外のクレートからも使える定数。f64 は 64 ビットの小数。1e9 は 10 の 9 乗（1,000,000,000）の書き方。
 pub const MAX_COORD: f64 = 1e9;
+// feather（ガウスの σ）の上限。σ が大きいと、ぼかしの半径（ceil(3σ)）が画像より大きくなり、計算が重くなる。
 pub const MAX_FEATHER: f64 = 1000.0;
 // マスクの窓（値を持つ範囲）の画素数の上限。f64 で持つので 1 画素 8 バイト。2^25 画素なら 256 MiB。
 // i64 は、負の値も持てる 64 ビットの整数。1 << 25 は、1 を左に 25 ビットずらす（2 の 25 乗 = 33,554,432）。
@@ -78,8 +79,7 @@ struct Grid {
     width: f64,
 }
 
-// 計算の段取り。rect は被覆率を数える範囲（多角形を囲む画素の範囲を、画像の中に切ったもの）、area2 は多角形の面積の 2 倍（向きの符号つき）。
-// 計算の段取りをまとめる入れ物。
+// 計算の段取りをまとめる入れ物。cover は被覆率を数える範囲、out はぼかしたあとの値を持つ範囲、area2 は多角形の面積の 2 倍（向きの符号つき）、radius はぼかしの半径。
 struct Plan {
     area2: f64,
     cover: Rect,
@@ -120,6 +120,8 @@ impl Mask {
 
 // Rect にメソッドを足す。
 impl Rect {
+    // 全方向に n 画素広げる。
+    // Self { ... } で、新しい Rect を作る。左と上は n 引き、右と下は n 足す。
     fn grow(self, n: i64) -> Self {
         Self {
             x0: self.x0 - n,
@@ -191,6 +193,7 @@ pub fn is_hit(coverage: f64) -> bool {
 /// 多角形が不正なとき（3 点未満、有限でない、座標が大きすぎる、面積 0）、範囲が `MAX_MASK_PIXELS` を超えるとき。
 // &[Point] は、Point の並びを借りる（スライス）。Vec でも配列でも渡せる。
 pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask, RegionError> {
+    // ぼかし（feather）が 0.0 の region_mask と同じ。ぼかさない被覆率マスクを返す。
     region_mask(polygon, 0.0, width, height)
 }
 
@@ -203,7 +206,9 @@ pub fn region_bounds(
     width: u32,
     height: u32,
 ) -> Result<Option<Bounds>, RegionError> {
+    // 不正な入力ならここで抜ける。画像の中に何も無ければ Ok(None)。
     let plan = plan(polygon, feather, width, height)?;
+    // Option の map は、Some のときだけ中身を変える（None はそのまま None）。値を持つ範囲 out を Bounds にする。
     Ok(plan.map(|plan| Bounds::from(plan.out)))
 }
 
@@ -225,7 +230,9 @@ pub fn region_mask(
             values: Vec::new(),
         });
     };
+    // 変数 coverage と関数 coverage は同じ名前。関数は ( ) を付けた呼び出しで見分ける。
     let coverage = coverage(polygon, &plan);
+    // &kernel(...) は、関数が返した値を、一時的に借りて渡す。
     let values = blur(&coverage, &plan, &kernel(feather, plan.radius));
 
     Ok(Mask {
@@ -418,24 +425,37 @@ fn snap(value: f64) -> f64 {
     if value < SNAP { 0.0 } else { value.min(1.0) }
 }
 
+// ガウスの重み。中心から d 画素離れた所の重みは exp(-d²/2σ²)。-radius〜radius の 2×radius+1 個を、合計が 1 になるようにそろえる。半径 0（ぼかさない）なら [1.0]。
+// ガウスの重みの並びを返す。
 fn kernel(feather: f64, radius: i64) -> Vec<f64> {
     if radius == 0 {
+        // 半径 0（ぼかさない）の重みは 1 つだけで、1.0。
         return vec![1.0];
     }
+    // a..=b は、a から b まで（b も含む）の範囲。-radius は符号を反転する。
     let weights: Vec<f64> = (-radius..=radius)
+        // libm::exp は e のべき乗（環境によらず同じ結果）。(d * d) as f64 は、整数を小数に変える。
         .map(|d| libm::exp(-((d * d) as f64) / (2.0 * feather * feather)))
         .collect();
+    // 重みの合計。
     let total: f64 = weights.iter().sum();
+    // 合計で割って、合計が 1 になるようにそろえる。
     weights.iter().map(|weight| weight / total).collect()
 }
 
+// 重みの並び kernel を、start から始まる値の並び（長さ len）に重ねて、掛けて足す。値の並びの外は 0 として数える。
+// impl Fn(usize) -> f64 は、「usize を受け取って f64 を返す関数」なら何でも渡せる（クロージャを受け取る）。値の並び自体は、受け取らない。
 fn tap_sum(kernel: &[f64], start: i64, len: i64, value: impl Fn(usize) -> f64) -> f64 {
     kernel
         .iter()
         .enumerate()
+        // (tap, weight) は、enumerate が付けた番号と、重みの借り。
         .map(|(tap, weight)| {
+            // 重ねる先の番号。
             let at = start + tap as i64;
+            // 範囲の contains は、値が範囲の中かどうか。範囲の外は 0 として数える。
             if (0..len).contains(&at) {
+                // 重み × その番号の値。value は、受け取った関数。
                 weight * value(at as usize)
             } else {
                 0.0
@@ -444,28 +464,41 @@ fn tap_sum(kernel: &[f64], start: i64, len: i64, value: impl Fn(usize) -> f64) -
         .sum()
 }
 
+// 被覆率 coverage（範囲 cover）を、横→縦の順にぼかして、範囲 out の値にする。ぼかしは、横と縦に分けて 1 次元ずつ掛けても、2 次元のガウスと同じ。
+// coverage は、cover の範囲の被覆率。返すのは、out の範囲の値。
 fn blur(coverage: &[f64], plan: &Plan, kernel: &[f64]) -> Vec<f64> {
+    // 組にして、2 つの変数にまとめて入れる（Rect は Copy）。
     let (cover, out) = (plan.cover, plan.out);
     let (cover_w, cover_h) = (cover.width(), cover.height());
     let out_w = out.width();
     let radius = plan.radius;
+    // 横にぼかす。行は cover の全部、列は out の範囲だけ。
+    // 横にぼかした結果。cover_h 行 × out_w 列。
     let across: Vec<f64> = (0..cover_h)
+        // 行と列の全部の組を、上から下、左から右の順に並べる。move は、クロージャが row を自分の中へ移して持つ指定。
         .flat_map(|row| (0..out_w).map(move |col| (row, col)))
         .map(|(row, col)| {
+            // この画素の重みの並びが、cover の中のどこから始まるか（半径だけ左）。
             let start = out.x0 + col - radius - cover.x0;
+            // |x| ... は、tap_sum が x 番目の値を欲しがるたびに呼ばれるクロージャ。
             tap_sum(kernel, start, cover_w, |x| {
+                // cover の row 行目の x 列目。
                 coverage[(row * cover_w) as usize + x]
             })
         })
         .collect();
 
+    // 縦にぼかす。行も列も out の範囲。
     (0..out.height())
+        // 縦も同じ組み立て。
         .flat_map(|row| (0..out_w).map(move |col| (row, col)))
         .map(|(row, col)| {
+            // 縦の、重みの並びの始まり。
             let start = out.y0 + row - radius - cover.y0;
             tap_sum(kernel, start, cover_h, |y| {
                 across[y * out_w as usize + col as usize]
             })
+            // 足し算の誤差で 1 をわずかに超えた値を、1 に収める。
             .clamp(0.0, 1.0)
         })
         .collect()
@@ -512,11 +545,15 @@ fn check(polygon: &[Point]) -> Result<f64, RegionError> {
     Ok(area2)
 }
 
+// feather（ガウスの σ）を確かめて、ぼかしの半径 ceil(3σ) を返す。0 以上 MAX_FEATHER 以下の数だけ受け付ける（NaN と無限大は範囲に入らないので断られる）。
+// feather は NaN のこともあるので、範囲に入るかで確かめる。
 fn feather_radius(feather: f64) -> Result<i64, RegionError> {
+    // 0.0..=MAX_FEATHER は、0.0 から MAX_FEATHER まで（含む）の範囲。contains は、範囲の中か。NaN と無限大は、範囲の外になる。
     if !(0.0..=MAX_FEATHER).contains(&feather) {
         return Err(RegionError::InvalidFeather);
     }
 
+    // σ の 3 倍を切り上げた画素数が、半径。
     Ok((3.0 * feather).ceil() as i64)
 }
 
@@ -541,12 +578,14 @@ fn pixel_rect(polygon: &[Point]) -> Rect {
     Rect { x0, x1, y0, y1 }
 }
 
+// 計算の段取りを決める。画像の中に値のある画素が無ければ None。範囲が大きすぎれば断る。
 fn plan(
     polygon: &[Point],
     feather: f64,
     width: u32,
     height: u32,
 ) -> Result<Option<Plan>, RegionError> {
+    // feather が不正なら、ここで抜ける。
     let radius = feather_radius(feather)?;
     let area2 = check(polygon)?;
     let bbox = pixel_rect(polygon);
@@ -556,15 +595,21 @@ fn plan(
         y0: 0,
         y1: i64::from(height),
     };
+    // 値を持つ範囲は、多角形の範囲を半径だけ広げて、画像の中に切ったもの。被覆率を数える範囲は、多角形の範囲を、画像を半径だけ広げたものに切ったもの（画像の外の被覆率も、端のぼかしに効くため）。
+    // 多角形の範囲を半径だけ広げて、画像の中に切る。
     let out = bbox.grow(radius).intersect(canvas);
+    // 画像を半径だけ広げた範囲の中で、多角形の範囲を切る。
     let cover = bbox.intersect(canvas.grow(radius));
+    // 2 つの Option を組にして、両方 Some のときだけ中身を取り出す（どちらかが None なら、値のある画素は無い）。
     let (Some(out), Some(cover)) = (out, cover) else {
         return Ok(None);
     };
+    // メモリを確保する前に、どちらの範囲も大きすぎないか確かめる。
     if out.pixels() > MAX_MASK_PIXELS || cover.pixels() > MAX_MASK_PIXELS {
         return Err(RegionError::TooLarge);
     }
 
+    // 段取りに、広げた範囲と半径も入れる。
     Ok(Some(Plan {
         area2,
         cover,
@@ -883,6 +928,7 @@ mod tests {
 
     #[test]
     fn ぼかしの半径の外は厳密に0になり範囲はその大きさになる() {
+        // σ = 2 の半径は ceil(6) = 6。四角（2..12, 3..13）を 6 広げた範囲が、値を持つ範囲。
         let mask = region_mask(&square(), 2.0, 30, 30).expect("作れる");
 
         assert_eq!(
@@ -897,17 +943,20 @@ mod tests {
         assert!(mask.get(17, 8) > 0.0);
         assert_eq!(mask.get(18, 8), 0.0);
         assert_eq!(mask.get(8, 19), 0.0);
+        // 真ん中は、辺から 5 画素（2.5σ）離れていて、1 次元では 2Φ(2.5)-1 ≒ 0.988、縦横で掛けて約 0.975。
         assert!((mask.get(7, 8) - 0.975).abs() < 0.005);
     }
 
     #[test]
     fn ぼかしの半径の外は画像の中のどの位置でも厳密に0になる() {
+        // 多角形が画像の真ん中にあるとき。四角（10..20）を、σ = 1.5（半径 5）で、5 広げた 5..25 の外は 0。
         let polygon = vec![(10.0, 10.0), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0)];
 
         let mask = region_mask(&polygon, 1.5, 40, 40).expect("作れる");
 
         for y in 0..40 {
             for x in 0..40 {
+                // (5..25) は 5 から 24 までの範囲。四角（10..20）を半径 5 だけ広げた範囲の外。
                 if !(5..25).contains(&x) || !(5..25).contains(&y) {
                     assert_eq!(mask.get(x, y), 0.0, "({x}, {y})");
                 }
@@ -936,9 +985,12 @@ mod tests {
 
     #[test]
     fn ぼかしても被覆率の合計は変わらない() {
+        // 画像の端から 6 画素（半径）以上離して置く。端に近いと、画像の外に出た分が数えられない。
+        // 四角を、右と下へ 10 ずらす。
         let inner: Vec<(f64, f64)> = square().iter().map(|p| (p.0 + 10.0, p.1 + 10.0)).collect();
         let sharp = region_mask(&inner, 0.0, 40, 40).expect("作れる");
         let soft = region_mask(&inner, 2.0, 40, 40).expect("作れる");
+        // 引数と戻り値の型を書いたクロージャ。画像全体の値を足す。
         let sum = |mask: &Mask| -> f64 {
             (0..40)
                 .flat_map(|y| (0..40).map(move |x| (x, y)))
@@ -952,6 +1004,7 @@ mod tests {
 
     #[test]
     fn 画像の外にはみ出した部分もぼかしの計算に使う() {
+        // 多角形が画像の左（x < 0）に大きくはみ出している。画像の左端の画素は、ぼかしても 1 に近いまま。
         let polygon = vec![(-50.0, 2.0), (6.0, 2.0), (6.0, 18.0), (-50.0, 18.0)];
 
         let mask = region_mask(&polygon, 2.0, 20, 20).expect("作れる");
@@ -962,6 +1015,7 @@ mod tests {
 
     #[test]
     fn 範囲は多角形の外接の範囲をぼかしの半径だけ広げて画像の中に切ったものになる() {
+        // 外接は x 2..12、y 3..13。σ = 1 の半径は 3。画像は 14 × 20 なので、右は 14 で切れる。
         let bounds = region_bounds(&square(), 1.0, 14, 20).expect("決められる");
 
         assert_eq!(
@@ -979,6 +1033,7 @@ mod tests {
 
     #[test]
     fn 不正なぼかしの値は誤りになる() {
+        // [...] の配列を for で 1 つずつ。負、NaN、無限大、上限より大きい値は、全部断られる。
         for feather in [-1.0, f64::NAN, f64::INFINITY, MAX_FEATHER + 1.0] {
             let result = region_mask(&square(), feather, 20, 20);
 
@@ -1005,8 +1060,10 @@ mod tests {
 
     #[test]
     fn 画像の外のぼかしの届く多角形は範囲を持つが遠い多角形は範囲なしになる() {
+        // 画像は 20 × 20。多角形は x が 22 から 30 で、画像の右の外。σ = 1（半径 3）なら 19 まで届く。σ = 0 なら届かない。
         let polygon = vec![(22.0, 5.0), (30.0, 5.0), (30.0, 10.0), (22.0, 10.0)];
 
+        // region_bounds は、マスクを作らずに、値を持つ範囲だけ返す。
         let reach = region_bounds(&polygon, 1.0, 20, 20).expect("決められる");
         let far = region_bounds(&polygon, 0.0, 20, 20).expect("決められる");
 
@@ -1019,18 +1076,22 @@ mod tests {
                 y: 2
             })
         );
+        // ぼかさなければ、画像の外の多角形は、画像の中に値のある画素を持たない。
         assert_eq!(far, None);
     }
 
     #[test]
     fn ぼかしても値は1を超えない() {
+        // 画像いっぱいの四角。ぼかしの重みの合計は 1 だが、小数の足し算の誤差で 1 をわずかに超えることがある。超えた値は 1 に収める。
         let polygon = vec![(-20.0, -20.0), (60.0, -20.0), (60.0, 60.0), (-20.0, 60.0)];
 
+        // いくつかの σ を試す。
         for feather in [0.7, 1.3, 2.9, 3.1, 4.7] {
             let mask = region_mask(&polygon, feather, 40, 40).expect("作れる");
 
             for y in 0..40 {
                 for x in 0..40 {
+                    // どの画素も 1 を超えない。
                     assert!(mask.get(x, y) <= 1.0, "σ = {feather}, ({x}, {y})");
                 }
             }
@@ -1039,8 +1100,10 @@ mod tests {
 
     #[test]
     fn ぼかしの外側を数える範囲が大きすぎるときも誤りになる() {
+        // 画像は 5792 × 5792（約 3355 万画素で、上限の 2 の 25 乗 = 33,554,432 以下）。σ = 1000（半径 3000）で、被覆率を数える範囲は 11792 × 11792 になり、上限を超える。
         let polygon = vec![(-5000.0, -5000.0), (9000.0, -5000.0), (9000.0, 9000.0)];
 
+        // 被覆率を数える範囲が上限を超えるので、メモリを確保する前に断られる。
         let result = region_mask(&polygon, 1000.0, 5792, 5792);
 
         assert_eq!(result, Err(RegionError::TooLarge));
