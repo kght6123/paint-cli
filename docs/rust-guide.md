@@ -50,6 +50,7 @@ Rust のファイルには、1行ずつ構文の意味をコメントで書い�
 51. **操作 1 つ分の部品（crates/paint-usecase/src/op.rs）:** `apply` とリプレイが共通で使う。`enum Op`（形ごとに違うフィールドを持つ）と、`match` で単独のコマンドと同じユースケースを呼ぶ `run_op`。`as_deref`、`.map(|x| ...)`、`if let ... && 条件`、`impl FnOnce(&str, usize) -> ...`（読み方を引数で受け取る）、`bytes().all` と `matches!` で blob の名前を確かめる `load_image`。テストの偽物の保存先（`MemoryStore`）は `pub(crate) mod tests` にして、ほかのテストからも使う。
 52. **全部成功か全部なし（crates/paint-usecase/src/{staging,apply}.rs）:** `Staging` は本物の保存先の手前で、blob・ログ・project.json をメモリにためる層。`Store` と `ProjectReader` の両方を実装するので、単独のコマンドのユースケースがそのまま上で動く。全部成功したら `Changes::write` が blob → ログ → project.json（1回）の順で書く。型の引数とライフタイム（`Staging<'a, S>`、`'_`）、`self` を持ち去るメソッド、`BTreeMap`、`map_err` で行番号を付ける、`let .. else`、`dedup`（テストで続きの重なりを 1 つにする）。
 53. **paint apply ops.ndjson のコマンド（crates/paint-infra/src/ops_json.rs、paint-cli の apply_command.rs・main.rs・failure.rs、tests/e2e.rs の apply のテスト）:** 1 行 1 操作の NDJSON を `Op` にする読み方（知らない項目を断る `known`、定数の型の引数 `const N: usize`、型の引数を持つ `integer<T>`、`split` と `collect` で最初の失敗を返す）。コマンドは、全部の行を読んでから保存先を開く。行のあるエラーは `error.line` を持つ。E2E は、コマンドを 1 つずつ動かした結果と `.paint/` が同じになることと、途中の失敗で何も変わらないことを確かめる。
+54. **ログの再生（crates/paint-usecase/src/replay.rs、init.rs の `start`、store.rs の `BlobSource`）:** ヘッダと init から入力の画像を `--blobs` の元で確かめて取り込み、op の行を順に `run_op` で再生する。確定（commit）は最後なので、途中で失敗すれば何も残らない。画素のハッシュがログと違えば警告にする。`as_ref`・`filter`・`map`、`let 形 = 値 else`、`vec![]`、`extend` に `Option`、中身の無い型 `struct Empty;`。
 
 
 ## よく出てくる記号

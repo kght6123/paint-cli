@@ -120,7 +120,11 @@ pub struct Project {
     pub regions: Vec<Region>,
 }
 
+// リプレイで、画像を取り込む元の約束。保存先（Store）とは別で、読むだけ。
 pub trait BlobSource {
+    /// リプレイで取り込む画像の元（--blobs の場所）から、名前（ハッシュ）の blob を読む。
+    /// # Errors
+    /// 無いとき（3）、長さが違う・読めない形のとき（5）。
     fn read_source(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error>;
 }
 

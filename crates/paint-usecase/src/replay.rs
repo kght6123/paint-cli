@@ -1,3 +1,4 @@
+// replay は、ログ（log.ndjson）を空の場所で再生するユースケース。操作は apply と同じ op.rs で実行する。
 use crate::apply::{Applied, ApplyError, Step};
 use crate::error::Error;
 use crate::init::start;
@@ -9,12 +10,14 @@ use paint_domain::patch::MAX_EXTERNAL_BYTES;
 use paint_domain::region::Bounds;
 
 #[derive(Clone, Debug, PartialEq)]
+// ログの init の行。
 pub struct LoggedInit {
     pub image: ImageRef,
     pub line: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+// ログの op の行。image は、その操作のあとの画像（region_add の行には無い）。
 pub struct LoggedOp {
     pub image: Option<ImageRef>,
     pub line: usize,
@@ -23,6 +26,7 @@ pub struct LoggedOp {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+// 読み終えたログ。skipped_line は、改行で終わらないので飛ばした最後の行の番号。
 pub struct ReplayLog {
     pub init: LoggedInit,
     pub input_blake3: String,
@@ -30,12 +34,14 @@ pub struct ReplayLog {
     pub skipped_line: Option<usize>,
 }
 
+// <'a> は借りる長さの名前。中の 2 つの借用は、この長さだけ有効。
 pub struct ReplayRequest<'a> {
     pub app_version: &'a str,
     pub log: &'a ReplayLog,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+// 計算した画素のハッシュがログと違った操作。別の環境では各チャンネル ±1 まで違ってよいので、止めない。
 pub struct Warning {
     pub actual: String,
     pub expected: String,
@@ -49,6 +55,7 @@ pub struct Replayed {
     pub warnings: Vec<Warning>,
 }
 
+// 中身の無い型。--dry-run で、何も無い保存先の代わりにする。
 struct Empty;
 
 impl ProjectReader for Empty {
@@ -61,6 +68,9 @@ impl ProjectReader for Empty {
     }
 }
 
+/// ログを作成中の保存先で再生し、全部成功したら確定（commit）する。
+/// # Errors
+/// blob が無い（3）か中身が違う（5）とき、操作が失敗するとき、保存に失敗したとき。確定しないので、何も残らない。
 pub fn replay(
     store: &mut (impl Store + ProjectReader),
     source: &impl BlobSource,
@@ -73,6 +83,9 @@ pub fn replay(
     Ok(replayed)
 }
 
+/// 本番と同じ計算をするが、何も書かない（--dry-run）。
+/// # Errors
+/// `replay` と同じ（保存の失敗は除く）。
 pub fn replay_preview(
     source: &impl BlobSource,
     request: &ReplayRequest<'_>,
@@ -83,6 +96,7 @@ pub fn replay_preview(
     run(&mut staging, source, request)
 }
 
+// init を再生してから、操作を順に再生する。失敗には、その行の番号を付ける。
 fn run(
     store: &mut (impl Store + ProjectReader),
     source: &impl BlobSource,
@@ -93,6 +107,7 @@ fn run(
         error,
         line: Some(log.init.line),
     })?;
+    // vec![値] は、その値を 1 つ持つ Vec。
     let mut steps = vec![first];
     let mut warnings = Vec::new();
     for logged in &log.ops {
@@ -101,6 +116,7 @@ fn run(
             line: Some(logged.line),
         })?;
         steps.push(step);
+        // extend に Option を渡すと、Some のときだけ 1 つ足される。
         warnings.extend(warning);
     }
     let project = store.read_project()?;
@@ -111,6 +127,7 @@ fn run(
     })
 }
 
+// 入力の画像を取り込んで、init と同じ中身を作る（確定はしない）。
 fn replay_init(
     store: &mut (impl Store + ProjectReader),
     source: &impl BlobSource,
@@ -131,6 +148,7 @@ fn replay_init(
     })
 }
 
+// ヘッダが記録した入力と、init の画像が同じかを確かめる（違えば終了コード 5）。
 fn check_input(input_blake3: &str, image: &ImageRef) -> Result<(), Error> {
     if input_blake3 != image.blob {
         return Err(Error::HashMismatch(
@@ -141,6 +159,7 @@ fn check_input(input_blake3: &str, image: &ImageRef) -> Result<(), Error> {
     Ok(())
 }
 
+// --blobs の場所から、大きさとハッシュを確かめて入力の画像を読む。
 fn start_project(
     store: &mut impl Store,
     source: &impl BlobSource,
@@ -154,6 +173,7 @@ fn start_project(
     start(store, app_version, &image)
 }
 
+// 1 つの操作を再生して、画素のハッシュをログと比べる。
 fn replay_op(
     store: &mut (impl Store + ProjectReader),
     source: &impl BlobSource,
@@ -161,6 +181,7 @@ fn replay_op(
 ) -> Result<(Step, Option<Warning>), Error> {
     let (bbox, id) = run_logged(store, source, &logged.op)?;
     let actual = store.read_project()?.image.blob;
+    // as_ref は Option<T> を Option<&T> にする。filter は条件が false なら None にする。map は Some の中身を変える。
     let warning = logged
         .image
         .as_ref()
@@ -181,6 +202,7 @@ fn replay_op(
     Ok((step, warning))
 }
 
+// 外部の画像を先に取り込んでから、操作を実行する。
 fn run_logged(
     store: &mut (impl Store + ProjectReader),
     source: &impl BlobSource,
@@ -191,7 +213,9 @@ fn run_logged(
     run_op(store, op)
 }
 
+// patch_external の元の画像を --blobs の場所から確かめて読み、新しい保存先の blobs に入れる。
 fn import_external(store: &mut impl Store, source: &impl BlobSource, op: &Op) -> Result<(), Error> {
+    // let 形 = 値 else { } は、ほかの op なら何もしないで抜ける。.. は残りのフィールドを見ない。
     let Op::PatchExternal {
         source: reference, ..
     } = op
@@ -214,6 +238,7 @@ mod tests {
     use crate::store::{BlobSource, ImageRef, LogLine};
     use std::collections::BTreeMap;
 
+    // 名前なしのフィールドを 1 つ持つ型。self.0 で中身を取り出す。
     struct Blobs(BTreeMap<String, Vec<u8>>);
 
     impl BlobSource for Blobs {
@@ -229,6 +254,7 @@ mod tests {
         }
     }
 
+    // すべての操作を実行した元の保存先。
     fn original() -> MemoryStore {
         let mut store = stored();
         for op in all_ops() {
@@ -237,10 +263,12 @@ mod tests {
         store
     }
 
+    // 保存先のログの行（ヘッダと init を除く）を、再生する操作の並びにする。行番号は通し番号 + 1（1 行目はヘッダ）。
     fn read_log(store: &MemoryStore) -> ReplayLog {
         let ops = store.lines[2..]
             .iter()
             .zip(all_ops())
+            // zip は 2 つの並びを組にする。2.. は 2 から始まる終わりの無い範囲。
             .zip(2..)
             .map(|((line, op), seq)| LoggedOp {
                 image: logged_image(line),
@@ -299,6 +327,7 @@ mod tests {
         let first = original();
         let mut log = read_log(&first);
         let image = log.ops[2].image.as_mut().expect("fill の行");
+        // mem::replace は、新しい値を入れて、元の値を受け取る。
         let actual = std::mem::replace(&mut image.blob, "0".repeat(64));
         let mut again = MemoryStore::default();
 
@@ -325,6 +354,7 @@ mod tests {
         let external = log
             .ops
             .iter()
+            // find_map は、Some を返した最初の値を取り出す。| は「どれかの形」。
             .find_map(|logged| match &logged.op {
                 Op::PatchExternal { source, .. } => Some(source.blob.clone()),
                 Op::Checkpoint { .. }
@@ -339,6 +369,7 @@ mod tests {
             let mut missing = first.blobs.clone();
             missing.remove(&hash);
             let mut broken = first.blobs.clone();
+            // ^= 1 は、最初のバイトの 1 ビットを反転して壊す。
             broken.get_mut(&hash).expect("ある")[0] ^= 1;
 
             let not_found = replay(&mut MemoryStore::default(), &Blobs(missing), &request(&log))
