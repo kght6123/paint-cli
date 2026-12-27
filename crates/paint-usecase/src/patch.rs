@@ -15,7 +15,10 @@ use paint_domain::hash::blake3_hex;
 // Image は画像の型、MAX_BYTES は、画素列の大きさの上限（誤りのメッセージに入れる）。
 use paint_domain::image::{Image, MAX_BYTES};
 // check_place は、dry-run も本番と同じ確かめをするために、このクレートでも呼ぶ。
-use paint_domain::patch::{PatchError, Place, check_place, patch_external as patch_external_image};
+use paint_domain::patch::{
+    MAX_EXTERNAL_BYTES, MAX_SHRINK, PatchError, Place, check_patch_external,
+    patch_external as patch_external_image,
+};
 // as は、名前を付け替える。このファイルの patch_self と、名前がぶつからないようにする。
 use paint_domain::patch::patch_self as patch_self_image;
 
@@ -105,7 +108,13 @@ pub fn patch_external_preview(
     let preview = preview_in_project(&project, target)?;
 
     // place が画像と重なるか。画像の大きさは、project.json の値を使う（blob は読まない）。
-    check_place(request.place, project.image.width, project.image.height).map_err(patch_error)?;
+    check_patch_external(
+        request.external,
+        request.place,
+        project.image.width,
+        project.image.height,
+    )
+    .map_err(patch_error)?;
 
     Ok(preview)
 }
@@ -164,6 +173,9 @@ fn patch_error(error: PatchError) -> Error {
             Error::InvalidInput("--place の幅と高さは 1 以上にしてください".to_string())
         }
         // inner は、中の値の名前。画像を作れなかったのは、ふつうは起きない内部エラー。
+        PatchError::ExternalTooLarge => Error::InvalidInput(format!(
+            "外部の画像が大きすぎます（復号後の画素列は {MAX_EXTERNAL_BYTES} バイト以下にしてください）"
+        )),
         PatchError::Image(inner) => image_error(inner),
         PatchError::OutsidePlace => {
             Error::InvalidInput("--place が画像と重なりません（貼る先が画像の外です）".to_string())
@@ -173,6 +185,9 @@ fn patch_error(error: PatchError) -> Error {
             "--place が大きすぎます（幅×高さ×4 は {MAX_BYTES} バイト以下にしてください）"
         )),
         // ViewError は、From で Error に直せる（view と同じ）。
+        PatchError::TooMuchShrink => Error::InvalidInput(format!(
+            "縮小の倍率が大きすぎます（外部の画像の幅と高さは、--place の幅と高さの {MAX_SHRINK} 倍以下にしてください）"
+        )),
         PatchError::View(inner) => Error::from(inner),
     }
 }
@@ -667,5 +682,91 @@ mod tests {
             patch_external_preview(&store, &outside),
             Err(Error::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn 縮小の倍率か大きさが上限を超える外部の画像は入力の誤りで何も書かない() {
+        let narrow = Place {
+            h: 3,
+            w: 1,
+            x: 1,
+            y: 1,
+        };
+        let ok = Image::new(64, 3, vec![9; 64 * 3 * 4]).expect("作れる");
+        let too_wide = Image::new(65, 3, vec![9; 65 * 3 * 4]).expect("作れる");
+        let huge = Image::new(4_097, 4_096, vec![0; 4_097 * 4_096 * 4]).expect("作れる");
+        let request = |external, place| PatchExternal {
+            place,
+            ..external_request(external, "r1")
+        };
+
+        let mut store = stored();
+        assert!(patch_external(&mut store, &request(&ok, narrow)).is_ok());
+
+        for (external, place) in [(&too_wide, narrow), (&huge, PLACE)] {
+            let mut store = stored();
+
+            let result = patch_external(&mut store, &request(external, place));
+            let preview = patch_external_preview(&store, &request(external, place));
+
+            assert!(matches!(result, Err(Error::InvalidInput(_))));
+            assert!(matches!(preview, Err(Error::InvalidInput(_))));
+            assert!(store.calls.is_empty());
+        }
+        assert!(patch_external_preview(&stored(), &request(&ok, narrow)).is_ok());
+    }
+
+    #[test]
+    fn 外部の_blob_と結果の_blob_が同じ名前でも_2回とも_blob_として書く() {
+        let mut store = stored();
+        store.blob = [7, 8, 9, 255].repeat((WIDTH * HEIGHT) as usize);
+        if let Some(project) = store.project.as_mut() {
+            project.image.blob = blake3_hex(&store.blob);
+        }
+        let external = Image::new(WIDTH, HEIGHT, store.blob.clone()).expect("作れる");
+        let place = Place {
+            h: HEIGHT,
+            w: WIDTH,
+            x: 0,
+            y: 0,
+        };
+        let request = PatchExternal {
+            place,
+            ..external_request(&external, "r1")
+        };
+
+        let done = patch_external(&mut store, &request).expect("貼れる");
+
+        assert_eq!(store.put.len(), 2);
+        assert_eq!(store.put[0].0, store.put[1].0);
+        assert_eq!(store.put[0].0, done.blob);
+        assert_eq!(store.calls, ["truncate", "blob", "blob", "log", "project"]);
+    }
+
+    #[test]
+    fn 巨大な_place_が_1_画素しか重ならなくても窓の分しか作らず軽い() {
+        let mut store = stored();
+        let external = Image::new(2, 2, [90, 80, 70, 255].repeat(4)).expect("作れる");
+        let request = PatchExternal {
+            place: Place {
+                h: 8_192,
+                w: 16_384,
+                x: -16_382,
+                y: -8_190,
+            },
+            ..external_request(&external, "r1")
+        };
+        let started = std::time::Instant::now();
+
+        let result = patch_external(&mut store, &request);
+
+        assert!(result.is_ok());
+        assert!(started.elapsed().as_secs() < 3, "窓の分しか作っていない");
+        let pixels = &store.put[1].1;
+        let before = original();
+        let changed: Vec<usize> = (0..pixels.len() / 4)
+            .filter(|&n| pixels[n * 4..n * 4 + 4] != before[n * 4..n * 4 + 4])
+            .collect();
+        assert_eq!(changed, [(WIDTH + 1) as usize]);
     }
 }

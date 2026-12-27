@@ -548,6 +548,23 @@ mod tests {
     }
 
     #[test]
+    fn 同じ名前の_blob_を2回書いても失敗せず中身は変わらない() {
+        let dir = TestDir::new("fs_store_blob_twice");
+        let mut store = FsStore::create(dir.path()).expect("作れる");
+        let hash = "d".repeat(64);
+
+        store.put_blob(&hash, &[5, 6, 7, 8]).expect("書ける");
+        store
+            .put_blob(&hash, &[5, 6, 7, 8])
+            .expect("もう一度書ける");
+        store.commit().expect("確定できる");
+
+        let blobs = dir.path().join(".paint/blobs");
+        assert_eq!(fs::read(blobs.join(&hash)).expect("読める"), [5, 6, 7, 8]);
+        assert_eq!(fs::read_dir(&blobs).expect("読める").count(), 1);
+    }
+
+    #[test]
     fn ハッシュでない名前の_blob_は書かない() {
         let dir = TestDir::new("fs_store_bad_blob");
         let mut store = FsStore::create(dir.path()).expect("作れる");

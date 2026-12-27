@@ -8,7 +8,10 @@ use crate::image::{Image, ImageError, MAX_BYTES};
 // 範囲の被覆率マスク。
 use crate::region::Mask;
 // 拡大・縮小の部品は、view と同じものを使う（Lanczos の resample と、その計画 ViewPlan・切り出し範囲 Bbox）。
-use crate::view::{Bbox, Sampling, ViewError, ViewPlan, resample};
+use crate::view::{Bbox, ViewError, ViewPlan, resample_window};
+
+pub const MAX_EXTERNAL_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_SHRINK: u32 = 64;
 
 // 外部の画像を貼る長方形（コピー先）。x, y は左上（画像からはみ出す負の値もよい）、w, h は幅と高さ（1 以上）。
 // Copy は、代入しても元の値がそのまま使える印。小さい値の型に付ける。
@@ -27,10 +30,12 @@ pub struct Place {
 // enum は、「どれか 1 つ」を表す型。形（バリアント）ごとに、理由を分ける。
 pub enum PatchError {
     EmptyPlace,
+    ExternalTooLarge,
     // Image(ImageError) のように、中に値を持つ形もある。画像を作れなかったときの誤りを包む。
     Image(ImageError),
     OutsidePlace,
     TooLargePlace,
+    TooMuchShrink,
     // 拡大・縮小（resample）が返す誤りを包む。
     View(ViewError),
 }
@@ -78,10 +83,10 @@ fn pixel_at(image: &Image, x: u32, y: u32) -> Option<Rgba> {
     Some([pixel[0], pixel[1], pixel[2], pixel[3]])
 }
 
-/// 外部の画像を place の大きさに拡大・縮小（Lanczos、view の resample と同じ）して、範囲の窓に重ねる。強さ = マスクの値 × 外部の画素の透明度。place の外の画素は、マスクが 1 でも触れない。
+/// 外部の画像を place の大きさに拡大・縮小（Lanczos、view の resample と同じ）して、範囲の窓に重ねる。拡大・縮小は、place と画像とマスクの窓が重なる長方形の分だけ作る（全体を作って切り出した結果と、画素が完全に同じ）。強さ = マスクの値 × 外部の画素の透明度。place の外の画素は、マスクが 1 でも触れない。
 /// place が画像と 1 画素も重ならないときは、貼る先が無いので Err。
 /// # Errors
-/// place が不正なとき、拡大・縮小か画像を作れないとき。
+/// place が不正なとき、外部の画像が大きすぎる・縮小の倍率が大きすぎるとき、拡大・縮小か画像を作れないとき。
 pub fn patch_external(
     // 貼られる画像。& は借りる（読むだけ）。
     image: &Image,
@@ -92,15 +97,16 @@ pub fn patch_external(
     // Place は Copy なので、借りずにそのまま渡せる。
     place: Place,
 ) -> Result<Image, PatchError> {
-    // 同じ名前 place で新しく束縛し直す（シャドーイング）。? は、Err ならその場で返す。
-    let place = check_place(place, image.width(), image.height())?;
+    let place = check_patch_external(external, place, image.width(), image.height())?;
     // 外部の画像全体を place の大きさにする計画。
     let plan = plan_for(external, place);
-    // Lanczos に固定する（view の --sampling のような選択肢は無い）。map_err(PatchError::View) は、ViewError を PatchError::View に包む（形の名前を関数として渡せる）。
-    let scaled = resample(external, &plan, Sampling::Lanczos).map_err(PatchError::View)?;
+    let Some((window, output)) = window_of(image, mask, place) else {
+        return Ok(image.clone());
+    };
+    let scaled = resample_window(external, &plan, output).map_err(PatchError::View)?;
 
-    // |x, y| ... は、位置から重ねる画素を返すクロージャ。place の外は None を返すので、マスクが 1 でも触れない。最後の式なので、これが戻り値。
-    composite(image, mask, |x, y| placed_pixel(&scaled, place, x, y)).map_err(PatchError::Image)
+    // |x, y| ... は、位置から重ねる画素を返すクロージャ。窓の外は None を返すので、マスクが 1 でも触れない。最後の式なので、これが戻り値。
+    composite(image, mask, |x, y| placed_pixel(&scaled, window, x, y)).map_err(PatchError::Image)
 }
 
 /// place が、幅 1 以上・高さ 1 以上で、画素列が上限（MAX_BYTES）に収まり、画像と 1 画素でも重なるかを確かめる。確かめた place を返す（dry-run も本番も、同じ確かめを通る）。
@@ -141,6 +147,57 @@ pub fn check_place(place: Place, width: u32, height: u32) -> Result<Place, Patch
     Ok(place)
 }
 
+/// # Errors
+/// `check_place` の誤りに加えて、外部の画像が `MAX_EXTERNAL_BYTES` より大きい（ExternalTooLarge）、縮小の倍率が `MAX_SHRINK` より大きい（TooMuchShrink）。
+pub fn check_patch_external(
+    external: &Image,
+    place: Place,
+    width: u32,
+    height: u32,
+) -> Result<Place, PatchError> {
+    let place = check_place(place, width, height)?;
+    let too_large = external.pixels().len() > MAX_EXTERNAL_BYTES;
+    let too_wide = u64::from(external.width()) > u64::from(place.w) * u64::from(MAX_SHRINK);
+    let too_tall = u64::from(external.height()) > u64::from(place.h) * u64::from(MAX_SHRINK);
+
+    if too_large {
+        return Err(PatchError::ExternalTooLarge);
+    }
+    if too_wide || too_tall {
+        return Err(PatchError::TooMuchShrink);
+    }
+
+    Ok(place)
+}
+
+fn window_of(image: &Image, mask: &Mask, place: Place) -> Option<(Bbox, Bbox)> {
+    let bounds = mask.bounds()?;
+    let left = i64::from(place.x).max(i64::from(bounds.x));
+    let top = i64::from(place.y).max(i64::from(bounds.y));
+    let right = (i64::from(place.x) + i64::from(place.w))
+        .min(i64::from(bounds.x) + i64::from(bounds.width))
+        .min(i64::from(image.width()));
+    let bottom = (i64::from(place.y) + i64::from(place.h))
+        .min(i64::from(bounds.y) + i64::from(bounds.height))
+        .min(i64::from(image.height()));
+    let width = u32::try_from(right - left).ok().filter(|&w| w > 0)?;
+    let height = u32::try_from(bottom - top).ok().filter(|&h| h > 0)?;
+    let on_image = Bbox {
+        h: height,
+        w: width,
+        x: u32::try_from(left).ok()?,
+        y: u32::try_from(top).ok()?,
+    };
+    let on_place = Bbox {
+        h: height,
+        w: width,
+        x: u32::try_from(left - i64::from(place.x)).ok()?,
+        y: u32::try_from(top - i64::from(place.y)).ok()?,
+    };
+
+    Some((on_image, on_place))
+}
+
 // 外部の画像全体（左上が原点）を、place の大きさに拡大・縮小する計画。倍率は、出力の大きさ ÷ 外部の大きさ。
 fn plan_for(external: &Image, place: Place) -> ViewPlan {
     // view の計画の型。拡大・縮小の出力の大きさ・倍率・切り出し範囲を持つ。
@@ -160,14 +217,12 @@ fn plan_for(external: &Image, place: Place) -> ViewPlan {
     }
 }
 
-// 画像の画素 (x, y) に重ねる、拡大・縮小した外部の画素。place の外なら None。
-fn placed_pixel(scaled: &Image, place: Place, x: u32, y: u32) -> Option<Rgba> {
-    // 画像の座標から place の左上を引くと、scaled の中の座標になる。負なら place の左か上の外。
-    let px = u32::try_from(i64::from(x) - i64::from(place.x)).ok()?;
-    // y も同じ。place の上の外（負）は None。
-    let py = u32::try_from(i64::from(y) - i64::from(place.y)).ok()?;
+fn placed_pixel(scaled: &Image, window: Bbox, x: u32, y: u32) -> Option<Rgba> {
+    let px = x.checked_sub(window.x)?;
+    // y も同じ。
+    let py = y.checked_sub(window.y)?;
 
-    // scaled の外（place の右か下の外）は、pixel_at が None にする。
+    // scaled の外（窓の右か下の外）は、pixel_at が None にする。
     pixel_at(scaled, px, py)
 }
 
@@ -176,7 +231,11 @@ fn placed_pixel(scaled: &Image, place: Place, x: u32, y: u32) -> Option<Rgba> {
 // tests は、テストをまとめる中のモジュール。
 mod tests {
     // super は、ひとつ上（このファイル）のモジュール。
-    use super::{PatchError, Place, check_place, patch_external, patch_self};
+    use super::{
+        MAX_EXTERNAL_BYTES, MAX_SHRINK, PatchError, Place, check_patch_external, check_place,
+        patch_external, patch_self,
+    };
+    use crate::fill::composite;
     use crate::image::Image;
     use crate::region::{Mask, Point, region_mask};
     // テストでは、resample を直接呼んで、結果を比べる。
@@ -636,5 +695,173 @@ mod tests {
         assert_eq!(at(u32::MAX, u32::MAX, 0, 0), Err(PatchError::TooLargePlace));
         // 上限ちょうどは通る。
         assert!(at(16_384, 8_192, 0, 0).is_ok());
+    }
+
+    fn patch_with_full_resample(
+        image: &Image,
+        mask: &Mask,
+        external: &Image,
+        place: Place,
+    ) -> Image {
+        let full = scaled(external, place.w, place.h);
+        composite(image, mask, |x, y| {
+            let px = u32::try_from(i64::from(x) - i64::from(place.x)).ok()?;
+            let py = u32::try_from(i64::from(y) - i64::from(place.y)).ok()?;
+            (px < place.w && py < place.h).then(|| pixel(&full, px, py))
+        })
+        .expect("作れる")
+    }
+
+    #[test]
+    fn 窓だけ作った結果は全体を作って切り出した結果と画素が完全に同じになる() {
+        let image = patterned(30, 20, [255, 128, 1, 200]);
+        let mask = square(6.0, 4.0, 22.5, 15.5, 1.5, 30, 20);
+        let external = patterned(9, 7, [255, 90, 255, 30]);
+        let places = [
+            Place {
+                h: 14,
+                w: 20,
+                x: 5,
+                y: 3,
+            },
+            Place {
+                h: 7,
+                w: 9,
+                x: 10,
+                y: 8,
+            },
+            Place {
+                h: 3,
+                w: 4,
+                x: 12,
+                y: 9,
+            },
+            Place {
+                h: 11,
+                w: 25,
+                x: -8,
+                y: -3,
+            },
+            Place {
+                h: 18,
+                w: 30,
+                x: 15,
+                y: 10,
+            },
+            Place {
+                h: 40,
+                w: 60,
+                x: -20,
+                y: -15,
+            },
+            Place {
+                h: 5,
+                w: 28,
+                x: 0,
+                y: 6,
+            },
+        ];
+
+        for place in places {
+            let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+            let expected = patch_with_full_resample(&image, &mask, &external, place);
+            assert_eq!(patched, expected, "{place:?}");
+        }
+    }
+
+    #[test]
+    fn 巨大な_place_が_1_画素しか重ならなくても貼れる() {
+        let image = opaque(8, 6);
+        let mask = square(0.0, 0.0, 8.0, 6.0, 0.0, 8, 6);
+        let external = external_image(2, 2, 255);
+        let place = Place {
+            h: 8_192,
+            w: 16_384,
+            x: -16_383,
+            y: -8_191,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        let corner = pixel(&patched, 0, 0);
+        assert!(corner[0].abs_diff(40) <= 4 && corner[1].abs_diff(40) <= 4);
+        assert_eq!((corner[2], corner[3]), (200, 255));
+        assert_eq!(pixel(&patched, 1, 0), pixel(&image, 1, 0));
+        assert_eq!(pixel(&patched, 0, 1), pixel(&image, 0, 1));
+    }
+
+    #[test]
+    fn 外部の画像の大きさと縮小の倍率の上限() {
+        let place = |w, h| Place { h, w, x: 0, y: 0 };
+        let check = |external: &Image, w, h| check_patch_external(external, place(w, h), 8, 6);
+        let flat = |w, h| Image::new(w, h, vec![0; (w * h * 4) as usize]).expect("作れる");
+
+        assert!(check(&flat(64, 64), 1, 1).is_ok());
+        assert_eq!(check(&flat(65, 1), 1, 1), Err(PatchError::TooMuchShrink));
+        assert_eq!(check(&flat(1, 65), 1, 1), Err(PatchError::TooMuchShrink));
+        assert_eq!(check(&flat(130, 10), 2, 5), Err(PatchError::TooMuchShrink));
+        assert!(check(&flat(128, 10), 2, 5).is_ok());
+        assert_eq!(MAX_SHRINK, 64);
+        assert_eq!(MAX_EXTERNAL_BYTES, 4096 * 4096 * 4);
+        assert!(check(&flat(4096, 4096), 4096, 4096).is_ok());
+        assert_eq!(
+            check(&flat(4097, 4096), 1, 1),
+            Err(PatchError::ExternalTooLarge)
+        );
+    }
+
+    #[test]
+    fn 上限ちょうどの大きさの外部の画像も貼れる() {
+        let image = opaque(4, 4);
+        let mask = square(0.0, 0.0, 4.0, 4.0, 0.0, 4, 4);
+        let external =
+            Image::new(4_096, 4_096, [200, 100, 50, 255].repeat(4_096 * 4_096)).expect("作れる");
+        let place = Place {
+            h: 4_096,
+            w: 4_096,
+            x: 0,
+            y: 0,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        assert_eq!(pixel(&patched, 1, 1), [200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn 透明な画素の色は混ざらない_透明度で重みづけして線形で混ぜる() {
+        let mask = square(0.0, 0.0, 1.0, 1.0, 0.0, 1, 1);
+        let external = Image::new(2, 1, vec![255, 0, 0, 0, 0, 0, 255, 204]).expect("作れる");
+        let place = Place {
+            h: 1,
+            w: 1,
+            x: 0,
+            y: 0,
+        };
+
+        let white = Image::new(1, 1, vec![255, 255, 255, 255]).expect("作れる");
+        let solid = patch_external(&white, &mask, &external, place).expect("貼れる");
+        assert_eq!(pixel(&solid, 0, 0), [203, 203, 255, 255]);
+    }
+
+    #[test]
+    fn 拡大でのはみ出しは_0_から_1_に収めてから_srgb_に戻す() {
+        let image = opaque(4, 1);
+        let mask = square(0.0, 0.0, 4.0, 1.0, 0.0, 4, 1);
+        let external = Image::new(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]).expect("作れる");
+        let place = Place {
+            h: 1,
+            w: 4,
+            x: 0,
+            y: 0,
+        };
+
+        let patched = patch_external(&image, &mask, &external, place).expect("貼れる");
+
+        assert_eq!(pixel(&patched, 0, 0), [0, 0, 0, 255]);
+        assert_eq!(pixel(&patched, 3, 0), [255, 255, 255, 255]);
+        assert!(pixel(&patched, 1, 0)[0] > 0 && pixel(&patched, 1, 0)[0] < 128);
+        assert!(pixel(&patched, 2, 0)[0] > 127 && pixel(&patched, 2, 0)[0] < 255);
     }
 }

@@ -17,21 +17,7 @@ pub struct PngCodec;
 impl ImageCodec for PngCodec {
     // PNG のバイト列を、straight alpha の sRGB 8bit RGBA の画像にする。
     fn decode(&self, bytes: &[u8]) -> Result<Image, Error> {
-        let mut reader = open_reader(bytes)?;
-        // 読む前に、大きさを2つの面で確かめる（下の buffer_size）。
-        let size = buffer_size(&reader)?;
-        // 0 で埋めた、読み込み先の入れ物。
-        let mut buffer = vec![0; size];
-
-        // next_frame は、画素を buffer に書く。info は、幅・高さ・色の種類などの情報。&mut buffer は、書き換える借り方。
-        let info = reader.next_frame(&mut buffer).map_err(invalid)?;
-        // &buffer[..n] は、先頭から n 個のスライス。読んだ分だけを使う。
-        // 16 ビットの画素は、四捨五入で 8 ビットにする。8 ビットはそのまま。
-        let samples = to_eight(info.bit_depth, &buffer[..info.buffer_size()]);
-        let rgba = to_rgba(info.color_type, &samples)?;
-
-        // Image::new の失敗（ImageError）は、? が From で paint の Error（入力の誤り）に変える。
-        Ok(Image::new(info.width, info.height, rgba)?)
+        self.decode_within(bytes, MAX_BYTES)
     }
 
     // 画像を PNG のバイト列にする。赤・緑・青・透明度の4バイトを、そのまま書く（straight alpha を変えない）。
@@ -46,6 +32,28 @@ impl ImageCodec for PngCodec {
         writer.finish().map_err(failed)?;
 
         Ok(out)
+    }
+}
+
+impl PngCodec {
+    /// # Errors
+    /// PNG として読めないとき、画像が大きすぎるとき（どちらも入力の誤り）。
+    pub fn decode_within(&self, bytes: &[u8], max_rgba: usize) -> Result<Image, Error> {
+        let mut reader = open_reader(bytes)?;
+        // 読む前に、大きさを2つの面で確かめる（下の buffer_size）。
+        let size = buffer_size(&reader, max_rgba)?;
+        // 0 で埋めた、読み込み先の入れ物。
+        let mut buffer = vec![0; size];
+
+        // next_frame は、画素を buffer に書く。info は、幅・高さ・色の種類などの情報。&mut buffer は、書き換える借り方。
+        let info = reader.next_frame(&mut buffer).map_err(invalid)?;
+        // &buffer[..n] は、先頭から n 個のスライス。読んだ分だけを使う。
+        // 16 ビットの画素は、四捨五入で 8 ビットにする。8 ビットはそのまま。
+        let samples = to_eight(info.bit_depth, &buffer[..info.buffer_size()]);
+        let rgba = to_rgba(info.color_type, &samples)?;
+
+        // Image::new の失敗（ImageError）は、? が From で paint の Error（入力の誤り）に変える。
+        Ok(Image::new(info.width, info.height, rgba)?)
     }
 }
 
@@ -79,12 +87,12 @@ fn open_reader(bytes: &[u8]) -> Result<Reader<Cursor<&[u8]>>, Error> {
 // 読み込む前に、大きさが上限以内かを確かめる。確かめるのは2つ。
 // 1つめは、最終的な画像（幅×高さ×4 バイトの RGBA）。1ビットのグレーのように、元の PNG は小さくても、広げると 32 倍になる画像を、広げる前に断る。
 // 2つめは、png が画素を書き出すときの入れ物の大きさ（output_buffer_size。大きすぎて数えられなければ None）。
-fn buffer_size(reader: &Reader<Cursor<&[u8]>>) -> Result<usize, Error> {
+fn buffer_size(reader: &Reader<Cursor<&[u8]>>, max_rgba: usize) -> Result<usize, Error> {
     let info = reader.info();
     // byte_len は、幅×高さ×4（Result）。.ok() で失敗を None にし、filter で上限を超えたら None、ok_or_else で None をエラーに変える。
     Image::byte_len(info.width, info.height)
         .ok()
-        .filter(|&rgba| rgba <= MAX_BYTES)
+        .filter(|&rgba| rgba <= max_rgba)
         .ok_or_else(too_large)?;
     reader
         .output_buffer_size()
@@ -397,5 +405,25 @@ mod tests {
             panic!("入力の誤りになるはずです: {result:?}");
         };
         assert!(message.contains("大きすぎ"), "{message}");
+    }
+
+    #[test]
+    fn decode_within_は上限ちょうどの画像を通し_1_バイト超えれば断る() {
+        let mut bytes = Vec::new();
+        let mut encoder = Encoder::new(&mut bytes, 3, 2);
+        encoder.set_color(ColorType::Rgba);
+        encoder.set_depth(BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("書ける");
+        writer.write_image_data(&[7; 24]).expect("書ける");
+        writer.finish().expect("書ける");
+
+        assert!(PngCodec.decode_within(&bytes, 24).is_ok());
+        let result = PngCodec.decode_within(&bytes, 23);
+
+        let Err(Error::InvalidInput(message)) = result else {
+            panic!("入力の誤りになるはずです: {result:?}");
+        };
+        assert!(message.contains("大きすぎ"), "{message}");
+        assert!(PngCodec.decode(&bytes).is_ok());
     }
 }

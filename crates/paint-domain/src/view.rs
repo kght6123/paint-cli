@@ -4,6 +4,7 @@
 use crate::color::{linear_table, linear_to_srgb};
 use crate::image::{Image, ImageError, MAX_BYTES};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 // 出力の長い辺の既定値（px）。AI に見せる画像の大きさの目安。
 pub const DEFAULT_MAX_SIDE: u32 = 1092;
@@ -147,15 +148,50 @@ pub fn resample(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Imag
     Image::new(plan.out_w, plan.out_h, pixels).map_err(ViewError::Image)
 }
 
+pub fn resample_window(src: &Image, plan: &ViewPlan, window: Bbox) -> Result<Image, ViewError> {
+    let pixels = window_pixels(src, plan, window)?;
+
+    Image::new(window.w, window.h, pixels).map_err(ViewError::Image)
+}
+
+fn window_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Result<Vec<u8>, ViewError> {
+    ensure_inside(src, plan)?;
+    ensure_output(plan)?;
+    ensure_window(plan, window)?;
+
+    Ok(lanczos_pixels(src, plan, window))
+}
+
+fn full_window(plan: &ViewPlan) -> Bbox {
+    Bbox {
+        h: plan.out_h,
+        w: plan.out_w,
+        x: 0,
+        y: 0,
+    }
+}
+
+fn ensure_window(plan: &ViewPlan, window: Bbox) -> Result<(), ViewError> {
+    if window.w == 0 || window.h == 0 {
+        return Err(ViewError::Image(ImageError::Empty));
+    }
+    let right = u64::from(window.x) + u64::from(window.w);
+    let bottom = u64::from(window.y) + u64::from(window.h);
+    if right > u64::from(plan.out_w) || bottom > u64::from(plan.out_h) {
+        return Err(ViewError::OutsideImage);
+    }
+    Ok(())
+}
+
 // 出力の 1 画素が混ぜる、横か縦の元の画素と重み。窓は sin を使う Lanczos（a=3）。縮小のときは窓を広げて、間引きで細かい模様がちらつかないようにする。
 // 窓が元の画像の外に出る分は、端の画素に足す。重みの合計は 1 にそろえる。
-fn lanczos_taps(src_len: u32, out_len: u32) -> Taps {
+fn lanczos_taps(src_len: u32, out_len: u32, range: Range<u32>) -> Taps {
     let ratio = f64::from(src_len) / f64::from(out_len);
     let stretch = ratio.max(1.0);
     let reach = LANCZOS_REACH * stretch;
     let last = i64::from(src_len) - 1;
-    // (0..out_len) は 0 から out_len の手前までの範囲。map で 1 つずつ変えて、collect で Vec にまとめる。
-    (0..out_len)
+    // range は、番号の範囲（a..b）。map で 1 つずつ変えて、collect で Vec にまとめる。
+    range
         .map(|index| {
             let center = (f64::from(index) + 0.5) * ratio;
             let first = (center - reach - 0.5).ceil() as i64;
@@ -257,13 +293,13 @@ fn ensure_output(plan: &ViewPlan) -> Result<(), ViewError> {
 
 // Lanczos で混ぜる。出力の行ごとに、必要な元の行だけを横に混ぜ（cache に覚える）、縦に混ぜて、すぐ sRGB の 8 ビットにする。
 // 出力の行が進むと、使う元の行も先へ進むので、もう使わない行は cache から捨てる。メモリに持つのは、窓の幅の分の行（縮小で約 6 × 倍率 + 1 行）だけ。
-fn lanczos_pixels(src: &Image, plan: &ViewPlan) -> Vec<u8> {
-    let cols = lanczos_taps(plan.src.w, plan.out_w);
-    let rows = lanczos_taps(plan.src.h, plan.out_h);
+fn lanczos_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Vec<u8> {
+    let cols = lanczos_taps(plan.src.w, plan.out_w, window.x..window.x + window.w);
+    let rows = lanczos_taps(plan.src.h, plan.out_h, window.y..window.y + window.h);
     // 線形の表は、ここで 1 回だけ作る（行ごとに作ると、256 回の powf を毎回やり直す）。
     let table = linear_table();
     let mut cache: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
-    let mut pixels = Vec::with_capacity(plan.out_w as usize * plan.out_h as usize * 4);
+    let mut pixels = Vec::with_capacity(window.w as usize * window.h as usize * 4);
     for taps in &rows {
         // taps の先頭が一番小さい行番号（端で重なった分は同じ番号）。それより前の行は、もう使わない。split_off(&k) は、k 以上の行だけを返す。
         cache = cache.split_off(&taps[0].0);
@@ -273,7 +309,7 @@ fn lanczos_pixels(src: &Image, plan: &ViewPlan) -> Vec<u8> {
                 .entry(row)
                 .or_insert_with(|| horizontal_row(src, plan, &cols, &table, row));
         }
-        mix_row(&cache, taps, plan.out_w as usize, &mut pixels);
+        mix_row(&cache, taps, window.w as usize, &mut pixels);
     }
     pixels
 }
@@ -325,7 +361,7 @@ fn sample_pixels(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Vec
     ensure_inside(src, plan)?;
     ensure_output(plan)?;
     Ok(match sampling {
-        Sampling::Lanczos => lanczos_pixels(src, plan),
+        Sampling::Lanczos => lanczos_pixels(src, plan, full_window(plan)),
         Sampling::Nearest => nearest_pixels(src, plan),
     })
 }
@@ -354,7 +390,7 @@ fn mix_row(
 mod tests {
     use super::{
         Bbox, MAX_SIDE_LIMIT, Sampling, ViewError, ViewPlan, normalize, padded_bbox, plan_view,
-        resample,
+        resample, resample_window,
     };
     use crate::color::{linear_to_srgb, srgb_to_linear};
     use crate::image::{Image, ImageError};
@@ -1093,5 +1129,119 @@ mod tests {
 
         assert_eq!(zero, vec![(3, 1.0)]);
         assert_eq!(normal, vec![(2, 0.25), (3, 0.75)]);
+    }
+
+    fn mixed_image(w: u32, h: u32) -> Image {
+        make(w, h, |x, y| {
+            [
+                u8::try_from(x * 37 % 256).unwrap_or(0),
+                u8::try_from(y * 53 % 256).unwrap_or(0),
+                u8::try_from((x + y) * 11 % 256).unwrap_or(0),
+                [255, 128, 40, 255][((x + y) % 4) as usize],
+            ]
+        })
+    }
+
+    fn plan_of(image: &Image, out_w: u32, out_h: u32) -> ViewPlan {
+        ViewPlan {
+            out_h,
+            out_w,
+            scale_x: f64::from(out_w) / f64::from(image.width()),
+            scale_y: f64::from(out_h) / f64::from(image.height()),
+            src: whole(image),
+        }
+    }
+
+    #[test]
+    fn 窓だけ作った画素は全体を作って切り出した画素と完全に同じになる() {
+        let image = mixed_image(13, 9);
+        for (out_w, out_h) in [(40, 27), (13, 9), (5, 4), (26, 3)] {
+            let plan = plan_of(&image, out_w, out_h);
+            let full = resample(&image, &plan, Sampling::Lanczos).expect("作れる");
+            for window in [
+                Bbox {
+                    h: 1,
+                    w: 1,
+                    x: 0,
+                    y: 0,
+                },
+                Bbox {
+                    h: 1,
+                    w: 1,
+                    x: out_w - 1,
+                    y: out_h - 1,
+                },
+                Bbox {
+                    h: out_h.min(3),
+                    w: out_w.min(4),
+                    x: (out_w - out_w.min(4)) / 2,
+                    y: (out_h - out_h.min(3)) / 2,
+                },
+                Bbox {
+                    h: out_h,
+                    w: out_w,
+                    x: 0,
+                    y: 0,
+                },
+            ] {
+                let part = resample_window(&image, &plan, window).expect("作れる");
+
+                assert_eq!((part.width(), part.height()), (window.w, window.h));
+                for y in 0..window.h {
+                    for x in 0..window.w {
+                        assert_eq!(
+                            pixel(&part, x, y),
+                            pixel(&full, window.x + x, window.y + y),
+                            "{out_w}x{out_h} {window:?} ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 巨大な出力でも窓が小さければ窓の大きさの画像になる() {
+        let image = mixed_image(4, 4);
+        let plan = plan_of(&image, 16_384, 8_192);
+        let window = Bbox {
+            h: 2,
+            w: 2,
+            x: 16_000,
+            y: 8_000,
+        };
+
+        let part = resample_window(&image, &plan, window).expect("作れる");
+
+        assert_eq!((part.width(), part.height()), (2, 2));
+    }
+
+    #[test]
+    fn 窓が空か出力からはみ出すなら断る() {
+        let image = mixed_image(4, 4);
+        let plan = plan_of(&image, 8, 8);
+        let at = |x, y, w, h| resample_window(&image, &plan, Bbox { h, w, x, y });
+
+        assert_eq!(at(0, 0, 0, 1), Err(ViewError::Image(ImageError::Empty)));
+        assert_eq!(at(0, 0, 1, 0), Err(ViewError::Image(ImageError::Empty)));
+        assert_eq!(at(7, 0, 2, 1), Err(ViewError::OutsideImage));
+        assert_eq!(at(0, 7, 1, 2), Err(ViewError::OutsideImage));
+        assert_eq!(at(u32::MAX, 0, 2, 1), Err(ViewError::OutsideImage));
+        assert!(at(7, 7, 1, 1).is_ok());
+    }
+
+    #[test]
+    fn 透明度が_1_を超えて出ても_1_に収めてから色を戻す() {
+        let pixels = vec![
+            0, 0, 0, 0, 0, 0, 0, 0, 128, 128, 128, 255, 128, 128, 128, 255,
+        ];
+        let image = Image::new(4, 1, pixels).expect("作れる");
+        let plan = plan_of(&image, 8, 1);
+
+        let out = resample(&image, &plan, Sampling::Lanczos).expect("作れる");
+
+        assert_eq!(&out.pixels()[5 * 4..5 * 4 + 4], &[134, 134, 134, 255]);
+        assert_eq!(&out.pixels()[6 * 4..6 * 4 + 4], &[132, 132, 132, 255]);
+        assert_eq!(&out.pixels()[4..12], &[0, 0, 0, 0, 0, 0, 0, 0]);
     }
 }
