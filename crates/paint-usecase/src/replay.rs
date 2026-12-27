@@ -41,10 +41,10 @@ pub struct ReplayRequest<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-// 計算した画素のハッシュがログと違った操作。別の環境では各チャンネル ±1 まで違ってよいので、止めない。
+// 計算した画像（画素のハッシュ・幅・高さ）がログと違った操作。別の環境では各チャンネル ±1 まで違ってよいので、止めない。
 pub struct Warning {
-    pub actual: String,
-    pub expected: String,
+    pub actual: ImageRef,
+    pub expected: ImageRef,
     pub line: usize,
     pub seq: u64,
 }
@@ -173,22 +173,22 @@ fn start_project(
     start(store, app_version, &image)
 }
 
-// 1 つの操作を再生して、画素のハッシュをログと比べる。
+// 1 つの操作を再生して、画像（ハッシュ・幅・高さ）をログと比べる。
 fn replay_op(
     store: &mut (impl Store + ProjectReader),
     source: &impl BlobSource,
     logged: &LoggedOp,
 ) -> Result<(Step, Option<Warning>), Error> {
     let (bbox, id) = run_logged(store, source, &logged.op)?;
-    let actual = store.read_project()?.image.blob;
+    let actual = store.read_project()?.image;
     // as_ref は Option<T> を Option<&T> にする。filter は条件が false なら None にする。map は Some の中身を変える。
     let warning = logged
         .image
         .as_ref()
-        .filter(|image| image.blob != actual)
+        .filter(|image| **image != actual)
         .map(|image| Warning {
             actual,
-            expected: image.blob.clone(),
+            expected: image.clone(),
             line: logged.line,
             seq: logged.seq,
         });
@@ -327,8 +327,9 @@ mod tests {
         let first = original();
         let mut log = read_log(&first);
         let image = log.ops[2].image.as_mut().expect("fill の行");
-        // mem::replace は、新しい値を入れて、元の値を受け取る。
-        let actual = std::mem::replace(&mut image.blob, "0".repeat(64));
+        let actual = image.clone();
+        image.blob = "0".repeat(64);
+        let expected = image.clone();
         let mut again = MemoryStore::default();
 
         let replayed =
@@ -338,11 +339,39 @@ mod tests {
             replayed.warnings,
             [Warning {
                 actual,
-                expected: "0".repeat(64),
+                expected,
                 line: 5,
                 seq: 4,
             }]
         );
+        assert_eq!(again, first);
+    }
+
+    #[test]
+    fn ハッシュが同じでも幅か高さがログと違えば警告にする() {
+        let first = original();
+        let mut log = read_log(&first);
+        let width = log.ops[2].image.as_mut().expect("fill の行");
+        width.width += 1;
+        let height = log.ops[3].image.as_mut().expect("patch_self の行");
+        height.height += 1;
+        let mut again = MemoryStore::default();
+
+        let replayed =
+            replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
+
+        let lines: Vec<_> = replayed
+            .warnings
+            .iter()
+            .map(|warning| {
+                (
+                    warning.line,
+                    warning.expected.width - warning.actual.width,
+                    warning.expected.height - warning.actual.height,
+                )
+            })
+            .collect();
+        assert_eq!(lines, [(5, 1, 0), (6, 0, 1)]);
         assert_eq!(again, first);
     }
 
