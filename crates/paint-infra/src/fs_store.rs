@@ -178,9 +178,9 @@ impl Store for FsStore {
 // リカバリ。last_seq より後ろのログ行（未確定）と、半端な最後の行を切り詰める。Store::discard_unconfirmed から呼ばれ、record が書く前に動く。
 fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     let path = dir.join("log.ndjson");
-    // let ... else は、形が合わなければ else の中で抜ける。ログがまだ無ければ、切り詰めるものが無いので、何もせず終える。
+    // let ... else は、形が合わなければ else の中で抜ける。ログがまだ無いとき、確定した操作が無い（last_seq が 0）なら切り詰めるものが無いので何もせず終え、あるなら、失われたログなので、blob を書く前に断る（missing_log）。
     let Some(bytes) = read_log(&path)? else {
-        return Ok(());
+        return missing_log(last_seq);
     };
     // keep は、残すバイト数（確定している先頭部分の長さ）。
     let keep = confirmed_log_len(&bytes, last_seq)?;
@@ -189,6 +189,16 @@ fn recover_log(dir: &Path, last_seq: u64) -> Result<(), Error> {
     if keep < bytes.len() {
         truncate(&path, keep)
             .map_err(|error| io_error("log.ndjson を切り詰められません", &error))?;
+    }
+    Ok(())
+}
+
+// log.ndjson が無いときの扱い。last_seq が 1 以上なら、確定した操作のログが無いので NotFound（終了コード3）。append_log が、開いたあとにログが消えたときに止まるのと同じ種類で、blob を書く前に止める。0 なら、まだ何も無いだけなので何もしない。
+fn missing_log(last_seq: u64) -> Result<(), Error> {
+    if last_seq > 0 {
+        return Err(Error::NotFound(
+            "log.ndjson が見つかりません（確定した操作があるのに、ログがありません）".to_string(),
+        ));
     }
     Ok(())
 }
@@ -939,6 +949,30 @@ mod tests {
         let _reader = FsReader::open(dir.path()).expect("開ける");
 
         assert_eq!(log_lines(&dir).len(), 4);
+    }
+
+    #[test]
+    // 切り詰めの時点で止まるので、record は blob も書かない。
+    fn 確定した操作があるのにログが無ければ切り詰めの時点で対象なしになる() {
+        let dir = TestDir::new("fs_recover_missing_log");
+        let first = initialized(&dir);
+        fs::remove_file(dir.path().join(".paint/log.ndjson")).expect("消せる");
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        let result = store.discard_unconfirmed(first.last_seq);
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        assert!(!dir.path().join(".paint/log.ndjson").exists());
+    }
+
+    #[test]
+    // last_seq が 0 のときは、今までどおり何もしない。
+    fn 確定した操作が無ければログが無くても切り詰めは何もせず終わる() {
+        let dir = TestDir::new("fs_recover_missing_log_empty");
+        committed(&dir);
+        let mut store = FsStore::open(dir.path()).expect("開ける");
+
+        assert_eq!(store.discard_unconfirmed(0), Ok(()));
     }
 
     #[test]
