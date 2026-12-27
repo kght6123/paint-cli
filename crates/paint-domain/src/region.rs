@@ -16,7 +16,7 @@ pub const MAX_MASK_PIXELS: i64 = 1 << 25;
 const HIT_COVERAGE: f64 = 0.5;
 // 計算の丸め誤差（1e-16 くらい）で、ちょうど半分の画素を外さないための許し幅。
 const HIT_TOLERANCE: f64 = 1e-9;
-// 面積の 2 倍がこれより小さい多角形は、面積 0 とみなす。
+// 面積の 2 倍（や、外積）がこれより小さければ、0 とみなす。面積が 0 で、しかも全部の点が一直線のときだけ、多角形として断る。
 const MIN_DOUBLE_AREA: f64 = 1e-9;
 // 被覆率がこれより小さいときは、足し算の丸め誤差とみなして 0 にそろえる（多角形の外を厳密に 0 にするため）。
 const SNAP: f64 = 1e-9;
@@ -172,9 +172,9 @@ pub fn is_hit(coverage: f64) -> bool {
 
 /// 多角形（閉じた図形。最後の点から最初の点へも辺がある）の被覆率マスクを、幅 width・高さ height の画像の上に作る。ぼかさない。
 /// 被覆率は、画素の四角と多角形の重なりの面積の割合。値を持つ範囲は、多角形を囲む画素の範囲を画像の中に切ったもので、その外は厳密に 0。
-/// 頂点の並びが時計回りでも反時計回りでも、同じマスクになる。辺が交わる図形は、重なりの数で数える（2 重に囲まれた所は 1 に収める。向きが逆の重なりは打ち消し合う）。
+/// 頂点の並びが時計回りでも反時計回りでも、同じマスクになる。辺が交わる図形は、重なりの数で数える（2 重に囲まれた所は 1 に収める。向きが逆の重なりは打ち消し合う）。8 の字のように、向きが逆の輪が混ざる図形は、どの輪の中も塗られる（被覆率は輪ごとの絶対値）。
 /// # Errors
-/// 多角形が不正なとき（3 点未満、有限でない、座標が大きすぎる、面積 0）、範囲が `MAX_MASK_PIXELS` を超えるとき。
+/// 多角形が不正なとき（3 点未満、有限でない、座標が大きすぎる、全部の点が一直線で面積 0）、範囲が `MAX_MASK_PIXELS` を超えるとき。
 // &[Point] は、Point の並びを借りる（スライス）。Vec でも配列でも渡せる。
 pub fn coverage_mask(polygon: &[Point], width: u32, height: u32) -> Result<Mask, RegionError> {
     // ? は、Err ならここで関数を抜ける。Ok の中の Option から、let ... else で Some の中身だけ取り出す（None なら else の中）。変数 plan と関数 plan は同じ名前だが、( ) を付けた呼び出しが関数。
@@ -344,6 +344,7 @@ fn accumulate(polygon: &[Point], rect: Rect, grid: Grid) -> Vec<f64> {
     acc
 }
 
+// 被覆率を数える範囲の、画素ごとの被覆率（0.0〜1.0）。辺の足し込みを、行ごとに左から累積和にして、絶対値を取る。時計回りでも反時計回りでも同じになる。
 // plan は借りるだけ。
 fn coverage(polygon: &[Point], plan: &Plan) -> Vec<f64> {
     // i64 を usize に変える。
@@ -364,6 +365,7 @@ fn coverage(polygon: &[Point], plan: &Plan) -> Vec<f64> {
             row[..width].iter().scan(0.0, |sum, value| {
                 // 足し込んだ値を左から足していくと、各画素の被覆率になる。
                 *sum += value;
+                // scan のクロージャは、Some(出す値) を返す。足した値の絶対値を取る（abs）。時計回りの輪は正、反時計回りの輪は負になるので、絶対値にすれば、どちらの向きの輪も同じ被覆率になる（8 の字のように、向きが逆の輪が 1 つの図形に混ざっていても、両方が塗られる）。
                 Some(snap(sum.abs()))
             })
         })
@@ -376,6 +378,7 @@ fn snap(value: f64) -> f64 {
     if value < SNAP { 0.0 } else { value.min(1.0) }
 }
 
+// 多角形を確かめる。一直線に並ぶ点（面積が 0 で、全部の点が同じ直線の上にある）だけを、ZeroArea として断る。面積が 0 でも、8 の字のように左右の輪が打ち消し合うだけの図形は、断らない（輪はそれぞれ塗られる）。
 // Result<(), RegionError> は、成功なら () （値なし）、失敗なら RegionError。
 fn check(polygon: &[Point]) -> Result<(), RegionError> {
     // len は要素の数。
@@ -407,26 +410,39 @@ fn check(polygon: &[Point]) -> Result<(), RegionError> {
         .map(|(a, b)| (a.0 - base.0) * (b.1 - base.1) - (b.0 - base.0) * (a.1 - base.1))
         // sum は、全部を足す。
         .sum();
+    // 面積がほぼ 0 で、しかも全部の点が一直線の上にあるときだけ断る（&& は「かつ」）。
     if area2.abs() < MIN_DOUBLE_AREA && is_straight(polygon) {
         return Err(RegionError::ZeroArea);
     }
 
+    // Ok(()) は、値の無い成功。
     Ok(())
 }
 
+// 全部の点が、1 本の直線の上にあるか（幅が 0 の図形）。最初の点から一番遠い点を選び、その向きと各点の外積（面積の 2 倍）が、どれもほぼ 0 なら一直線。全部が同じ点でも、一直線とみなす。
 fn is_straight(polygon: &[Point]) -> bool {
+    // 先頭の点。3 点以上と確かめ済みなので、ある。
     let base = polygon[0];
+    // 点から base への距離の 2 乗。
     let distance = |point: &Point| {
         let (dx, dy) = (point.0 - base.0, point.1 - base.1);
         dx * dx + dy * dy
     };
+    // max_by は、比べ方（total_cmp は f64 を全順序で比べる）で一番大きい要素を返す。unwrap_or は、無いとき（起きない）の代わりの値。
     let far = polygon
+        // iter は、借りて 1 つずつ取り出す形にする。
         .iter()
+        // copied は、借りた点を値のコピーにする（Point は Copy）。
         .copied()
+        // 距離が一番大きい点。
         .max_by(|a, b| distance(a).total_cmp(&distance(b)))
+        // Option を値に直す。無ければ base（点があるので起きない）。
         .unwrap_or(base);
+    // all は、全部の要素が条件に合えば true。外積は、base から far への向きと、base から各点への向きの、面積の 2 倍。
     polygon.iter().all(|point| {
+        // 外積。一直線なら 0。
         let cross = (far.0 - base.0) * (point.1 - base.1) - (point.0 - base.0) * (far.1 - base.1);
+        // ほぼ 0 か。ブロックの最後の式なので、これがクロージャの結果（bool）。
         cross.abs() < MIN_DOUBLE_AREA
     })
 }
@@ -455,11 +471,14 @@ fn pixel_rect(polygon: &[Point]) -> Rect {
 // 計算の段取りを決める。画像の中に値のある画素が無ければ None。範囲が大きすぎれば断る。
 // Result の成功の中に Option。失敗（Err）、値なし（Ok(None)）、段取り（Ok(Some)）の 3 通り。
 fn plan(polygon: &[Point], width: u32, height: u32) -> Result<Option<Plan>, RegionError> {
+    // 多角形が不正なら、ここで抜ける。確かめるのは実行の文なので、let の並びとは別の関数（plan_rect）に分ける。
     check(polygon)?;
 
+    // 確かめ済みの多角形で、範囲と段取りを作る。最後の式なので、その結果をそのまま返す。
     plan_rect(polygon, width, height)
 }
 
+// 多角形を囲む範囲を画像の中に切って、段取りにする（多角形は確かめ済み）。
 fn plan_rect(polygon: &[Point], width: u32, height: u32) -> Result<Option<Plan>, RegionError> {
     let canvas = Rect {
         x0: 0,
@@ -703,6 +722,8 @@ mod tests {
     fn 不正な多角形は誤りになる() {
         // 一直線に並ぶ 3 点（面積 0）。
         let line = vec![(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)];
+        // 一直線の上を行って戻る 4 点（点は 4 つあるが、幅が 0）。
+        // vec![...] は、点を並べた Vec。
         let back_and_forth = vec![(0.0, 0.0), (4.0, 4.0), (2.0, 2.0), (3.0, 3.0)];
         // (入力, 期待する誤り) の組の配列。1 つのテストで、全部の誤りを確かめる。
         let cases = [
@@ -725,8 +746,11 @@ mod tests {
                 RegionError::OutOfRange,
             ),
             (line, RegionError::ZeroArea),
+            // 幅 0 の 4 点も、一直線として断る。
             (back_and_forth, RegionError::ZeroArea),
+            // 小数で、丸め誤差のぶん一直線から外れる 3 点。許容差（1e-9）の内側なので、一直線とみなす。
             (
+                // 小数の点。
                 vec![(0.1, 0.3), (0.7, 2.1), (1.3, 3.9), (0.37, 1.11)],
                 RegionError::ZeroArea,
             ),
@@ -749,31 +773,49 @@ mod tests {
 
     #[test]
     fn 面積が_0_でも一直線でなければ断らず両方の輪が塗られる() {
+        // 左右が対称な 8 の字（符号つきの面積は 0）。左の輪は (0,0)-(4,4)-(0,8)、右の輪は (4,4)-(8,8)-(8,0)。
+        // 8 の字の点（辺が真ん中で交わる）。
         let figure_eight = vec![(0.0, 0.0), (8.0, 8.0), (8.0, 0.0), (0.0, 8.0)];
 
+        // 断られずに作れる。expect は、失敗ならテストを落とす。
         let mask = coverage_mask(&figure_eight, 10, 10).expect("作れる");
 
+        // どちらの輪の中も、被覆率 1.0 で当たり。
         assert_eq!(mask.get(0, 3), 1.0);
+        // 右の輪の中も 1.0。
         assert_eq!(mask.get(6, 3), 1.0);
+        // && は「かつ」。どちらも当たり。
         assert!(is_hit(mask.get(0, 3)) && is_hit(mask.get(6, 3)));
+        // 輪の外（上と下の三角の外）は 0。
         assert_eq!(mask.get(3, 0), 0.0);
+        // 右下の隅も 0。
         assert_eq!(mask.get(9, 9), 0.0);
     }
 
     #[test]
     fn 大きさの違う_8_の字は小さい輪も大きい輪も塗られる() {
+        // 小さい輪（0,0)-(8/3,8/3)-(0,4) と大きい輪 (8/3,8/3)-(8,8)-(8,0) は、符号つきの面積の向きが逆。小さい方が 0 にならないこと。
         let figure_eight = vec![(0.0, 0.0), (8.0, 8.0), (8.0, 0.0), (0.0, 4.0)];
 
+        // 作る。
         let mask = coverage_mask(&figure_eight, 10, 10).expect("作れる");
+        // 点の並びを逆にしたマスク（ブロックの最後の式が値になる）。
         let reversed = {
+            // clone は複製。
             let mut points = figure_eight.clone();
+            // reverse は、並びを逆にする。
             points.reverse();
+            // 逆向きのマスク。
             coverage_mask(&points, 10, 10).expect("作れる")
         };
 
+        // 小さい輪の中 (0, 2) も、大きい輪の中 (6, 3) も、被覆率 1.0。
         assert_eq!(mask.get(0, 2), 1.0);
+        // 大きい輪の中も 1.0。
         assert_eq!(mask.get(6, 3), 1.0);
+        // どちらも当たり。
         assert!(is_hit(mask.get(0, 2)) && is_hit(mask.get(6, 3)));
+        // 向きを逆にしても同じ。
         assert_eq!(mask, reversed);
     }
 
