@@ -90,7 +90,7 @@ pub fn ensure_expected_revision(project: &Project, expected: Option<u64>) -> Res
 }
 
 // 渡された project が、保存先の project.json と同じかを確かめる。違えば Conflict（終了コード4）。
-fn ensure_current(store: &impl ProjectReader, project: &Project) -> Result<(), Error> {
+pub(crate) fn ensure_current(store: &impl ProjectReader, project: &Project) -> Result<(), Error> {
     if &store.read_project()? != project {
         return Err(Error::Conflict(
             "project.json が読み込んだ後に変わっています。読み直してください".to_string(),
