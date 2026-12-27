@@ -41,14 +41,21 @@ pub fn linear_to_oklab(linear: [f64; 3]) -> [f64; 3] {
     TO_OKLAB.map(|row| dot(row, lms))
 }
 
+/// 座標 (x, y) が、幅 width・高さ height の画像の中か確かめる。画素の番号なので、width と height ちょうどは外。画像を読む前に確かめるために、画像なしで呼べるようにしている。
+/// # Errors
+/// 座標が画像の外のとき。
+pub fn check_point(width: u32, height: u32, x: u32, y: u32) -> Result<(), PickError> {
+    if x >= width || y >= height {
+        return Err(PickError::OutsideImage);
+    }
+    Ok(())
+}
+
 /// 画像の (x, y) の画素の色を取る。座標は画素の番号（左上が (0, 0)）。
 /// # Errors
 /// 座標が画像の外のとき。
 pub fn pick(image: &Image, x: u32, y: u32) -> Result<Picked, PickError> {
-    if x >= image.width() || y >= image.height() {
-        return Err(PickError::OutsideImage);
-    }
-    let at = (y as usize * image.width() as usize + x as usize) * 4;
+    let at = pixel_offset(image, x, y)?;
     let pixel = &image.pixels()[at..at + 4];
     let srgb = [pixel[0], pixel[1], pixel[2]];
     let linear = srgb.map(srgb_to_linear_f64);
@@ -61,6 +68,12 @@ pub fn pick(image: &Image, x: u32, y: u32) -> Result<Picked, PickError> {
     })
 }
 
+// 画素 (x, y) の先頭のバイトの位置。画像の外ならエラー。
+fn pixel_offset(image: &Image, x: u32, y: u32) -> Result<usize, PickError> {
+    check_point(image.width(), image.height(), x, y)?;
+    Ok((y as usize * image.width() as usize + x as usize) * 4)
+}
+
 // 3 つの数の内積（掛けて足す）。
 fn dot(row: [f64; 3], values: [f64; 3]) -> f64 {
     row[0] * values[0] + row[1] * values[1] + row[2] * values[2]
@@ -68,7 +81,7 @@ fn dot(row: [f64; 3], values: [f64; 3]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{PickError, linear_to_oklab, pick};
+    use super::{PickError, check_point, linear_to_oklab, pick};
     use crate::image::Image;
 
     // 2×2 画素。(0,0) 赤、(1,0) 緑、(0,1) 青、(1,1) 半透明の灰色。
@@ -156,6 +169,13 @@ mod tests {
         for (x, y) in [(2, 0), (0, 2), (2, 2), (u32::MAX, 0), (0, u32::MAX)] {
             assert_eq!(pick(&image(), x, y), Err(PickError::OutsideImage));
         }
+    }
+
+    #[test]
+    fn 画像なしでも座標が中か外かを確かめられる() {
+        assert_eq!(check_point(4, 3, 3, 2), Ok(()));
+        assert_eq!(check_point(4, 3, 4, 0), Err(PickError::OutsideImage));
+        assert_eq!(check_point(4, 3, 0, 3), Err(PickError::OutsideImage));
     }
 
     #[test]

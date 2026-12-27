@@ -28,7 +28,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export と view。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。今は init と export と pick と view。
 enum Command {
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
@@ -39,6 +39,11 @@ enum Command {
         // arg(long) は、--from のように「--名前」で受け取る引数にする。
         #[arg(long)]
         from: PathBuf,
+    },
+    // Pick は、画像の 1 画素の色を sRGB・線形・OKLab で返す。位置で受け取る引数 x,y（paint pick 3,4）。
+    Pick {
+        #[arg(value_parser = commands::parse_point)]
+        point: (u32, u32),
     },
     // View は、画像の一部を切り出して拡大・縮小し、.paint/views/ に記録する。--bbox x,y,w,h と --scale は必須。
     // value_parser = 関数 は、文字を自分の関数で値にする（失敗は引数エラーになる）。default_value_t は、値で決める既定値。default_value は、文字で決める既定値（value_parser を通る）。
@@ -85,6 +90,7 @@ fn run() -> Result<(), Failure> {
         Ok(cli) => match cli.command {
             Command::Export { out } => commands::run_export(&out),
             Command::Init { from } => commands::run_init(&from),
+            Command::Pick { point } => commands::run_pick(point.0, point.1),
             Command::View {
                 bbox,
                 context_pad,
