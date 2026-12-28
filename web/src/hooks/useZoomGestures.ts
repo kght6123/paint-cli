@@ -16,6 +16,7 @@ export function useZoomGestures(width: number, height: number, onZoom: (action: 
     const last = useRef<{ x: number; y: number } | undefined>(undefined);
     const [fit, measure] = useReducer((_: number, next: number) => next, 1);
 
+    // view は、描くたびに新しい関数になるように見えるが、React Compiler（vite の設定で有効）が、使っている値（width と height）が変わったときだけ作り直すよう、覚えてくれる。useCallback は使えない。作り直すと、ref が付け直され、ResizeObserver が毎回作り直されるので、Stage.stories.tsx の Observer で、描き直しても 1 回しか作られないことを確かめている。
     function view(node: HTMLDivElement | null) {
         element.current = node;
         if (node === null) return undefined;
