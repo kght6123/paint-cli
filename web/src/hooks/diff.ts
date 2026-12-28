@@ -30,13 +30,11 @@ function isSize(value: unknown): value is Size {
 }
 
 // Array.isArray(x) は、配列か。item.every(...) で、中身が全部文字か。added・changed・removed の 3 つとも調べる。
+// isIds は、文字（id）だけの配列か。added・changed・removed の 3 つ全部（every）が、そうなら合格。(item: unknown) => ... は、その場で書いた関数。
 function isRegionChanges(value: unknown): value is RegionChanges {
-    return (
-        isRecord(value) &&
-        [value.added, value.changed, value.removed].every(
-            (item) => Array.isArray(item) && item.every((id) => typeof id === 'string'),
-        )
-    );
+    const isIds = (item: unknown) => Array.isArray(item) && item.every((id) => typeof id === 'string');
+
+    return isRecord(value) && [value.added, value.changed, value.removed].every(isIds);
 }
 
 // API の答え（unknown）の形を確かめて、必要な項目だけを取り出す。合わなければ undefined。分割代入と、オブジェクトでなければ空のオブジェクトで代用する書き方は、viewer.ts の parseProject で説明済み。

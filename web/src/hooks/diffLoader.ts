@@ -33,6 +33,7 @@ export function createDiffLoader(
 ): DiffLoader {
     const results = new Map<string, DiffResult | undefined>();
     const listeners = new Set<() => void>();
+    const gaveUp = new Map<string, number>();
 
     // 結果を表に入れて、購読している全員に知らせる。forEach((listener) => listener()) は、集まりの 1 つずつを呼ぶ。
     function settle(key: string, result: DiffResult) {
@@ -49,18 +50,22 @@ export function createDiffLoader(
             (error: unknown) => {
                 const message = error instanceof Error ? error.message : '読み込めませんでした';
                 settle(key, { kind: 'error', message });
-                if (retryable(error) && attempt < 3) {
-                    setTimeout(() => load(from, to, attempt + 1), retryMs * 2 ** attempt);
-                }
+                if (!retryable(error)) return;
+                if (attempt < 3) setTimeout(() => load(from, to, attempt + 1), retryMs * 2 ** attempt);
+                else gaveUp.set(key, Date.now());
             },
         );
     }
 
-    // 表に組が無ければ、取得中（undefined）として入れて、取得を始める。results.get(key) は、表の値（無ければ undefined）。同じ組には、同じ結果を返し続ける。
+    // やり尽くした（gaveUp）組は、やり尽くしてから retryMs の 8 倍たっていれば、次に見たとき、回数を 0 に戻して読み直す（結果は、読み直しが終わるまで、失敗のまま残す）。見るたびには読み直さない（描き直しのたびに叩く無限ループにしない）。4xx と形が違う答えは、gaveUp に入れないので、読み直さない。
+    // 表に組が無ければ、取得中（undefined）として入れて（results.set(key, results.get(key)) は、あれば同じ値のまま、無ければ undefined を入れる）、取得を始める。results.get(key) は、表の値（無ければ undefined）。同じ組には、同じ結果を返し続ける。
     function peek(from: string, to: string): DiffResult | undefined {
         const key = `${from} ${to}`;
-        if (!results.has(key)) {
-            results.set(key, undefined);
+        const lastTry = gaveUp.get(key);
+        const stale = lastTry !== undefined && Date.now() - lastTry >= retryMs * 8;
+        if (stale || !results.has(key)) {
+            gaveUp.delete(key);
+            results.set(key, results.get(key));
             load(from, to, 0);
         }
 

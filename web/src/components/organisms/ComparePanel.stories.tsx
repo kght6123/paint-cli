@@ -19,7 +19,7 @@ const meta = {
         afterSrc: sampleImage('#e0a23a', '#101216'),
         beforeLabel: '前: 下描き',
         afterLabel: '後: 現在',
-        beforeSize: { width: 320, height: 200 },
+        beforeSize: { width: 640, height: 100 },
         afterSize: { width: 320, height: 200 },
         ratio: 0.5,
         onBefore: fn(),
@@ -41,7 +41,7 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
-// toHaveValue('current') は、後ろの欄が「現在」を選んでいること。getByText(/320×200/) は、その文字を含む要素。
+// toHaveValue('current') は、後ろの欄が「現在」を選んでいること。getByText(/640×200/) は、その文字を含む要素。
 export const Default: Story = {
     name: '前と後ろを選ぶ欄と、重ねた絵と、大きさを出す',
     play: async ({ canvasElement }) => {
@@ -49,7 +49,7 @@ export const Default: Story = {
 
         await expect(canvas.getByRole('combobox', { name: '前' })).toHaveValue('cp-0001');
         await expect(canvas.getByRole('combobox', { name: '後ろ' })).toHaveValue('current');
-        await expect(canvas.getByText(/320×200/)).toBeVisible();
+        await expect(canvas.getByText(/640×200/)).toBeVisible();
     },
 };
 
