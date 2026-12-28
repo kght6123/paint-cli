@@ -2362,13 +2362,17 @@ fn fill_のぼかしの外の画素も変わらない() {
 #[test]
 // ぼかし σ = 1.5 の半径は ceil(4.5) = 5。3σ が整数でないときも、bbox は範囲（10..20 × 8..16）を 5 だけ広げた (5, 3, 20, 18) で、その外の画素は 8bit で 1 つも変わらない。
 fn fill_のぼかしの半径は3シグマの切り上げでその外の画素は変わらない() {
+    // Workdir は、このファイルの上のほうで説明した、テスト用の空の一時フォルダ。
     let dir = Workdir::new("fill_ceil_radius");
+    // init と region add（feather 1.5）までを流し、init したときの画素を返す補助。
     let before = init_opaque_with_region(&dir, "1.5");
 
     let output = dir.paint(&["fill", "--region", "r1", "--color", "#fa0a0a"]);
 
     assert_eq!(output.status.code(), Some(0));
+    // ["bbox"] は JSON の項目の取り出し。clone() は、借りた値の複製（値を持ち出すため）。
     let bbox = stdout_json(&output)["bbox"].clone();
+    // 5.into() は、数 5 を JSON の値（Value）にする。(a, b) のタプルどうしを == で比べるので、右辺も Value にそろえる。
     assert_eq!((bbox["x"].clone(), bbox["y"].clone()), (5.into(), 3.into()));
     assert_eq!(
         (bbox["w"].clone(), bbox["h"].clone()),
@@ -2378,11 +2382,15 @@ fn fill_のぼかしの半径は3シグマの切り上げでその外の画素�
     let mut changed = 0;
     for y in 0..30_u32 {
         for x in 0..40_u32 {
+            // (5..25) は 5 から 24 までの範囲。.contains(&x) は、その範囲に x が入るか。範囲 10..20 を半径 5 だけ広げた (5..25 × 3..21) の中か。
             let inside = (5..25).contains(&x) && (3..21).contains(&y);
+            // 画素 (x, y) の 4 バイトが、塗る前と同じか。
             let same = pixel_at(&after, 40, x, y) == pixel_at(&before, 40, x, y);
             if !inside {
+                // 半径の外は、8bit で 1 つも変わってはいけない。{x} は変数 x を埋める。
                 assert!(same, "半径 5 の外が変わった: ({x}, {y})");
             } else if !same {
+                // 半径の中で変わった画素を数える（何も塗らなくても「外が変わらない」は成り立つので、中が塗られていることも確かめる）。
                 changed += 1;
             }
         }
@@ -2394,6 +2402,7 @@ fn fill_のぼかしの半径は3シグマの切り上げでその外の画素�
 // 何も無い（透明な）絵に、ぼかしのある範囲を塗る。縁の半透明の画素も、書き出した PNG では色が塗った色のまま（黒く沈まない）。透明度が 0 の画素は、元の色（0, 0, 0）のまま。
 fn 透明な絵に塗ったぼかしの縁は黒縁にならず塗った色のまま書き出される() {
     let dir = Workdir::new("fill_fringe");
+    // [0; 40 * 30 * 4] は、0 を 4800 個並べた配列（全部の画素が透明な黒）。&[...] で借りて、PNG を書く補助に渡す。
     write_png_sized(&dir.file("in.png"), 40, 30, &[0; 40 * 30 * 4]);
     assert_eq!(
         dir.paint(&["init", "--from", "in.png"]).status.code(),
@@ -2408,6 +2417,7 @@ fn 透明な絵に塗ったぼかしの縁は黒縁にならず塗った色の�
         "2",
     ]);
     assert_eq!(region.status.code(), Some(0));
+    // 不透明な色（#fa0a0a = 250, 10, 10）で塗る。呼び出しをつなげて、終了コードだけを取り出す。
     assert_eq!(
         dir.paint(&["fill", "--region", "r1", "--color", "#fa0a0a"])
             .status
@@ -2415,16 +2425,24 @@ fn 透明な絵に塗ったぼかしの縁は黒縁にならず塗った色の�
         Some(0)
     );
 
+    // export して、書き出された PNG の画素（4 バイトずつ）を読む。
     let pixels = exported_pixels(&dir);
 
+    // 縁の（半透明の）画素の数。
     let mut edge = 0;
+    // chunks(4) は、4 バイト（1 画素）ずつに分ける。
     for pixel in pixels.chunks(4) {
+        // match は、透明度（4 番目のバイト）の値ごとに処理を分ける。0 と 255 は値そのものの腕、alpha は残り全部を変数 alpha に入れる腕。
         match pixel[3] {
+            // 完全に透明な画素は、元の色のバイトのまま。
             0 => assert_eq!(pixel, [0, 0, 0, 0]),
+            // 完全に塗られた画素は、塗った色そのまま。
             255 => assert_eq!(pixel, [250, 10, 10, 255]),
             alpha => {
                 edge += 1;
+                // pixel[..3] は先頭の 3 バイト（赤・緑・青）。zip は、2 つの並びを組にして同時に進める。
                 for (channel, expected) in pixel[..3].iter().zip([250_u8, 10, 10]) {
+                    // abs_diff は、符号なしの 2 つの数の差の絶対値。8bit の丸めで 1 まではずれてよい。黒く沈むと、ここで大きくずれる。
                     assert!(
                         channel.abs_diff(expected) <= 1,
                         "縁の色が沈んだ: {pixel:?}（透明度 {alpha}）"
@@ -2433,6 +2451,7 @@ fn 透明な絵に塗ったぼかしの縁は黒縁にならず塗った色の�
             }
         }
     }
+    // 縁の画素が実際にある（何も塗られていない絵でも、上の確認は通ってしまうので）。
     assert!(edge > 100, "縁の半透明の画素がある: {edge}");
 }
 
