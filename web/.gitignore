@@ -1,0 +1,5 @@
+# git に入れないもの。行末の / はフォルダ。
+# npm install で入るライブラリ（package-lock.json から作り直せる）。
+node_modules/
+# vp build でできる出力（ビルドでできるファイルはコミットしない）。
+dist/

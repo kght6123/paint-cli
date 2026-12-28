@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- 上の doctype は、HTML5 の文書だという宣言。この形のコメントは、画面に出ない。 -->
+<!-- <タグ> と </タグ> で挟んだ範囲が1つの要素。lang="ja" は、中身が日本語だという印（属性）。 -->
+<html lang="ja">
+    <head>
+        <!-- head は、画面に出ない情報。charset は文字コード、viewport は、スマホで拡大しすぎない指定。 -->
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Paint</title>
+    </head>
+    <body>
+        <!-- id="root" の箱の中に、React が画面を作る（src/main.tsx の getElementById('root')）。 -->
+        <div id="root"></div>
+        <!-- type="module" は、import が使える JS として読む。src はその場所。.tsx は Vite が変換して渡す。 -->
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

@@ -1,0 +1,10 @@
+/* @import は、ほかの CSS を読み込む。'tailwindcss' は、Tailwind の土台（色・余白・クラスの元）。 */
+@import 'tailwindcss';
+
+/* 独自の色や余白は、ここにまとめる（ハーネス設計 §2 CSS）。 */
+/* @theme は、Tailwind v4 の設定の場所。--color-名前 を書くと、bg-名前・text-名前 のクラスが使えるようになる。 */
+@theme {
+    --color-paper: #f7f5f0;
+    --color-ink: #1f2328;
+    --color-accent: #2f6fed;
+}
