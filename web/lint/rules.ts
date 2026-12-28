@@ -79,11 +79,11 @@ const API_PATTERN: RestrictedPattern = {
 // 直接通信する関数（global）も、pages 以外では使えない。['a', 'b'].map((name) => ({ ... })) の ({ }) は、オブジェクトを返す書き方。
 const API_NAMES = ['fetch', 'XMLHttpRequest', 'EventSource', 'WebSocket'];
 const API_GLOBALS = API_NAMES.map((name) => ({ name, message: API_PATTERN.message }));
-// window.fetch のようなメンバーの書き方も止める。
-// ['window', ...].flatMap(...) は、object ごとに作った配列を、1 本につなぐ。no-restricted-properties は、object.property の書き方を止める。
-const API_PROPERTIES = ['window', 'globalThis', 'self'].flatMap((object) =>
-    API_NAMES.map((property) => ({ object, property, message: API_PATTERN.message })),
-);
+// window.fetch・globalThis.window.fetch・navigator.sendBeacon・window['fetch'] のような、global を通した書き方も止める（自作ルール paint/no-global-api）。
+const GLOBAL_API_RULE = {
+    names: [...API_NAMES, 'sendBeacon'],
+    message: API_PATTERN.message,
+};
 
 // function は関数の定義。(layer: Layer) は引数と型、): string は戻り値の型。
 // 条 ? A : B は、条件が真なら A、偽なら B。`...${値}...` は、値を埋め込んだ文字（テンプレート文字列）。
@@ -125,7 +125,7 @@ const layerOverrides: OxlintOverride[] = LAYERS.filter((layer) => layer !== 'pag
         // ...配列 は、配列を並べて展開する。オブジェクトの中の ...表 は、その表の項目を取り込む。
         ...importRule([...upperPatterns(layer), API_PATTERN]),
         'no-restricted-globals': ['error', ...API_GLOBALS],
-        'no-restricted-properties': ['error', ...API_PROPERTIES],
+        'paint/no-global-api': ['error', GLOBAL_API_RULE],
     },
 }));
 
