@@ -4274,6 +4274,9 @@ fn 無いチェックポイントの_diff_は終了コード3で何も書かな�
     for args in [
         ["diff", "--from", "cp-0009", "--to", "cp-0001"],
         ["diff", "--from", "cp-0001", "--to", "cp-0009"],
+        // current は paint serve の画面用。paint diff はチェックポイントだけ（動きを変えない）。
+        ["diff", "--from", "cp-0001", "--to", "current"],
+        ["diff", "--from", "current", "--to", "cp-0001"],
     ] {
         let output = dir.paint(&args);
 

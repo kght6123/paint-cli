@@ -306,6 +306,78 @@ mod tests {
     }
 
     #[test]
+    // serde_json::json!(["r1"]) は、JSON の配列を作って比べる。value["to"]["checkpoint_id"] のように [ ] で JSON の項目を取り出す（api.rs の上のテストで説明済み）。
+    fn diff_は_current_を比べる側に使え_現在の版と絵と範囲を返す() {
+        let response = handle(
+            &get("/api/diff", "from=cp-0001&to=current"),
+            &open,
+            &FakeCodec,
+            &events(),
+        );
+        let value = body(&response);
+
+        assert_eq!(response.status, 200);
+        assert_eq!(value["from"]["checkpoint_id"], "cp-0001");
+        assert_eq!(value["to"]["checkpoint_id"], "current");
+        assert_eq!(value["to"]["project_revision"], 4);
+        assert_eq!(value["changed_pixels"], 2);
+        assert_eq!(value["regions"]["added"], serde_json::json!(["r1"]));
+        assert!(value.get("images").is_none());
+    }
+
+    #[test]
+    // after.body[2..] は、偽の PNG の先頭 2 バイトを除いた画素（上のテストで説明済み）。
+    fn diff_image_も_current_を受け_現在の絵を後ろの画像にする() {
+        let after = handle(
+            &get("/api/diff-image", "from=cp-0001&to=current&kind=after"),
+            &open,
+            &FakeCodec,
+            &events(),
+        );
+        let before = handle(
+            &get("/api/diff-image", "from=current&to=cp-0001&kind=before"),
+            &open,
+            &FakeCodec,
+            &events(),
+        );
+
+        assert_eq!(after.status, 200);
+        assert_eq!(after.body[2..], [0, 255, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(before.body[2..], [0, 255, 0, 255, 0, 255, 0, 255]);
+    }
+
+    #[test]
+    // "current" との比べは、大文字小文字を区別する文字の一致（==）。Current は、ただの存在しない id なので、find が NotFound にして 404 になる。
+    fn 大文字の_current_は現在ではなく_存在しない_id_として_404() {
+        for (path, query) in [
+            ("/api/diff", "from=cp-0001&to=Current"),
+            ("/api/diff", "from=CURRENT&to=cp-0001"),
+            ("/api/diff-image", "from=cp-0001&to=Current&kind=after"),
+        ] {
+            let response = handle(&get(path, query), &open, &FakeCodec, &events());
+
+            assert_eq!(response.status, 404, "{path}?{query}");
+            assert_eq!(body(&response)["error"]["kind"], "not_found");
+        }
+    }
+
+    #[test]
+    // 空白は %20 か +（query の中の空白の書き方）か、そのままの空白で届く。param は英数字・_・- だけを通すので、% も + も空白も、usecase に届く前に 400 になる。
+    fn 末尾に空白の付いた_current_は文字の検査で_400() {
+        for (path, query) in [
+            ("/api/diff", "from=cp-0001&to=current%20"),
+            ("/api/diff", "from=cp-0001&to=current+"),
+            ("/api/diff", "from=cp-0001&to=current "),
+            ("/api/diff-image", "from=current%20&to=cp-0001&kind=before"),
+        ] {
+            let response = handle(&get(path, query), &open, &FakeCodec, &events());
+
+            assert_eq!(response.status, 400, "{path}?{query}");
+            assert_eq!(body(&response)["error"]["kind"], "invalid_input");
+        }
+    }
+
+    #[test]
     fn diff_image_は種類ごとの比較画像を返し_おかしな種類は_400() {
         for kind in ["before", "after", "absdiff", "bbox"] {
             let response = handle(

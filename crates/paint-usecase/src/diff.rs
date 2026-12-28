@@ -1,10 +1,12 @@
 // diff は diff コマンドのユースケース。2 つのチェックポイントを比べて、構造の差（画素・範囲）と、見比べる 4 枚の画像を記録する。読むだけで、project.json・log.ndjson・blobs は書き換えない（project_revision は上がらない）。
 // use は他のファイルの名前を使えるようにする（checkpoint.rs などで説明済み）。ここで使う rollback::find は、チェックポイントを id で探す（無ければ終了コード3）。
+// browse::CURRENT は、「いまの状態」を表す名前 "current" の定数（browse.rs で説明済み）。ここでは、比べる側に current を選べるかどうかの判定に使う。
+use crate::browse::CURRENT;
 use crate::codec::ImageCodec;
 use crate::error::Error;
 use crate::export::{expected_len, verified_image};
 use crate::rollback::find;
-use crate::store::{ImageRef, ProjectReader, Region};
+use crate::store::{ImageRef, Project, ProjectReader, Region};
 use paint_domain::diff::{DiffImages, compare};
 use paint_domain::image::Image;
 use paint_domain::region::{Bounds, tile_count};
@@ -73,6 +75,15 @@ pub struct SavedDiff {
     pub info: DiffInfo,
 }
 
+// 比べる片側の元（チェックポイントか現在）から、比べるのに要る値だけを取り出したもの。
+// struct は、いくつかの値をまとめる型。Picked は、持ち主のある値（String・Vec）だけを持つので、借り先（project）が先に無くなっても使える。
+struct Picked {
+    id: String,
+    image: ImageRef,
+    project_revision: u64,
+    regions: Vec<Region>,
+}
+
 // 比べた画像の記録の約束。実装（paint-infra）は、.paint/diffs/ にだけ書く。
 // trait は「できること」の約束。ここでは、記録する側が持つべき関数（save_diff）を決める。実装は paint-infra にあり、usecase は中身を知らない。
 pub trait DiffSink {
@@ -94,7 +105,8 @@ pub fn diff(
 ) -> Result<SavedDiff, Error> {
     // &impl ProjectReader は「読む約束を満たす値を借りる」。書く約束（Store）は受け取らないので、project.json などは書き換えられない。
     // compare_checkpoints の結果を受けてから、保存（実行）する。実行のあとに let を置かない決まりのため、結果は先に全部そろえてある。
-    let compared = compare_checkpoints(source, codec, request)?;
+    // 記録する diff は、チェックポイントどうしだけを受け付ける（current は断る）。
+    let compared = compare_sides(source, codec, request, false)?;
     let dir = sink.save_diff(&compared.pngs, &compared.info)?;
 
     Ok(SavedDiff {
@@ -104,18 +116,31 @@ pub fn diff(
 }
 
 /// 2 つのチェックポイントを比べて、結果と 4 枚の画像を返す。何も書かない（記録の約束も受け取らない）。`paint serve` の読み取り API も、これを使う。
+/// 比べる側には、チェックポイントの id のほかに `current`（project.json が今指している現在の絵。版と範囲も現在のもの）も使える。
 /// # Errors
 /// `diff` の、保存に失敗したとき以外と同じ。
-// diff の前半（読む・比べる・画像にする）だけを取り出した関数。diff はこれを呼んでから、記録の約束で保存する。記録の約束を受け取らないので、何も書けない。
+// diff の前半（読む・比べる・画像にする）だけを取り出した関数。diff は、current を断る同じ関数を呼んでから、記録の約束で保存する。記録の約束を受け取らないので、何も書けない。
 pub fn compare_checkpoints(
     source: &impl ProjectReader,
     codec: &impl ImageCodec,
     request: &DiffRequest,
 ) -> Result<Compared, Error> {
+    compare_sides(source, codec, request, true)
+}
+
+// 比べる本体。allow_current が false なら、current も「チェックポイントが無い」として断る（paint diff の動きを変えないため）。
+// bool は、真か偽の 2 択の型。引数 allow_current で、current を許すかを呼ぶ側が決める。
+fn compare_sides(
+    source: &impl ProjectReader,
+    codec: &impl ImageCodec,
+    request: &DiffRequest,
+    allow_current: bool,
+) -> Result<Compared, Error> {
     let project = source.read_project()?;
     // 2 つとも、blob を読む前に探す。無ければ、何も読まずに断る。
-    let from = find(&project, &request.from)?;
-    let to = find(&project, &request.to)?;
+    // &project は借りる（読むだけ）。pick の失敗（対象なし）は ? でそのまま返す。
+    let from = pick(&project, &request.from, allow_current)?;
+    let to = pick(&project, &request.to, allow_current)?;
     let before = load(source, &from.image)?;
     let after = load(source, &to.image)?;
     // compare の失敗（ImageError）は、From の約束で Error に変わる（? が自動で使う）。
@@ -137,6 +162,29 @@ pub fn compare_checkpoints(
 
     // info と pngs は、同じ名前の変数なので名前だけで書ける（省略）。
     Ok(Compared { info, pngs })
+}
+
+// id から比べる側を選ぶ。allow_current で current なら、いまの絵・版・範囲（project.json の今の値）。それ以外は、チェックポイントを id で探す（無ければ対象なし）。
+fn pick(project: &Project, id: &str, allow_current: bool) -> Result<Picked, Error> {
+    // && は「かつ」。両方が真のときだけ中に入る。入ったら、Ok(...) を早めに return する（Ok は Result の成功の形）。
+    if allow_current && id == CURRENT {
+        return Ok(Picked {
+            id: CURRENT.to_string(),
+            // clone() は複製。project は借りているだけなので、持ち主のある値にするには複製が要る。
+            image: project.image.clone(),
+            project_revision: project.project_revision,
+            regions: project.regions.clone(),
+        });
+    }
+    // find は、チェックポイントを id で探して複製を返す（rollback.rs）。複製の持ち主は checkpoint なので、項目をそのまま Picked に移せる（複製し直さない）。
+    let checkpoint = find(project, id)?;
+
+    Ok(Picked {
+        id: checkpoint.id,
+        image: checkpoint.image,
+        project_revision: checkpoint.project_revision,
+        regions: checkpoint.regions,
+    })
 }
 
 // blob を読んで、ハッシュを確かめてから画像にする。
@@ -351,6 +399,69 @@ mod tests {
         assert_eq!(compared.info.changed_pixels, 2);
         assert_eq!(compared.info.from.id, "cp-0001");
         assert!(!compared.pngs.before.is_empty() && !compared.pngs.after.is_empty());
+    }
+
+    #[test]
+    // vec![...] は並び（Vec）を作るマクロ。pngs.after[2..] は、偽の符号化の先頭 2 バイト（幅と高さ）を除いた画素。
+    fn 現在とチェックポイントを比べると_現在の絵と版と範囲で比べる() {
+        let compared =
+            compare_checkpoints(&source(), &FakeCodec, &request("cp-0001", "current")).unwrap();
+
+        assert_eq!(compared.info.changed_pixels, 2);
+        assert_eq!(compared.info.from.id, "cp-0001");
+        assert_eq!(compared.info.to.id, "current");
+        assert_eq!(compared.info.to.project_revision, 9);
+        assert_eq!(compared.info.to.blob, source().project.image.blob);
+        assert_eq!(compared.info.project_revision, 9);
+        assert_eq!(
+            compared.info.regions.removed,
+            vec!["r1".to_string(), "r2".to_string()]
+        );
+        assert_eq!(compared.pngs.after[2..], pixels(90, 2));
+    }
+
+    #[test]
+    fn 現在が前の側でも_現在どうしでも比べられる() {
+        let reversed =
+            compare_checkpoints(&source(), &FakeCodec, &request("current", "cp-0001")).unwrap();
+        let same =
+            compare_checkpoints(&source(), &FakeCodec, &request("current", "current")).unwrap();
+
+        assert_eq!(reversed.info.from.id, "current");
+        assert_eq!(reversed.info.to.id, "cp-0001");
+        assert_eq!(reversed.info.changed_pixels, 2);
+        assert_eq!(same.info.changed_pixels, 0);
+        assert_eq!(same.info.bbox, None);
+    }
+
+    #[test]
+    // let mut は、あとで書き換える変数。changed.project.image = ... のように、項目に新しい値を入れて、現在の絵が変わったことにする。
+    fn 絵が変わると_現在との比較も新しい版と画素で返す() {
+        let mut changed = source();
+        let blue = pixels(200, 2);
+        changed.blobs.insert(blake3_hex(&blue), blue.clone());
+        changed.project.image = reference(&blue, 2, 1);
+        changed.project.project_revision = 10;
+
+        let compared =
+            compare_checkpoints(&changed, &FakeCodec, &request("cp-0002", "current")).unwrap();
+
+        assert_eq!(compared.info.to.project_revision, 10);
+        assert_eq!(compared.info.to.blob, blake3_hex(&blue));
+        assert_eq!(compared.info.max_channel_diff, [110, 0, 0, 0]);
+    }
+
+    #[test]
+    // for (from, to) in [...] は、組の配列を 1 つずつ取り出す。matches!(値, 形) は、値がその形かを真偽で返すマクロ。
+    fn 記録する_diff_は_現在を受け付けず_何も保存しない() {
+        for (from, to) in [("current", "cp-0001"), ("cp-0001", "current")] {
+            let sink = sink();
+
+            let result = diff(&source(), &FakeCodec, &sink, &request(from, to));
+
+            assert!(matches!(result, Err(Error::NotFound(_))));
+            assert!(sink.saved.borrow().is_empty());
+        }
     }
 
     #[test]
