@@ -21,7 +21,7 @@
 15. **（その2・修正 2 回目）web/checks/component-order.mts、stories.mts、no-suppress.mts の足した部分:** `unwrap` が自分を呼んで、`memo(forwardRef(...))` の二重の包みをほどく（再帰）。ストーリーの名前つき export は、`(const|let|function|async\s+function|class)` の正規表現で、値の export だけを数える（`export type`・`export {}`・`export * from` は数えない）。`.TS`・`.Tsx` のような大文字の拡張子は、正規表現の `i` で見る。
 16. **（その3）web/.storybook/、web/src/components/atoms/Button.tsx と Button.stories.tsx:** Storybook の設定（`StorybookConfig`、`mergeConfig`、`storybookTest`、`new URL('.', import.meta.url)`）、`Record<K, V>`、`Omit`、交差型 `A & B`、分割代入と `...props`、Tailwind の `disabled:`・`hover:`・`border-ink/30`。ストーリーは `satisfies Meta<typeof 部品>`、`StoryObj`、`fn()`（スパイ）、`play`（`async` / `await`、`within`、`getByRole`、`userEvent.click`、`expect`）。
 
-16. **（その3）web/src/hooks/eventLog.ts、useEventSource.ts、web/src/components/organisms/EventLog.tsx、EventLog.stories.tsx、web/tests/event-source.test.ts:** ひな形（下の「ひな形」）。`readonly`、ユニオン型と `A | undefined`、型の絞り込み（`action.type === 'pause'`）、関数を返す関数の型（`() => () => void`）、`new Set<() => void>()`、`let x: A | undefined = undefined`、`useSyncExternalStore`、`use(Promise)` と `Suspense`、`useReducer`、`ReturnType<typeof f>`、`loaders` と `loaded`、`findByText` / `queryByText` / `waitFor`、`as`（型の指定）。
+17. **（その3）web/src/hooks/eventLog.ts、useEventSource.ts、web/src/components/organisms/EventLog.tsx、EventLog.stories.tsx、web/tests/event-source.test.ts:** ひな形（下の「ひな形」）。`readonly`、ユニオン型と `A | undefined`、型の絞り込み（`action.type === 'pause'`）、関数を返す関数の型（`() => () => void`）、`new Set<() => void>()`、`let x: A | undefined = undefined`、`useSyncExternalStore`、`use(Promise)` と `Suspense`、`useReducer`、`ReturnType<typeof f>`、`loaders` と `loaded`、`findByText` / `queryByText` / `waitFor`、`as`（型の指定）。
 ## よく出てくる記号
 
 | 書き方 | 意味 |
