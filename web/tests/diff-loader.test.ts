@@ -21,13 +21,13 @@ describe('createDiffLoader（比べた結果の読み込み）', () => {
         const listener = vi.fn<() => void>();
         loader.subscribe(listener);
 
-        expect(loader.peek('cp-0001', 'cp-0002')).toBeUndefined();
-        expect(loader.peek('cp-0001', 'cp-0002')).toBeUndefined();
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toBeUndefined();
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toBeUndefined();
         await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
 
-        const result = loader.peek('cp-0001', 'cp-0002');
+        const result = loader.peek('cp-0001', 'cp-0002', 1);
         expect(result).toEqual({ kind: 'ok', diff });
-        expect(loader.peek('cp-0001', 'cp-0002')).toBe(result);
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toBe(result);
         expect(fetchDiff).toHaveBeenCalledTimes(1);
     });
 
@@ -35,8 +35,8 @@ describe('createDiffLoader（比べた結果の読み込み）', () => {
         const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
         const loader = createDiffLoader(fetchDiff);
 
-        loader.peek('cp-0001', 'cp-0002');
-        loader.peek('cp-0002', 'cp-0001');
+        loader.peek('cp-0001', 'cp-0002', 1);
+        loader.peek('cp-0002', 'cp-0001', 1);
 
         expect(fetchDiff).toHaveBeenCalledTimes(2);
     });
@@ -46,8 +46,8 @@ describe('createDiffLoader（比べた結果の読み込み）', () => {
         const listener = vi.fn<() => void>();
         loader.subscribe(listener)();
 
-        loader.peek('cp-0001', 'cp-0002');
-        await vi.waitFor(() => expect(loader.peek('cp-0001', 'cp-0002')).toBeDefined());
+        loader.peek('cp-0001', 'cp-0002', 1);
+        await vi.waitFor(() => expect(loader.peek('cp-0001', 'cp-0002', 1)).toBeDefined());
 
         expect(listener).not.toHaveBeenCalled();
     });
@@ -66,14 +66,14 @@ describe('createDiffLoader（失敗の読み直し）', () => {
         const listener = vi.fn<() => void>();
         loader.subscribe(listener);
 
-        loader.peek('cp-0001', 'cp-0002');
+        loader.peek('cp-0001', 'cp-0002', 1);
         await vi.advanceTimersByTimeAsync(0);
-        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: '書き込み中です' });
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toEqual({ kind: 'error', message: '書き込み中です' });
 
         await vi.advanceTimersByTimeAsync(99);
         expect(fetchDiff).toHaveBeenCalledTimes(1);
         await vi.advanceTimersByTimeAsync(1);
-        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'ok', diff });
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toEqual({ kind: 'ok', diff });
         expect(fetchDiff).toHaveBeenCalledTimes(2);
     });
 
@@ -84,11 +84,11 @@ describe('createDiffLoader（失敗の読み直し）', () => {
         });
         const loader = createDiffLoader(fetchDiff, 100);
 
-        loader.peek('cp-0001', 'cp-0002');
+        loader.peek('cp-0001', 'cp-0002', 1);
         await vi.advanceTimersByTimeAsync(60_000);
 
         expect(fetchDiff).toHaveBeenCalledTimes(1);
-        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: '見つかりません' });
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toEqual({ kind: 'error', message: '見つかりません' });
     });
 
     test('5xx や接続の失敗は、3 回まで、間隔を倍にして読み直し、その後は止める', async () => {
@@ -98,7 +98,7 @@ describe('createDiffLoader（失敗の読み直し）', () => {
         });
         const loader = createDiffLoader(fetchDiff, 100);
 
-        loader.peek('cp-0001', 'cp-0002');
+        loader.peek('cp-0001', 'cp-0002', 1);
         await vi.advanceTimersByTimeAsync(0);
         await vi.advanceTimersByTimeAsync(100);
         expect(fetchDiff).toHaveBeenCalledTimes(2);
@@ -111,7 +111,7 @@ describe('createDiffLoader（失敗の読み直し）', () => {
 
         await vi.advanceTimersByTimeAsync(60_000);
         expect(fetchDiff).toHaveBeenCalledTimes(4);
-        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: 'つながりません' });
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toEqual({ kind: 'error', message: 'つながりません' });
     });
 });
 
@@ -126,20 +126,20 @@ describe('createDiffLoader（やり尽くしたあとの読み直し）', () => 
         });
         const loader = createDiffLoader(fetchDiff, 100);
 
-        loader.peek('cp-0001', 'cp-0002');
+        loader.peek('cp-0001', 'cp-0002', 1);
         await vi.advanceTimersByTimeAsync(700);
         expect(fetchDiff).toHaveBeenCalledTimes(4);
 
-        loader.peek('cp-0001', 'cp-0002');
+        loader.peek('cp-0001', 'cp-0002', 1);
         await vi.advanceTimersByTimeAsync(799);
-        loader.peek('cp-0001', 'cp-0002');
+        loader.peek('cp-0001', 'cp-0002', 1);
         expect(fetchDiff).toHaveBeenCalledTimes(4);
 
         await vi.advanceTimersByTimeAsync(1);
-        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: 'つながりません' });
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toEqual({ kind: 'error', message: 'つながりません' });
         await vi.advanceTimersByTimeAsync(0);
         expect(fetchDiff).toHaveBeenCalledTimes(5);
-        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'ok', diff });
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toEqual({ kind: 'ok', diff });
     });
 
     test('4xx は、時間がたっても、見るだけでは読み直さない', async () => {
@@ -149,10 +149,62 @@ describe('createDiffLoader（やり尽くしたあとの読み直し）', () => 
         });
         const loader = createDiffLoader(fetchDiff, 100);
 
-        loader.peek('cp-0001', 'cp-0002');
+        loader.peek('cp-0001', 'cp-0002', 1);
         await vi.advanceTimersByTimeAsync(60_000);
-        loader.peek('cp-0001', 'cp-0002');
+        loader.peek('cp-0001', 'cp-0002', 1);
 
         expect(fetchDiff).toHaveBeenCalledTimes(1);
+    });
+});
+
+// 現在（current）を含む比べは、現在の絵が変わるたびに結果が変わる。読み込みの組に、プロジェクトの版（project_revision）を足して区別する。チェックポイントどうしは、版が変わっても同じ結果。
+describe('createDiffLoader（現在との比較は版で読み直す）', () => {
+    test('現在を含む組は、版が変わると新しく取得し、同じ版なら取得を使い回す', async () => {
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
+        const loader = createDiffLoader(fetchDiff);
+
+        loader.peek('cp-0001', 'current', 5);
+        loader.peek('cp-0001', 'current', 5);
+        loader.peek('cp-0001', 'current', 6);
+        loader.peek('current', 'cp-0001', 6);
+
+        expect(fetchDiff).toHaveBeenCalledTimes(3);
+        expect(fetchDiff).toHaveBeenNthCalledWith(1, 'cp-0001', 'current');
+    });
+
+    test('チェックポイントどうしは、版が変わっても読み直さない', async () => {
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
+        const loader = createDiffLoader(fetchDiff);
+
+        loader.peek('cp-0001', 'cp-0002', 5);
+        loader.peek('cp-0001', 'cp-0002', 6);
+
+        expect(fetchDiff).toHaveBeenCalledTimes(1);
+    });
+
+    test('新しい版の結果が届くまでは前の結果を見せ続け、届いたら替えて知らせる', async () => {
+        const next: DiffInfo = { ...diff, changed_pixels: 9 };
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => {
+            if (fetchDiff.mock.calls.length === 1) return diff;
+
+            return next;
+        });
+        const loader = createDiffLoader(fetchDiff);
+        const listener = vi.fn<() => void>();
+        loader.subscribe(listener);
+        loader.peek('cp-0001', 'current', 5);
+        await vi.waitFor(() => expect(loader.peek('cp-0001', 'current', 5)).toEqual({ kind: 'ok', diff }));
+
+        const during = loader.peek('cp-0001', 'current', 6);
+
+        expect(during).toEqual({ kind: 'ok', diff });
+        await vi.waitFor(() => expect(loader.peek('cp-0001', 'current', 6)).toEqual({ kind: 'ok', diff: next }));
+        expect(listener).toHaveBeenCalledTimes(2);
+    });
+
+    test('前の結果が無ければ、新しい版でも届くまでは undefined', async () => {
+        const loader = createDiffLoader(async () => diff);
+
+        expect(loader.peek('cp-0001', 'current', 6)).toBeUndefined();
     });
 });

@@ -384,8 +384,9 @@ export const NoChange: Story = {
     },
 };
 
+// ワイプの既定は、前が最新のチェックポイント、後ろが現在。現在との比較でも、枠と数が出る（「出せません」の文は出ない）。
 export const WithCurrent: Story = {
-    name: '現在との比較では、変更範囲を出せないと伝える',
+    name: '現在との比較でも、変更範囲を枠で重ね、変更の数を出す',
     play: async ({ canvasElement, loaded }) => {
         const canvas = within(canvasElement);
         const fixture = loaded as Fixture;
@@ -394,8 +395,32 @@ export const WithCurrent: Story = {
         fixture.notify(5);
         await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
 
-        await expect(await canvas.findByText(/現在との比較では/)).toBeVisible();
-        await expect(canvas.queryByRole('img', { name: '変更範囲' })).toBeNull();
+        const frame = await canvas.findByRole('img', { name: '変更範囲' });
+        await expect([frame.style.left, frame.style.width]).toEqual(['25%', '50%']);
+        await expect(await canvas.findByText(/変更 1200 画素/)).toBeVisible();
+        await expect(canvas.queryByText(/現在との比較では/)).toBeNull();
+    },
+};
+
+// 現在との比較を開いたまま、絵が変わった（SSE の project 通知で版が 5 から 9 に進んだ）。サーバー側の比べた結果を替えて notify(9) すると、枠と数が新しい結果になる。
+export const WithCurrentUpdated: Story = {
+    name: '現在との比較を開いたまま絵が変わると、枠と数が新しくなる',
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.open();
+        fixture.notify(5);
+        await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
+        await canvas.findByText(/変更 1200 画素/);
+
+        fixture.server.project = projectAt(9);
+        fixture.server.diff = { ...CHANGED, changed_pixels: 320, bbox: { x: 0, y: 0, w: 32, h: 20 } };
+        fixture.notify(9);
+
+        await canvas.findByText(/変更 320 画素/);
+        const frame = canvas.getByRole('img', { name: '変更範囲' });
+        await expect([frame.style.left, frame.style.width]).toEqual(['0%', '10%']);
     },
 };
 

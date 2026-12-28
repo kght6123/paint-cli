@@ -130,7 +130,28 @@ test('ワイプで比べる: 境目をマウスでドラッグすると、境目
     await expect.poll(() => slider.getAttribute('aria-valuenow')).toBe('25');
 });
 
-// 準備: 範囲 r1（8,8 から 32×22 = 704 画素）を塗り、チェックポイント「塗った」を作る（API の diff はチェックポイントどうしを比べるため）。selectOption({ label }) は、見た目の名前で選ぶ。枠の位置と大きさは、画素に直して確かめる（絵は 64 画素の幅なので、画面上の長さ × 64 ÷ 絵の幅）。8・8・32・22 画素から、±1 画素までのずれを許す（Math.abs は絶対値、toBeLessThanOrEqual は「以下」、forEach は 1 つずつ調べる）。
+// 変更範囲の枠の位置と大きさを、絵の画素に直して返す（x, y, 幅, 高さ）。絵は 64 画素の幅なので、画面上の長さ × 64 ÷ 絵の幅。stageName は、枠を重ねている絵の名前。枠が無ければ、現れるまで待つ（waitFor）。
+async function framePixels(page: Page, stageName: string): Promise<number[]> {
+    const frame = page.getByRole('img', { name: '変更範囲' });
+    await frame.waitFor();
+    const stage = await page.getByRole('img', { name: stageName }).boundingBox();
+    const box = await frame.boundingBox();
+    const scale = 64 / (stage?.width ?? 1);
+
+    return [
+        ((box?.x ?? 0) - (stage?.x ?? 0)) * scale,
+        ((box?.y ?? 0) - (stage?.y ?? 0)) * scale,
+        (box?.width ?? 0) * scale,
+        (box?.height ?? 0) * scale,
+    ];
+}
+
+// 期待する画素（x, y, 幅, 高さ）との、いちばん大きいずれ（画素）。確かめる側で ±1 画素までを許す（Math.abs は絶対値、Math.max(...配列) は、いちばん大きい値、map は 1 つずつ変える）。
+function gap(actual: number[], expected: number[]): number {
+    return Math.max(...expected.map((value, index) => Math.abs((actual[index] ?? 0) - value)));
+}
+
+// 準備: 範囲 r1（8,8 から 32×22 = 704 画素）を塗り、チェックポイント「塗った」を作る（チェックポイントどうしの比べ）。selectOption({ label }) は、見た目の名前で選ぶ。枠は、8・8・32・22 画素から ±1 画素までのずれを許す（toBeLessThanOrEqual は「以下」）。
 test('変更範囲が出る: paint fill で変えてチェックポイントを作ると、比べたとき変えた場所に枠が出る', async () => {
     const { page, served } = await open();
     await page.getByRole('img', { name: '現在の絵' }).waitFor();
@@ -142,21 +163,27 @@ test('変更範囲が出る: paint fill で変えてチェックポイントを�
     await page.getByRole('combobox', { name: '前' }).selectOption({ label: '下描き' });
     await page.getByRole('combobox', { name: '後ろ' }).selectOption({ label: '塗った' });
 
-    const frame = page.getByRole('img', { name: '変更範囲' });
-    await frame.waitFor();
     await page.getByText(/変更 704 画素/).waitFor();
-    const stage = await page.getByRole('img', { name: '後: 塗った' }).boundingBox();
-    const box = await frame.boundingBox();
-    const scale = 64 / (stage?.width ?? 1);
-    const pixels = [
-        ((box?.x ?? 0) - (stage?.x ?? 0)) * scale,
-        ((box?.y ?? 0) - (stage?.y ?? 0)) * scale,
-        (box?.width ?? 0) * scale,
-        (box?.height ?? 0) * scale,
-    ];
-    [8, 8, 32, 22].forEach((expected, index) =>
-        expect(Math.abs((pixels[index] ?? 0) - expected)).toBeLessThanOrEqual(1),
-    );
+    expect(gap(await framePixels(page, '後: 塗った'), [8, 8, 32, 22])).toBeLessThanOrEqual(1);
+});
+
+// 現在との比べ（チェックポイントを作らない）。ワイプの既定は、前が最新のチェックポイント（下描き）、後ろが現在。最初は同じ絵なので「変更なし」。r1 を塗った直後に 8,8 から 32×22 の枠が出て、開いたまま、別の範囲 r2（48,2 から 12×8 = 96 画素）を塗ると、枠が 2 つの変更を含む範囲（8,2 から 52×28）に替わり、数も 800 画素になる。
+test('現在との比較: paint fill の直後に枠が出て、開いたままもう一度塗ると、枠と数が新しくなる', async () => {
+    const { page, served } = await open();
+    await page.getByRole('button', { name: 'ワイプで比べる' }).click();
+    await page.getByText('変更なし').waitFor();
+
+    served.run('fill', '--region', 'r1', '--color', '#e0a23a');
+
+    await page.getByText(/変更 704 画素/).waitFor();
+    expect(gap(await framePixels(page, '後: 現在'), [8, 8, 32, 22])).toBeLessThanOrEqual(1);
+
+    served.run('region', 'add', '--polygon', '48,2 60,2 60,10 48,10', '--feather', '0');
+    served.run('fill', '--region', 'r2', '--color', '#c2487a');
+
+    await page.getByText(/変更 800 画素/).waitFor();
+    await expect.poll(async () => (await framePixels(page, '後: 現在'))[2]).toBeGreaterThan(40);
+    expect(gap(await framePixels(page, '後: 現在'), [8, 2, 52, 28])).toBeLessThanOrEqual(1);
 });
 
 // 止めたあと、paint serve が終わっていて（fetch が、つながらず失敗する）、一時フォルダも消えている。existsSync は、道があるか。rejects.toThrow('fetch failed') は、約束が失敗することを確かめる。
