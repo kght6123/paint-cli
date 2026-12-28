@@ -6,10 +6,14 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 // Child は、起動した別のプログラム（子のプロセス）。Stdio は、標準出力などのつなぎ方（piped は、こちらで読めるようにつなぐ、null は捨てる）。
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 // 画像の大きさ（2×2）。
 const SIZE: u32 = 2;
+
+// 大きい絵のサイズ（辺の画素数）。読み取りに時間がかかるようにして、書き込みと重なりやすくする。
+const LARGE: u32 = 400;
 
 // paint serve を動かしている間の入れ物。フォルダと、子のプロセスと、待ち受けのポートを持つ。
 // paint serve を動かしている間の入れ物。Drop で、必ず止めて、フォルダも消す。
@@ -30,22 +34,27 @@ impl Served {
     // 空のフォルダを作り、init して、paint serve --port 0 を起動する。最初の 1 行（JSON）から、OS が決めたポートを読む。
     // spawn で子のプロセスを起動し、標準出力の最初の 1 行（JSON）から、OS が選んだポートを読む。take() は、Option の中身を取り出して、元を None にする。
     fn start(label: &str, extra: &[&str]) -> Self {
-        Self::start_in(label, extra, false)
+        Self::start_in(label, extra, false, SIZE)
+    }
+
+    // 大きい絵（size×size）で履歴つき。重い読み取りを続けるテスト用。
+    fn start_sized(label: &str, size: u32) -> Self {
+        Self::start_in(label, &[], true, size)
     }
 
     // 履歴つき: 赤い 2×2 の絵を init し、範囲 r1（全面）を作って cp-0001（赤）、緑に塗って cp-0002（緑）を残してから起動する。
     fn start_with_history(label: &str) -> Self {
-        Self::start_in(label, &[], true)
+        Self::start_in(label, &[], true, SIZE)
     }
 
-    fn start_in(label: &str, extra: &[&str], history: bool) -> Self {
+    fn start_in(label: &str, extra: &[&str], history: bool, size: u32) -> Self {
         let dir = std::env::temp_dir().join(format!("paint-serve-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("作れません: {error}"));
-        write_png(&dir.join("in.png"));
+        write_png(&dir.join("in.png"), size);
         run_paint(&dir, &["init", "--from", "in.png"]);
         if history {
-            make_history(&dir);
+            make_history(&dir, size);
         }
         let mut child = spawn_serve(&dir, extra);
         let stdout = child
@@ -132,17 +141,11 @@ fn run_paint(dir: &Path, args: &[&str]) {
 }
 
 // 履歴を作る。範囲 r1 は画像の全面。
-fn make_history(dir: &Path) {
+fn make_history(dir: &Path, size: u32) {
+    let polygon = format!("0,0 {size},0 {size},{size} 0,{size}");
     run_paint(
         dir,
-        &[
-            "region",
-            "add",
-            "--polygon",
-            "0,0 2,0 2,2 0,2",
-            "--feather",
-            "0",
-        ],
+        &["region", "add", "--polygon", &polygon, "--feather", "0"],
     );
     run_paint(dir, &["checkpoint", "赤"]);
     run_paint(dir, &["fill", "--region", "r1", "--color", "#00ff00"]);
@@ -181,16 +184,16 @@ fn spawn_serve(dir: &Path, extra: &[&str]) -> Child {
 }
 
 // 見本の PNG（2×2、全部不透明）を作る。png クレートは、paint-cli のテスト用の依存。
-fn write_png(path: &Path) {
+fn write_png(path: &Path, size: u32) {
     let file = fs::File::create(path).unwrap_or_else(|error| panic!("作れません: {error}"));
-    let mut encoder = png::Encoder::new(file, SIZE, SIZE);
+    let mut encoder = png::Encoder::new(file, size, size);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder
         .write_header()
         .unwrap_or_else(|error| panic!("ヘッダを書けません: {error}"));
     writer
-        .write_image_data(&[255, 0, 0, 255].repeat(4))
+        .write_image_data(&[255, 0, 0, 255].repeat((size * size) as usize))
         .unwrap_or_else(|error| panic!("画素を書けません: {error}"));
 }
 
@@ -452,7 +455,7 @@ fn 起動の_1_行は_127_0_0_1_のアドレスと許可する_host_を出す() 
     let dir = std::env::temp_dir().join(format!("paint-serve-line-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("作れません: {error}"));
-    write_png(&dir.join("in.png"));
+    write_png(&dir.join("in.png"), SIZE);
     run_paint(&dir, &["init", "--from", "in.png"]);
     let mut child = spawn_serve(&dir, &["--allow-host", "paint.example.ts.net"]);
     let stdout = child.stdout.take();
@@ -481,7 +484,7 @@ fn host_を決める引数は無く_おかしな_allow_host_は引数エラー()
     let dir = std::env::temp_dir().join(format!("paint-serve-args-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("作れません: {error}"));
-    write_png(&dir.join("in.png"));
+    write_png(&dir.join("in.png"), SIZE);
     run_paint(&dir, &["init", "--from", "in.png"]);
 
     let codes: Vec<Option<i32>> = [
@@ -804,4 +807,92 @@ fn serve_中でも_paint_は書き込め_api_は新しい版を返す() {
 
     assert!(after["project_revision"].as_u64().unwrap_or(0) > before);
     assert_eq!(after["checkpoints"].as_array().map(Vec::len), Some(3));
+}
+
+// 1 つの読み取りの結果が、壊れていないかを調べる。壊れていれば理由を返す。絵は全面が単色（赤・緑・青のどれか）で、半端に書き換わった画像は混ざらない。
+fn broken_reason(path: &str, reply: &Reply, last_revision: &mut u64) -> Option<String> {
+    if reply.status != 200 {
+        return Some(format!("{path}: 状態 {}（{}）", reply.status, reply.text()));
+    }
+    if path.starts_with("/api/project") {
+        let revision = json_body(reply)["project_revision"].as_u64()?;
+        let older = revision < *last_revision;
+        *last_revision = revision;
+        return older.then(|| format!("{path}: 版が戻りました（{revision}）"));
+    }
+    let pixels = png_pixels(&reply.body);
+    let first = pixels.get(..4)?;
+    let solid = pixels.chunks(4).all(|pixel| pixel == first);
+    let known = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+        .iter()
+        .any(|color| color == first);
+
+    (path.starts_with("/api/image") && !(solid && known))
+        .then(|| format!("{path}: 半端な画素が混ざっています"))
+}
+
+// stop が立つまで、path を読み続ける。数と、壊れていた理由を返す。
+fn read_until_stopped(served: &Served, path: &str, stop: &AtomicBool) -> (usize, Vec<String>) {
+    let mut count = 0;
+    let mut problems = Vec::new();
+    let mut last_revision = 0;
+
+    while !stop.load(Ordering::Relaxed) {
+        let reply = served.get(path);
+        problems.extend(broken_reason(path, &reply, &mut last_revision));
+        count += 1;
+    }
+
+    (count, problems)
+}
+
+#[test]
+fn 重い読み取りを続けても_paint_fill_は終了コード_4_にならず_読み取りも壊れない() {
+    let served = Served::start_sized("lock-free", LARGE);
+    let stop = AtomicBool::new(false);
+    let paths = [
+        "/api/image?cp=current",
+        "/api/diff-image?from=cp-0001&to=cp-0002&kind=absdiff",
+        "/api/project",
+    ];
+    let mut codes = Vec::new();
+
+    let reads = std::thread::scope(|scope| {
+        let readers: Vec<_> = paths
+            .iter()
+            .map(|path| scope.spawn(|| read_until_stopped(&served, path, &stop)))
+            .collect();
+        for round in 0..30 {
+            let color = ["#00ff00", "#0000ff", "#ff0000"][round % 3];
+            let status = Command::new(env!("CARGO_BIN_EXE_paint"))
+                .args(["fill", "--region", "r1", "--color", color])
+                .current_dir(&served.dir)
+                .output()
+                .unwrap_or_else(|error| panic!("paint を起動できません: {error}"))
+                .status;
+            codes.push(status.code());
+        }
+        stop.store(true, Ordering::Relaxed);
+
+        readers
+            .into_iter()
+            .map(|reader| {
+                reader
+                    .join()
+                    .unwrap_or_else(|_| panic!("読み手が落ちました"))
+            })
+            .collect::<Vec<_>>()
+    });
+
+    assert!(
+        codes.iter().all(|code| *code == Some(0)),
+        "fill の終了コード: {codes:?}"
+    );
+    for ((count, problems), path) in reads.iter().zip(paths) {
+        assert!(problems.is_empty(), "{path}: {problems:?}");
+        assert!(
+            *count >= 5,
+            "{path}: 読み取りが {count} 回しか重ならなかった"
+        );
+    }
 }

@@ -1,7 +1,7 @@
 // paint serve の組み立て。プロジェクトがあるかを確かめ、paint-web のサーバーを開き、起動の 1 行を出して、受け付けを続ける。
 use crate::failure::Failure;
-// paint-cli は paint-infra も使ってよい（組み立てる場所）。FsReader は、.paint を読むだけで開く部品（共有ロックを取る）。FsViewer は、ロックを取らずに読むだけで開く部品（paint serve の閲覧用）。
-use paint_infra::fs_store::{FsReader, FsViewer};
+// paint-cli は paint-infra も使ってよい（組み立てる場所）。FsViewer は、.paint を、ロックを取らずに読むだけで開く部品（paint serve の閲覧用）。
+use paint_infra::fs_store::FsViewer;
 use paint_infra::png_codec::PngCodec;
 use paint_usecase::error::Error;
 // handler は、道ごとの返事を作る関数を組み立てる、paint-web の関数。paint-cli から使う。
@@ -19,8 +19,8 @@ pub fn run_serve(config: &Config) -> Result<(), Failure> {
     // プロジェクトが無いのに起動しないための確かめ。共有ロックは、確かめたらすぐ放す（リクエストのたびに短く取り直す）。
     // let () = は、値が () （何も無い）の結果を受ける書き方。? で失敗ならここで終える。確かめた結果の共有ロックは、ensure_project の中で放す。
     let () = ensure_project()?;
-    // 道ごとの返事を作る関数を、paint-web に組み立ててもらう。リクエストのたびに、.paint を読むだけで開き直す関数（FsReader::open）と、PNG の読み書き（PngCodec）を渡す。
-    let handler = handler(|| FsReader::open(Path::new(".")), PngCodec);
+    // 道ごとの返事を作る関数を、paint-web に組み立ててもらう。リクエストのたびに、.paint を読むだけで開き直す関数（FsViewer::open。ロックを取らないので、paint の書き込みと閲覧が邪魔し合わない）と、PNG の読み書き（PngCodec）を渡す。
+    let handler = handler(|| FsViewer::open(Path::new(".")), PngCodec);
     // map_err(|error| ...) は、失敗のときだけ別のエラー（paint の Error::Internal、終了コード 1）に変える。
     let server = Server::bind(config, handler)
         .map_err(|error| Error::Internal(format!("待ち受けられません: {error}")))?;
