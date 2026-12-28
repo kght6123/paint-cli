@@ -8,3 +8,12 @@
     --color-ink: #1f2328;
     --color-accent: #2f6fed;
 }
+
+/* 画面（閲覧）の暗い配色。絵が主役なので、背景は暗く、色の付いた面は少なくする。 */
+@theme {
+    --color-stage: #0e1014;
+    --color-panel: #171a20;
+    --color-edge: #2b303a;
+    --color-fg: #e8eaee;
+    --color-mute: #8f98a8;
+}
