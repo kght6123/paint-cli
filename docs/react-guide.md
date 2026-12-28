@@ -13,6 +13,12 @@
 7. **web/tests/lint-violations.test.ts:** 違反ファイルが全部赤になるかを確かめるテスト。`describe` / `test` / `expect`、`test.each`、`spawnSync`、`Record<K, V>`、`??`、`flatMap`、正規表現。
 8. **（修正 1 回目）web/lint/rules.ts と paint-plugin.ts の足した部分:** フォルダ自体の読み込み（`'../molecules'`）を止める `folderPattern`、`window.fetch` を止める `no-restricted-properties`（`flatMap`）、`import('react')` と `require` を止める自作ルール（`ImportExpression`、`CallExpression`、`schema` と `options`、`as` で型を見なす）。テストは `[code, text]` のタプルの表で、エラー文まで照合する（`?.`、`exec`）。
 9. **（修正 2 回目）web/lint/paint-plugin.ts の足した部分:** `import()` の中の式の無いテンプレート文字（`` import(`react`) ``）、`module.require` と `createRequire(...)(...)`、global の鎖（`window.navigator.sendBeacon`、`document.defaultView?.fetch`）、`const { fetch } = window`（`ObjectPattern`）を止める自作ルール `no-global-api`。AST の型は `ESTree`、鎖をたどる再帰、`new Set` と `.has`、`window['fetch']` の `Literal`。
+10. **（その2）web/checks/files.mts、no-js.mts、no-suppress.mts、stories.mts:** 自作の検査。`readdirSync`、`new Set`、再帰（自分を呼ぶ関数）、`flatMap`、正規表現（`\.`、`(a|b)`、`$`）、`filter` / `map`、`find`、`?:`、引数の既定値。
+11. **（その2）web/checks/run.mts:** 検査の入口。`process.argv`、タプルの型、分割代入（`([name, check]) =>`）、`process.exitCode`。
+12. **（その2）web/checks/component-order.mts:** 部品の中の順番と `let x;` の禁止。`import ts from 'typescript'`（構文木）、`as const`、`type` と `readonly`、ユニオン型（`A | undefined`）、型ガード（`ts.isXxx`）、`?.`、`let`、`slice` / `findIndex` / `forEach`、ビット演算 `&`、`void 式`。
+13. **（その2）web/check.sh、web/tests/tree.ts、checks.test.ts、order.test.ts、pipeline.test.ts:** 段ごとの入口（bash の `case`、配列、`"${command[@]}"`）と、わざと違反した木を一時フォルダに作って検査するテスト。`afterEach`、`Record`、`test.each`、`spawnSync`、`matchAll`。
+14. **（その2・修正 1 回目）web/checks/files.mts、no-js.mts、no-suppress.mts、stories.mts、component-order.mts の足した部分:** 除外するフォルダの絞り込み（`SKIPPED_ANYWHERE` と `SKIPPED_AT_TOP`）、正規表現の `i`（大文字小文字を区別しない）、シンボリックリンクを名前だけ見る（`isSymbolicLink`）、ストーリーの中身の確認（`(?!default\b)` は「あとが default ではない」）、1 つの文に並ぶ宣言（`some`）、`export default` と `memo(...)` で包んだ部品（`ts.isExportAssignment`、`unwrap`）。テストは `symlinkSync` でリンクを作る。
+15. **（その2・修正 2 回目）web/checks/component-order.mts、stories.mts、no-suppress.mts の足した部分:** `unwrap` が自分を呼んで、`memo(forwardRef(...))` の二重の包みをほどく（再帰）。ストーリーの名前つき export は、`(const|let|function|async\s+function|class)` の正規表現で、値の export だけを数える（`export type`・`export {}`・`export * from` は数えない）。`.TS`・`.Tsx` のような大文字の拡張子は、正規表現の `i` で見る。
 
 ## よく出てくる記号
 
@@ -32,12 +38,24 @@
 | `<Foo bar="x" />` | JSX。部品 `Foo` を、`bar` を渡して置く |
 | `className="p-6 text-ink"` | Tailwind のクラスを空白で並べる（`p-6` は余白、`text-ink` は文字色） |
 
+| `a \|\| b` / `a && b` | 「または」「かつ」。`&&` は、左が偽なら右を見ない |
+| `a === undefined` | `undefined`（値が無い）かを調べる。`a?.b` は、a が無ければ b を読まず `undefined` |
+| `(x: number) => string` | 関数の型。数を受け取り、文を返す |
+| `A \| B`（型） | ユニオン型。A か B のどちらか |
+| `/正規表現/.test(文)` | 文が正規表現に合うか。`^` 先頭、`$` 終わり、`.+` 1 文字以上 |
+
 DB を触るコードは、この PR にはありません。
 
 ## 仕様として決めたこと
 - **同じ段どうしの読み込みは止めない。** `./Other` も `../atoms/Other`（atoms の中から）も通る。`no-restricted-imports` のパターンでは、`./Other` と `../atoms/Other` を見分けられず、片方だけ止めると書き方で結果が変わってしまうため、そろえた。止めるのは「自分より上の段」だけ（`web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx`）。
 - **`import()` は、Oxlint の `no-restricted-imports` が段・API・名前を指定しない path を止める。** `importNames` つきの path（`react`、`react-dom`）の `import('react')` と、`require` だけは自作ルール `paint/no-dynamic-import` で止める。
 - **環境変数 `PAINT_LINT_VIOLATIONS=1` は、違反ファイルのテストだけが付ける。** 付けたまま `vp check` を動かすと、型の検査が切れて型の誤りを見逃す（確認済み）。`check.sh` と CI では付けない。
+
+## 自作の検査（その2）で決めたこと
+- **ストーリーが要る部品:** `web/src/components/{atoms,molecules,organisms,templates}/` と `web/src/pages/` の `.tsx`。`.stories.tsx`・`.test.tsx`・`web/tests/` の中は要らない（`web/src/components/atoms/tests/` のような、ほかの場所の `tests/` は、ふつうのフォルダとして見る）。`hooks/` と `main.tsx` も要らない。ストーリーの中身は、`export default` と、名前つきの値の `export`（`const`・`let`・`function`・`class`）が 1 つ以上要る（空のファイルは赤。`export type`・`export {}`・`export * from` は数えない）。
+- **文字検索の対象:** リポジトリ全体の `.ts .tsx .mts .cts`。`web/tests/violations/`（わざと違反した見本）だけ見ない。止める文字は `oxlint-disable`・`eslint-disable`・`@ts-ignore`・`@ts-nocheck`・`@ts-expect-error`。JS のファイルの拡張子と、検査する `.ts` などの拡張子は、大文字小文字を区別せず（`.JS`・`.Tsx` も）、名前が JS のシンボリックリンクも見つける。`node_modules` と `.git` はどこでも、`target` と `dist` はリポジトリの一番上と `web/` の直下だけ見ない。自作の検査のソースは、止める文字を2つに割って書き、自分を見つけないようにしている。
+- **部品の順番の検査（最小）:** 大文字で始まる関数で、中に JSX があるものを部品とみなす（`function`・`const 名前 = 関数`・`export default` の無名の関数・`memo(...)`／`forwardRef(...)` で包んだもの。二重の包みも）。1 つの文に宣言が並ぶ `const a = 1, b = useX();` も、どれかがフックならフックとして見る。本体の `const` と `function` を「フックの呼び出し → ほかの値 → 関数」に分け、後ろの種類のあとに前の種類が来たら赤。`return` より後ろの文も赤。`let x;`（値なしの let）は、`web/` の `src`・`lint`・`checks` の全部の `.ts .tsx .mts` で赤。
+- **`./check.sh` の web の段:** `web/check.sh <fmt|lint|own|unit>` を、書式・静的解析・自作チェック・ユニットの各段で呼ぶ。Node の準備が無ければ、警告して飛ばさず失敗にする。
 
 ## JSON と、わざと違反したファイル
 - `web/package.json`、`web/tsconfig.json`、`web/package-lock.json` は JSON でコメントを書けないので、説明を付けていません。`package.json` の `overrides` は、`vite` を Vite Plus が作った版に差し替える設定（`npm:...@版`）です。`tsconfig.json` の `strict: true` は型の検査を厳しくする設定、`allowJs: false` は JS のファイルを読ませない設定です。

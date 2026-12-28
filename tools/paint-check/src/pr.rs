@@ -25,6 +25,8 @@ const DEPENDENCY_TABLES: [&str; 5] = [
     "build_dependencies",
 ];
 const MAX_ADDED_LINES: usize = 300;
+// // で始まる行をコメントとして数えないファイルの拡張子。ほかのファイルは # で始まる行をコメントとする。
+const SLASH_COMMENT_EXTENSIONS: [&str; 5] = [".rs", ".ts", ".tsx", ".mts", ".cts"];
 
 // 見つけたもの1件。message は説明、label は通すために人が付けるラベル名。'static は、プログラムの最後まで生きる文字（直接書いた文字）。
 pub struct Finding {
@@ -467,11 +469,18 @@ fn inline_test_ranges(git: &Git, path: &str) -> Vec<(usize, usize)> {
     finder.ranges
 }
 
-// 数える行か。tests/ と docs/・Cargo.lock・.md・.json のファイルは数えない。空行と、コメントだけの行（.rs は //、ほかは #）も数えない。
+// 数える行か。tests/ と docs/・Cargo.lock・.md・.json のファイルは数えない。空行と、コメントだけの行（.rs と TypeScript（.ts .tsx .mts .cts）は //、ほかは #）も数えない。
 // #[cfg(test)] が付いた項目の中の行は、count_added が先に外す（ここでは見ない）。#[test] だけが付いた関数は、本体と見分けられないので数える。
 fn is_counted(path: &str, text: &str) -> bool {
     let trimmed = text.trim();
-    let comment = if path.ends_with(".rs") { "//" } else { "#" };
+    let comment = if SLASH_COMMENT_EXTENSIONS
+        .iter()
+        .any(|extension| path.ends_with(extension))
+    {
+        "//"
+    } else {
+        "#"
+    };
     let skipped_path = path.starts_with("tests/")
         || path.contains("/tests/")
         || path.starts_with("docs/")

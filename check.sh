@@ -30,18 +30,37 @@ step() {
 step "書式（cargo fmt --check）"
 cargo fmt --check
 
+# web/check.sh は、web/ の検査を段ごとに流す入口。Node の準備が無ければ、警告して飛ばさず、失敗にする（node_modules が無ければ npm ci の案内を出す）。
+# 違反ファイルのテスト用の環境変数（PAINT_LINT_VIOLATIONS）は付けない。付けると、型の検査が切れる。
+# vp fmt --check は、web/ の書式の検査。
+step "書式（web: vp fmt --check）"
+bash web/check.sh fmt
+
 # clippy は、書き方の検査。-D warnings は、警告もエラーにする。
 step "静的解析（cargo clippy）"
 cargo clippy --all-targets -- -D warnings
+
+# vp check は、web/ の静的解析（Oxlint と型の検査。警告も失敗にする）。
+step "静的解析（web: vp check）"
+bash web/check.sh lint
 
 # 自作チェックは、静的解析の一部として、clippy の直後に流す（ハーネス設計 §4 の「書式 → 静的解析 → ユニット → ゴールデン」の静的解析に含める）。
 # 自作の検査（tools/paint-check）。宣言の順番・日本語のテスト名・抜け道（#[allow] など）を見る。
 step "自作チェック（順番・日本語名・抜け道）"
 cargo run -q -p paint-check
 
+# web/ の自作の検査（checks/）。JS のファイル、検査を黙らせるコメント、部品のストーリー、部品の中の順番。
+step "自作チェック（web: .js・黙らせるコメント・ストーリー・順番）"
+bash web/check.sh own
+
 step "ユニットテスト（cargo test）"
 cargo test
 
+# web/ のユニットテスト（Vitest）。自作の検査と、Oxlint の違反ファイルのテストも、ここで流れる。
+step "ユニットテスト（web: vitest）"
+bash web/check.sh unit
+
+# E2E と Storybook の撮影は CI だけで流す（手元の1分以内を保つため。まだ無い）。
 # ゴールデン画像（まだ無い）。tests/golden/ ができたら、ユニットのあとのここに足す（ハーネス設計の順番: 書式 → 静的解析 → ユニット → ゴールデン画像）。
 # SECONDS は、このスクリプトが動き始めてからの経過秒（bash の変数）。1分以内の目安を保てているか見る。
 echo "==> すべて通りました（${SECONDS} 秒）"
