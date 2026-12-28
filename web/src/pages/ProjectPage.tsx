@@ -77,6 +77,7 @@ function DiffNote({ diffs, from, to, revision }: DiffProps) {
 }
 
 // 枠と説明を作る。現在（current）との比較も、チェックポイントどうしと同じ道（/api/diff）で読む。返すのは { overlay, note } のオブジェクトで、WipeView が {...diffParts(...)} と、ComparePanel の props に広げて渡す。<DiffFrame ... /> は、部品を置く。
+// props は、DiffProps の項目をまとめて受け取る引数。{...props} は、その項目を全部、部品の props として渡す（JSX のスプレッド）。
 function diffParts(props: DiffProps) {
     return { overlay: <DiffFrame {...props} />, note: <DiffNote {...props} /> };
 }

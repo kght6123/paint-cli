@@ -158,6 +158,7 @@ describe('createDiffLoader（やり尽くしたあとの読み直し）', () => 
 });
 
 // 現在（current）を含む比べは、現在の絵が変わるたびに結果が変わる。読み込みの組に、プロジェクトの版（project_revision）を足して区別する。チェックポイントどうしは、版が変わっても同じ結果。
+// vi.fn は、呼ばれた回数と引数を覚える偽の関数。toHaveBeenCalledTimes(n) は「n 回呼ばれた」、toHaveBeenNthCalledWith(n, ...) は「n 回目の引数が、これ」の確かめ。
 describe('createDiffLoader（現在との比較は版で読み直す）', () => {
     test('現在を含む組は、版が変わると新しく取得し、同じ版なら取得を使い回す', async () => {
         const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
@@ -182,6 +183,7 @@ describe('createDiffLoader（現在との比較は版で読み直す）', () => 
         expect(fetchDiff).toHaveBeenCalledTimes(1);
     });
 
+    // { ...diff, changed_pixels: 9 } は、diff の項目を全部写して、changed_pixels だけ 9 に替えた新しいオブジェクト（スプレッド構文）。vi.waitFor(() => expect(...)) は、確かめが通るまで繰り返し待つ。
     test('新しい版の結果が届くまでは前の結果を見せ続け、届いたら替えて知らせる', async () => {
         const next: DiffInfo = { ...diff, changed_pixels: 9 };
         const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => {
