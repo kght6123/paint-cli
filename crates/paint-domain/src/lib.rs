@@ -6,6 +6,7 @@ pub mod diff;
 pub mod fill;
 pub mod hash;
 pub mod image;
+pub mod orient;
 pub mod patch;
 pub mod pick;
 pub mod region;

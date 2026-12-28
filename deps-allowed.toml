@@ -20,7 +20,9 @@ external = ["blake3", "libm"]
 [paint-infra]
 internal = ["paint-usecase"]
 # png は PNG の読み書き、serde_json は project.json と log.ndjson の JSON のために入れた。
-external = ["png", "serde_json"]
+# zune-jpeg は paint init --from の JPEG を読むために入れた（復号だけ。default-features = false で CPU 別の高速化は切ってある）。
+# zune-jpeg につられて入る推移的な依存: zune-core だけ（zune-jpeg が使う共通部品。log と serde は、付けない機能の中なので入らない）。人が確認してから足す。
+external = ["png", "serde_json", "zune-jpeg"]
 
 [paint-usecase]
 internal = ["paint-domain"]

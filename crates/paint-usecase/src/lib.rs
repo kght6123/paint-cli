@@ -40,6 +40,8 @@ pub use paint_domain::image::{Image, ImageError, MAX_BYTES};
 // view の引数の型も、paint-cli が domain に直接つながらないように、ここから出す。
 // patch external の貼る長方形（Place）も、同じ理由でここから出す。
 // 外部の画像の大きさの上限（復号後の画素列、バイト）も、paint-cli と paint-infra が読み込みの上限に使うので、ここから出す。
+// EXIF の向き（Orientation）の型も、paint-infra が JPEG を読むときに使うので、ここから出す。
+pub use paint_domain::orient::Orientation;
 pub use paint_domain::patch::{MAX_EXTERNAL_BYTES, Place};
 pub use paint_domain::pick::Picked;
 // region の引数の型（点と範囲）も、同じ理由でここから出す。
