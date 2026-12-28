@@ -1,6 +1,8 @@
 // 待ち受け。127.0.0.1 の 1 か所だけ（--host は無い）。接続ごとに 1 スレッドで、同時の接続の数に上限を置く。
 use crate::guard::Guard;
-use crate::http::{ReadFailure, Request, Response, Stream, finish, read_request, write_response};
+use crate::http::{
+    ReadFailure, Request, Response, Stream, finish, finish_now, read_request, write_response,
+};
 use std::io;
 // Ipv4Addr は IPv4 のアドレス（127.0.0.1 など）、SocketAddr は「アドレス + ポート」、TcpListener は、接続を待ち受ける道具。
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -208,12 +210,13 @@ fn wake(addr: SocketAddr) {
 
 // 満杯のときの返事。受け付けのスレッドを止めないよう、書く時間は短くする。
 // mut stream: TcpStream は、持ち主ごと受け取り、中身を変える（書く）。関数の最後で捨てられ、接続が閉じる。
+// finish_now は、待たない後始末（http.rs）。受け付けのスレッドは、503 を書いたら、相手が閉じるのを待たずに戻る。
 fn reject_busy(mut stream: TcpStream) {
     let response = Response::error(503, "busy", "接続が多すぎます。少し待ってからもう一度");
     // set_write_timeout は、書く待ち時間を決める。1 秒で書けなければ、受け付けのスレッドを止めずに諦める。
     let timeout = stream.set_write_timeout(Some(Duration::from_secs(1)));
     if timeout.is_ok() && write_response(&mut stream, &response, false).is_ok() {
-        finish(&mut stream);
+        finish_now(&mut stream);
     }
 }
 
@@ -428,5 +431,44 @@ mod tests {
 
         assert!(busy.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
         assert!(again.starts_with("HTTP/1.1 200 OK\r\n"));
+    }
+
+    #[test]
+    // 503 を返した相手が接続を開けたままでも、受け付けのスレッドは止まらず、次の接続にすぐ 503 を返す。
+    // let mut first = [0_u8; 12] は、先頭の 12 バイト（HTTP/1.1 503）だけ読む入れ物。first は drop せずに、最後まで開けたままにする。
+    fn 満杯の_503_のあとで相手が開けたままでも_受け付けは止まらない() {
+        let running = Running::start(&[]);
+        let idle: Vec<TcpStream> = (0..MAX_CONNECTIONS)
+            .map(|_| TcpStream::connect(("127.0.0.1", running.port)).expect("つながるはず"))
+            .collect();
+        let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", running.port);
+        // String::new() は空の文字。warm は、受け付けが満杯を数え終わったことを確かめる試し打ち。
+        let mut warm = String::new();
+        let start = Instant::now();
+        while !warm.starts_with("HTTP/1.1 503") && start.elapsed() < Duration::from_secs(5) {
+            warm = running.send(&request);
+        }
+        let mut open = TcpStream::connect(("127.0.0.1", running.port)).expect("つながるはず");
+        open.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("決められるはず");
+        open.write_all(request.as_bytes()).expect("送れるはず");
+        let mut first = [0_u8; 12];
+        // read_exact は、入れ物がいっぱいになるまで読む。足りなければ失敗（expect で止まる）。
+        open.read_exact(&mut first).expect("503 が届くはず");
+
+        let started = Instant::now();
+        let next = running.send(&request);
+        // elapsed() は、started からの経過の時間（Duration）。
+        let waited = started.elapsed();
+
+        assert_eq!(&first, b"HTTP/1.1 503");
+        assert!(next.starts_with("HTTP/1.1 503"));
+        assert!(
+            // Duration どうしは < で比べられる。次の行の {waited:?} は、Debug の形で出す。
+            waited < Duration::from_millis(500),
+            "待たされた: {waited:?}"
+        );
+        drop(open);
+        drop(idle);
     }
 }

@@ -174,8 +174,10 @@ fn reference(pixels: &[u8]) -> ImageRef {
 // GET のリクエストを作るテスト用の関数。
 pub fn get(path: &str, query: &str) -> Request {
     Request {
+        fetch_sites: Vec::new(),
         hosts: vec!["127.0.0.1:1".to_string()],
         method: "GET".to_string(),
+        origins: Vec::new(),
         path: path.to_string(),
         query: query.to_string(),
     }
