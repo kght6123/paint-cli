@@ -106,6 +106,7 @@ export const Readable: Story = {
 };
 
 // 測っている途中で例外が出ても、一時的に足した目印のクラスと <style> が残らない（あとの見本の見た目を壊さない）。
+// expect(() => 式).toThrow('文') は、関数を動かして、例外が出て、メッセージがその文を含むことを確かめる。() => { throw new Error(...) } は、呼ぶと必ず例外を投げる関数。querySelectorAll('style').length は、<style> 要素の数。
 export const Cleanup: Story = {
     name: '測る途中で例外が出ても、目印のクラスと一時的な style が残らない',
     play: async ({ canvasElement }) => {

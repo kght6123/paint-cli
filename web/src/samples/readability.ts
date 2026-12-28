@@ -51,6 +51,7 @@ export function readability(element: HTMLElement): { text: Rgb; background: Rgb;
 export function readabilityIn(
     element: HTMLElement,
     state: 'hover' | 'focus-visible',
+    // measure は、測る関数を受ける引数。(target: HTMLElement) => X は、「要素を受けて X を返す関数」の型。ReturnType<typeof readability> は、readability の戻り値の型をそのまま使う。= readability は、渡されなければ readability を使う（引数の既定値。テストが、例外を投げる関数に差し替える）。
     measure: (target: HTMLElement) => ReturnType<typeof readability> = readability,
 ) {
     const marker = `paint-state-${state}`;
@@ -62,10 +63,12 @@ export function readabilityIn(
         .filter((text) => text.includes(`:${state}`))
         .map((text) => text.replaceAll(`:${state}`, `.${marker}`))
         .join('\n');
+    // try { ... } finally { ... } は、try の中で例外が出ても、return しても、最後に finally の中を必ず動かす。目印のクラスと style を、どんなときも外す。
     try {
         document.head.append(style);
         element.classList.add(marker);
 
+        // return は、finally を動かしてから、値を返す。
         return measure(element);
     } finally {
         element.classList.remove(marker);

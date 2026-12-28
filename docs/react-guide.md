@@ -131,3 +131,4 @@ DB を触るコードは、この PR にはありません。
 ## JSON と、わざと違反したファイル
 - `web/package.json`、`web/tsconfig.json`、`web/package-lock.json` は JSON でコメントを書けないので、説明を付けていません。`package.json` の `overrides` は、`vite` を Vite Plus が作った版に差し替える設定（`npm:...@版`）です。`tsconfig.json` の `strict: true` は型の検査を厳しくする設定、`allowJs: false` は JS のファイルを読ませない設定です。
 - `web/tests/violations/` の97 個のファイルは、禁止の書き方をわざと 1 つずつ書いた見本です。説明は付けていません（1 ファイル 3 行ほどで、`ok/` の下は通ってよい見本）。普段の `vp check` では検査されず、`web/tests/lint-violations.test.ts` だけが読みます。
+41. **後片付けは `try / finally`（web/src/samples/readability.ts の `readabilityIn`、Button.stories.tsx の `Cleanup`）:** 一時的に足した目印のクラスと `<style>` は、`try { ... return measure(element); } finally { classList.remove(...); style.remove(); }` で、測る途中で例外が出ても必ず外す（`finally` は、`return` のあとにも動く）。測る関数は引数 `measure`（既定は `readability`。`ReturnType<typeof readability>` で戻り値の型をそろえる）で差し替えられるので、ストーリーが、例外を投げる関数を渡して、`expect(() => ...).toThrow(...)` と、クラスと `<style>` の数が元のままなことを確かめる。
