@@ -221,6 +221,7 @@ mod tests {
     }
 
     // 目印も版も読めない偽物の監視（project.json が壊れている、など）。
+    // 中身の無い構造体。約束（ProjectWatcher）を満たすためだけの偽物で、どの関数も Err を返す。
     struct Broken;
 
     impl ProjectWatcher for Broken {
@@ -381,6 +382,7 @@ mod tests {
 
     #[test]
     // 最初の目印と版を読めないときは、200 の見出しだけ送って黙るのではなく、見出しを書く前に 500 の JSON を返す（内部の事情は出さない）。
+    // handle は、/api/events なら stream を呼び、失敗（Err）を error_response で JSON にして返す。from_slice は、バイトの並びを JSON の値にする。value["error"]["kind"] は、JSON の入れ子の値を取り出す。
     fn 最初の目印か版が読めなければ_500_の_json_で流れを始めない() {
         let events = Events::new(Arc::new(Broken));
         let open = || Ok::<MemorySource, Error>(MemorySource::sample());
