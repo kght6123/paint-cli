@@ -88,6 +88,10 @@ export const Readable: Story = {
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
 
+        await expect(
+            window.matchMedia('(hover: hover)').matches,
+            'テストのブラウザが (hover: hover) に合いません。Tailwind の hover: は、この media の中だけで効くので、測っても hover の規則が当たらず、空振りになります',
+        ).toBe(true);
         for (const name of ['主', '副']) {
             const button = canvas.getByRole('button', { name });
             for (const state of ['hover', 'focus-visible'] as const) {

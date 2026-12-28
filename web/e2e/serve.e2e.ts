@@ -217,6 +217,12 @@ test('ボタンの hover: 本物のマウスを載せても、拡大の操作の
     const { page } = await open();
     await page.getByRole('img', { name: '現在の絵' }).waitFor();
 
+    // Tailwind の hover: は (hover: hover) の media の中だけで効く。この media に合わないブラウザでは、hover の規則が当たらず、測っても空振りになるので、先に確かめる。
+    expect({
+        'hover が使える画面（(hover: hover)）': await page.evaluate(() => window.matchMedia('(hover: hover)').matches),
+    }).toEqual({
+        'hover が使える画面（(hover: hover)）': true,
+    });
     const unreadable: string[] = [];
     for (const name of ['縮小', '拡大', '等倍', '画面に合わせる']) {
         const button = page.getByRole('button', { name });
