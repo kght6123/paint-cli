@@ -1,12 +1,7 @@
 import type { CompareOption } from '../../hooks/wipe.ts';
 
 // label は欄の名前、value は選んでいる id、options は選択肢、onChange は、選び直したとき id を渡して呼ぶ関数。
-type Props = {
-    label: string;
-    value: string;
-    options: readonly CompareOption[];
-    onChange: (id: string) => void;
-};
+type Props = { label: string; value: string; options: readonly CompareOption[]; onChange: (id: string) => void };
 
 /** チェックポイントを 1 つ選ぶ欄（ラベルつき） */
 // <label> は、文字と入力欄を結ぶ要素。flex は横並び、items-center は縦の中央、gap-2 は子の隙間、text-sm は小さめの文字、text-mute は控えめな色。
