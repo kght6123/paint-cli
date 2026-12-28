@@ -4,6 +4,7 @@ use crate::failure::Failure;
 use paint_infra::diffs::diff_json;
 use paint_infra::fs_io::{is_inside, read_file_limited, write_atomic};
 use paint_infra::fs_store::{FsReader, FsStore};
+use paint_infra::input_codec::InputCodec;
 use paint_infra::png_codec::PngCodec;
 use paint_infra::views::view_json;
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
@@ -47,15 +48,15 @@ fn max_input_bytes() -> u64 {
     u64::try_from(MAX_BYTES).unwrap_or(u64::MAX)
 }
 
-/// paint init --from <PNG>: PNG を読んで、いまのフォルダに .paint/ を作る。
+/// paint init --from <PNG か JPG>: 画像を読んで（JPG は EXIF の向きを反映して）、いまのフォルダに .paint/ を作る。
 /// # Errors
-/// 入力が無い（3）、PNG として読めない（2）、すでに .paint がある（4）、保存に失敗（1）。
-// 順番は、入力を読む → PNG を読む → 保存を組み立てる（一時フォルダ）→ 確定（.paint）。入力の失敗では何も作らず、保存の途中の失敗でも .paint は残らない。
+/// 入力が無い（3）、PNG・JPG として読めない・JPG の EXIF が壊れている・CMYK など対応していない JPG（2）、すでに .paint がある（4）、保存に失敗（1）。
+// 順番は、入力を読む → 画像として読む → 保存を組み立てる（一時フォルダ）→ 確定（.paint）。入力の失敗では何も作らず、保存の途中の失敗でも .paint は残らない。
 pub fn run_init(from: &Path) -> Result<(), Failure> {
     // ? は、Err ならその場で返す。エラーは From で Failure に変わる。
     let bytes = read_file_limited(from, max_input_bytes())?;
-    // PngCodec は中身の無い型。PngCodec.decode(...) で、そのまま呼べる。
-    let image = PngCodec.decode(&bytes)?;
+    // 形式は拡張子ではなく先頭のバイトで見分ける。InputCodec は中身の無い型で、そのまま呼べる。
+    let image = InputCodec.decode(&bytes)?;
     // Path::new(".") は、いまのフォルダ。すでに .paint があれば、ここで競合（終了コード4）になる。この時点では一時フォルダに組み立てるだけで、確定は init の最後（commit）。
     let mut store = FsStore::create(Path::new("."))?;
 

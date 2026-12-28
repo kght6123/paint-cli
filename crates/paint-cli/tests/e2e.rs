@@ -541,6 +541,173 @@ fn 透明な画素の色と半透明の画素の色は黒く変わらず_straigh
     assert_eq!(&blob[..8], &[255, 255, 255, 0, 250, 240, 230, 1]);
 }
 
+// テスト用の最小の JPEG を、バイト列から組み立てる（実在の絵は使わない）。8×8 のブロックごとに 1 色だけ持つ。成分は components 個、幅は width 画素、高さは 8 画素。scan は、画素の本体（圧縮したバイト列）。
+// exif が Some(v) なら、向き v の EXIF（APP1）を SOI の直後に入れる。
+// u8 は 0〜255 の整数。Option<u8> は、向きがある（Some(v)）か無い（None）か。
+fn jpeg_bytes(components: u8, width: u8, scan: &[u8], exif: Option<u8>) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8];
+    // if let 形 = 値 { } は、形が合うときだけ中身を取り出して実行する。
+    if let Some(value) = exif {
+        // Exif の印、II（小さい順）、42、IFD の場所 8、項目 1 つ（Orientation=0x0112、SHORT=3、数 1、値）、次の IFD なし。
+        // [a, b, c].concat() で、バイト列を 1 つにつなぐ。.as_slice() は、配列を借りたスライスにする。
+        let body = [
+            b"Exif\0\0II".as_slice(),
+            &[
+                42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, value, 0, 0, 0,
+            ],
+            &[0, 0, 0, 0],
+        ]
+        .concat();
+        out.extend([0xFF, 0xE1, 0, u8::try_from(body.len() + 2).unwrap_or(0)]);
+        out.extend(body);
+    }
+    // 量子化の表（すべて 1）。
+    out.extend([0xFF, 0xDB, 0, 0x43, 0]);
+    out.extend([1; 64]);
+    // フレームの見出し（8 ビット、高さ 8、幅、成分ごとに 番号・1×1・量子化の表 0）。
+    out.extend([
+        0xFF,
+        0xC0,
+        0,
+        8 + 3 * components,
+        8,
+        0,
+        8,
+        0,
+        width,
+        components,
+    ]);
+    for id in 1..=components {
+        out.extend([id, 0x11, 0]);
+    }
+    // ハフマンの表。DC は標準の表、AC は「ブロックの終わり」だけ。
+    out.extend([
+        0xFF, 0xC4, 0, 0x1F, 0x00, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    // 0..12 は 0 から 11 の範囲。extend は、範囲の値を後ろに足す。
+    out.extend(0..12);
+    out.extend([
+        0xFF, 0xC4, 0, 0x14, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    // スキャンの見出し。
+    out.extend([0xFF, 0xDA, 0, 6 + 2 * components, components]);
+    for id in 1..=components {
+        out.extend([id, 0]);
+    }
+    out.extend([0, 63, 0]);
+    out.extend(scan);
+    out.extend([0xFF, 0xD9]);
+    out
+}
+
+// 16×8 の灰色の JPEG。左のブロックは 40、右のブロックは 200。
+// &[0xFE, ...] は、圧縮した画素のバイト列（左のブロックが 40、右のブロックが 200）。
+fn gray_jpeg(exif: Option<u8>) -> Vec<u8> {
+    jpeg_bytes(1, 16, &[0xFE, 0x4F, 0xDF, 0xEA, 0x00], exif)
+}
+
+// 8×8 の 4 成分（CMYK）の JPEG。
+fn cmyk_jpeg() -> Vec<u8> {
+    jpeg_bytes(
+        4,
+        8,
+        &[0xFE, 0x13, 0xDF, 0xC4, 0xFB, 0xF8, 0xEF, 0x7F, 0x27, 0xEF],
+        None,
+    )
+}
+
+// init のあと、blob（RGBA）の、(x, y) の画素の赤の値と、出力の幅と高さを返す。
+// 戻り値の (u8, u64, u64) は、(赤の値, 幅, 高さ) の組。
+fn blob_red(dir: &Workdir, output: &Output, x: usize, y: usize) -> (u8, u64, u64) {
+    let blob = fs::read(blob_path(dir, output))
+        .unwrap_or_else(|error| panic!("blob を読めません: {error}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: Value = serde_json::from_str(stdout.trim_end())
+        .unwrap_or_else(|error| panic!("標準出力は JSON ではありません: {error}: {stdout}"));
+    let width = value["width"].as_u64().unwrap_or_default();
+    let height = value["height"].as_u64().unwrap_or_default();
+    let index = (y * usize::try_from(width).unwrap_or(0) + x) * 4;
+    (blob[index], width, height)
+}
+
+#[test]
+// assert_eq! で組ごと比べる。(40, 16, 8) は (赤, 幅, 高さ)。
+fn jpeg_は向きが無ければそのままの画素で確定する() {
+    let dir = Workdir::new("init_jpeg");
+    fs::write(dir.file("in.jpeg"), gray_jpeg(None)).expect("書ける");
+
+    let output = dir.paint(&["init", "--from", "in.jpeg"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(blob_red(&dir, &output, 0, 0), (40, 16, 8));
+    assert_eq!(blob_red(&dir, &output, 15, 7), (200, 16, 8));
+}
+
+#[test]
+fn jpeg_の_exif_の向きを反映してから確定する() {
+    // 向き 6（時計回りに 90 度）なら、左のブロックが上になる。向き 8（反時計回りに 90 度）なら、右のブロックが上になる。
+    // 3 つの値の組を並べた配列を、順に取り出す。format! で、向きごとに違う名前の一時フォルダを作る。
+    for (orientation, top, bottom) in [(6, 40, 200), (8, 200, 40)] {
+        let dir = Workdir::new(&format!("init_jpeg_exif_{orientation}"));
+        fs::write(dir.file("in.jpg"), gray_jpeg(Some(orientation))).expect("書ける");
+
+        let output = dir.paint(&["init", "--from", "in.jpg"]);
+
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            blob_red(&dir, &output, 0, 0),
+            (top, 8, 16),
+            "向き {orientation}"
+        );
+        assert_eq!(
+            blob_red(&dir, &output, 7, 15),
+            (bottom, 8, 16),
+            "向き {orientation}"
+        );
+    }
+}
+
+#[test]
+fn 形式は拡張子ではなく先頭のバイトで見分ける() {
+    let dir = Workdir::new("init_magic");
+    fs::write(dir.file("a.png"), gray_jpeg(None)).expect("書ける");
+
+    let jpeg_named_png = dir.paint(&["init", "--from", "a.png"]);
+    let png_named_jpg = Workdir::new("init_magic_png");
+    write_png(&png_named_jpg.file("b.jpg"), &sample_pixels());
+    let png_output = png_named_jpg.paint(&["init", "--from", "b.jpg"]);
+
+    assert_eq!(jpeg_named_png.status.code(), Some(0));
+    assert_eq!(blob_red(&dir, &jpeg_named_png, 0, 0), (40, 16, 8));
+    assert_eq!(png_output.status.code(), Some(0));
+    let blob = fs::read(blob_path(&png_named_jpg, &png_output)).expect("blob がある");
+    assert_eq!(blob, sample_pixels());
+}
+
+#[test]
+fn 壊れた_exif_の_jpeg_は終了コード2で_paint_も作らない() {
+    let dir = Workdir::new("init_jpeg_bad_exif");
+    fs::write(dir.file("in.jpg"), gray_jpeg(Some(9))).expect("書ける");
+
+    let output = dir.paint(&["init", "--from", "in.jpg"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+    assert!(!dir.file(".paint").exists());
+}
+
+#[test]
+fn cmyk_の_jpeg_は終了コード2で_paint_も作らない() {
+    let dir = Workdir::new("init_jpeg_cmyk");
+    fs::write(dir.file("in.jpg"), cmyk_jpeg()).expect("書ける");
+
+    let output = dir.paint(&["init", "--from", "in.jpg"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+    assert!(!dir.file(".paint").exists());
+}
+
 #[test]
 fn init_のプロジェクトは通し番号1と画像の参照を持つ() {
     let dir = Workdir::new("init_project");

@@ -32,6 +32,10 @@ png = "0.18"
 # serde_json は JSON を作る・読むクレート。エラーの出力と、project.json・ログの読み書きに使う。
 # float_roundtrip は、小数の文字から f64 への読み取りを、1 ビットも違わない正確なものにする機能（無いと、最後の桁がずれる値がある）。範囲の座標を保存して読み戻しても同じ値になるよう、付けている。
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# zune-jpeg は JPEG を読む（復号だけ。書き出しはしない）クレート。ファイルの入出力の側（paint-infra）だけが使う。
+# default-features = false で、CPU ごとの高速化（x86・neon。環境で処理が変わる）と縮小の機能を切り、std だけ付ける。どの環境でも同じ処理の順で復号する。
+# 推移的な依存は zune-core だけ（zune-jpeg が使う小さな共通部品。log と serde は、付けない機能の中なので入らない）。
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 # syn は Rust のソースコードを読んで、構造（木）にするクレート。full は全部の構文を読む機能、visit は木を順にたどる機能。
 # 自作チェック（tools/paint-check）だけが使う。
 syn = { version = "2", features = ["full", "visit"] }
