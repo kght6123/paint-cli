@@ -1,7 +1,7 @@
 // 検査を黙らせるコメントを、文字で探す。Oxlint には、黙らせるコメントを無効にする設定が無いので、ここで止める。
 import { listFiles, readText } from './files.mts';
 
-const TS_FILE = /\.(ts|tsx|mts|cts)$/;
+const TS_FILE = /\.(ts|tsx|mts|cts)$/i;
 // 自分のソースに止める文字をそのまま書くと、この検査が自分を見つけてしまう。そのため、2つに割って書いてつなぐ。
 // [['a','b'], ...] は、並びの並び。.map((pieces) => pieces.join('')) は、中の並びを1つの文につなぐ。join('') は、区切りなしでつなぐ。
 const WORDS = [

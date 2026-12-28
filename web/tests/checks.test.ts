@@ -67,6 +67,14 @@ describe('検査を黙らせるコメントは赤', () => {
         expect(checkNoSuppress(root)).toHaveLength(1);
     });
 
+    // 拡張子が大文字でも（.TS・.Tsx・.MTS）、正規表現の i で見つかる。
+    test.each(['web/src/a.TS', 'web/src/b.Tsx', 'web/src/c.MTS'])(
+        '%s のように大文字が混じっていても、見つける',
+        (path) => {
+            expect(checkNoSuppress(makeTree({ [path]: `// ${DISABLE_WORDS[0]}\n` }))).toHaveLength(1);
+        },
+    );
+
     test('tsx の中でも、/* */ のコメントでも見つける', () => {
         const root = makeTree({ 'web/src/a.tsx': `/* ${DISABLE_WORDS[0]} */\n` });
         expect(checkNoSuppress(root)).toHaveLength(1);
@@ -85,10 +93,10 @@ describe('検査を黙らせるコメントは赤', () => {
 // 中身のあるストーリー（export default と、名前つきの export が 1 つ以上）の見本。
 const STORY = "export default { title: 'Button' };\nexport const Primary = {};\n";
 
-describe('部品にストーリーが無ければ赤', () => {
-    // `[...並び, 'x']` は、並びに足して新しい並びを作る。
-    const LAYERS = ['atoms', 'molecules', 'organisms', 'templates'].map((name) => `web/src/components/${name}`);
+// `[...並び, 'x']` は、並びに足して新しい並びを作る。
+const LAYERS = ['atoms', 'molecules', 'organisms', 'templates'].map((name) => `web/src/components/${name}`);
 
+describe('部品にストーリーが無ければ赤', () => {
     test.each([...LAYERS, 'web/src/pages'])('%s の部品は、同じ名前の .stories.tsx が要る', (dir) => {
         const found = checkStories(makeTree({ [`${dir}/Button.tsx`]: 'x\n' }));
         expect(found).toHaveLength(1);
@@ -123,6 +131,41 @@ describe('部品にストーリーが無ければ赤', () => {
     });
 
     // 中身が足りないストーリーの見本。[名前, 中身] の組を、test.each で 1 件ずつ試す。
+});
+
+describe('ストーリーの中身が足りなければ赤', () => {
+    // 数えるのは、名前つきの値の export（const・let・function・class）だけ。型の export・空の export・再 export は、数えない。
+    test.each([
+        ['型の export', 'export type Props = { a: string };\n'],
+        ['interface の export', 'export interface Props {}\n'],
+        ['空の export {}', 'export {};\n'],
+        ['再 export（export * from）', "export * from './Other';\n"],
+        ['名前を並べた再 export', "export { Primary } from './Other';\n"],
+    ])('export default があっても、値の export が無く（%s）、赤', (_name, extra) => {
+        const content = `export default { title: 'A' };\n${extra}`;
+        const root = makeTree({ [`${LAYERS[0]}/Button.tsx`]: 'x\n', [`${LAYERS[0]}/Button.stories.tsx`]: content });
+        expect(checkStories(root)).toHaveLength(1);
+    });
+
+    test.each([
+        'export const A = {};',
+        'export let A = 1;',
+        'export function A() {}',
+        'export async function A() {}',
+        'export class A {}',
+    ])('名前つきの export（%s）があれば通る', (line) => {
+        const content = `export default { title: 'A' };\n${line}\n`;
+        const root = makeTree({ [`${LAYERS[0]}/Button.tsx`]: 'x\n', [`${LAYERS[0]}/Button.stories.tsx`]: content });
+        expect(checkStories(root)).toEqual([]);
+    });
+
+    // 部品が Button.Tsx でも、ストーリーの名前は Button.stories.tsx（小文字）で求める。
+    test('部品の拡張子が大文字でも、ストーリーを求める', () => {
+        const found = checkStories(makeTree({ [`${LAYERS[0]}/Button.Tsx`]: 'x\n' }));
+        expect(found).toHaveLength(1);
+        expect(found[0]).toContain('Button.stories.tsx');
+    });
+
     test.each([
         ['空', ''],
         ['export default だけ', "export default { title: 'A' };\n"],
