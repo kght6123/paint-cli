@@ -173,6 +173,7 @@ describe('createProjectLoader（連続の知らせは間引く）', () => {
     });
 });
 
+// run は、取得の様子を覚える入れ物。running は走っている数、most は同時に走った最大、starts は取得を始めた時刻。[] as number[] は、空の配列を number の並びとして扱う書き方。await new Promise((resolve) => setTimeout(resolve, 300)) は、300 ミリ秒（偽の時計）かかる応答。map((at) => at - origin) は、始めた時刻を、最初からの経過に直す。
 describe('createProjectLoader（取得は 1 本ずつ）', () => {
     beforeEach(() => {
         vi.useFakeTimers();

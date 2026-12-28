@@ -31,6 +31,8 @@
 
 21. **（修正 1 回目: 失敗は覚えず読み直す）web/src/hooks/projectLoader.ts、web/tests/project-loader.test.ts:** 失敗の結果は、`retryMs` だけ同じ約束を返したあと、表から消して購読者に知らせる（`setTimeout(関数, ミリ秒)`、`version += 1`）。`createThrottledFetch` は、取得を `intervalMs` あけて 1 つずつにし、待つ間の呼び出しを 1 回にまとめる（`shared ??= ...`、`new Promise<void>((resolve) => setTimeout(resolve, wait))`、`Math.max`、`Date.now()`）。`async` / `try` / `catch` / `await`、項目名の後ろの `?`、分割代入の既定値、`new Set<型>()`、購読の入れ物（`subscribe` は「やめる関数」を返す）。テストは `vi.useFakeTimers()`、`advanceTimersByTimeAsync`、`vi.fn<() => void>()`、`Promise.all`、`void 式`。
 
+22. **（修正 2 回目: 取得を 1 本ずつにする）web/src/hooks/projectLoader.ts の `createThrottledFetch`、web/tests/project-loader.test.ts:** 走っている取得の約束（`running`）が終わってから次を始める（`running.then(begin)`）。待っている取得（`waiting`）は、まだ始まっていない間だけ共有し、取得を始めるときに空にする。待ち時間が 0 のときはタイマーを使わずに始める（`if (ms === 0) return start();`）。`let running: Promise<ProjectResult | void> = Promise.resolve()` は、最初は「終わっている約束」。テストは、`[] as number[]`、`Math.max`、`toEqual([0, 300])`。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
