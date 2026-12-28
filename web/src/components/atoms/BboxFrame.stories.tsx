@@ -30,3 +30,16 @@ export const Default: Story = {
         await expect(frame).toBeVisible();
     },
 };
+
+export const Small: Story = {
+    name: '小さい変更範囲でも、枠の線は箱の外側に描き、中の絵を隠さない',
+    args: { bbox: { x: 8, y: 8, w: 1, h: 1 } },
+    play: async ({ canvasElement }) => {
+        const frame = within(canvasElement).getByRole('img', { name: '変更範囲' });
+        const style = getComputedStyle(frame);
+
+        await expect(style.borderTopWidth).toBe('0px');
+        await expect(style.outlineStyle).toBe('dashed');
+        await expect(style.outlineWidth).toBe('2px');
+    },
+};

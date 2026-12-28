@@ -15,7 +15,6 @@ import { ProjectPage } from './ProjectPage.tsx';
 // 見本の色の表。見本の絵は、テスト用に作ったグラデーション（sampleImage）で、実在の絵ではない。
 const COLORS = ['#3b6fd8', '#e0a23a', '#2f9e6f', '#c2487a', '#7a5ad8'];
 
-// 選んだ絵と版から、見分けられる見本の絵を作る（本物の /api/image の代わり）。
 // 本物の /api/image の代わりに、選んだ絵と版から、見分けられる見本の絵の道を作る。selected.slice(-2) は、id（cp-0002）の最後の 2 文字、Number(...) は数にする。COLORS[seed % COLORS.length] ?? '#888888' の % は余り（色の数で回す）、?? は、無ければ代わりの色。
 function resolveImage(selected: string, revision: number): string {
     const seed = selected === CURRENT ? revision : Number(selected.slice(-2));
@@ -358,6 +357,27 @@ export const Bbox: Story = {
             '50%',
         ]);
         await expect(canvas.getByText(/変更 1200 画素/)).toBeVisible();
+    },
+};
+
+export const BboxSizes: Story = {
+    name: '大きさが違う 2 枚を比べても、変更範囲の枠は台紙（大きいほう）に対する割合の位置に出る',
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+        const small = { ...SAMPLE_CHECKPOINTS[0], width: 160, height: 100 };
+
+        fixture.server.project = { ...projectAt(5), checkpoints: [small, ...SAMPLE_CHECKPOINTS.slice(1)] };
+        fixture.open();
+        fixture.notify(5);
+        await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '前' }), 'cp-0001');
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '後ろ' }), 'cp-0002');
+
+        const frame = (await canvas.findByRole('img', { name: '変更範囲' })).getBoundingClientRect();
+        const stage = canvas.getByRole('img', { name: '後: 色を足した' }).getBoundingClientRect();
+        await expect((frame.left - stage.left) / stage.width).toBeCloseTo(0.25, 2);
+        await expect(frame.width / stage.width).toBeCloseTo(0.5, 2);
     },
 };
 

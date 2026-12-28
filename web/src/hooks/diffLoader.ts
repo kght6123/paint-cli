@@ -13,6 +13,18 @@ export type DiffLoader = {
     readonly subscribe: (listener: () => void) => () => void;
 };
 
+const MAX_RETRIES = 3;
+
+export function httpError(message: string, status: number): Error & { readonly status: number } {
+    return Object.assign(new Error(message), { status });
+}
+
+function retryable(error: unknown): boolean {
+    if (!(error instanceof Error) || !('status' in error) || typeof error.status !== 'number') return true;
+
+    return error.status >= 500;
+}
+
 // 比べた結果の入れ物を作る。fetchDiff は、本物なら pages/api.ts の fetchDiff、テストなら偽物。retryMs = 2000 は、渡されなければ 2000 ミリ秒（引数の既定値）。
 // new Map<キー, 値>() は、キーから値を引く表。値の型に undefined を許し、「取得中」を、キーがあって値が undefined で表す。new Set<() => void>() は、知らせる先の関数の集まり。キーは `前 後ろ` の文字（組ごとに 1 つ）。クロージャ（関数が外の results や listeners を覚えて使う）で、入れ物の中に閉じ込める。
 export function createDiffLoader(
@@ -27,30 +39,34 @@ export function createDiffLoader(
         listeners.forEach((listener) => listener());
     }
 
-    // 結果を表に入れて、知らせる。失敗（kind が ok でない）のときだけ、setTimeout で retryMs たってから表から消して、もう一度知らせる（消えると、次に peek したとき読み直す）。早めの return で、成功のときは、ここで終わる。
+    // 結果を表に入れて、知らせる。
     function settle(key: string, result: DiffResult) {
         results.set(key, result);
         notify();
-        if (result.kind === 'ok') return;
-        setTimeout(() => {
-            results.delete(key);
-            notify();
-        }, retryMs);
     }
 
-    // 表に組が無ければ、取得中（undefined）として入れて、取得を始める。fetchDiff(...).then(成功のとき, 失敗のとき) は、projectLoader.ts の settle と同じ形。(error: unknown) は、何が投げられたか分からない値で、Error ならそのメッセージを使う（error instanceof Error ? ... : ...）。results.get(key) は、表の値（無ければ undefined）。同じ組には、同じ結果を返し続ける。
+    // 取得する。attempt は、何回目の読み直しか（最初は 0）。失敗しても結果は表に残す（undefined に戻さない = 表示がちらつかない）。読み直してよい失敗で、回数の上限までなら、setTimeout で、retryMs × 2 の attempt 乗 たってから、もう一度取得する。
+    // (error: unknown) は、何が投げられたか分からない値で、Error ならそのメッセージを使う（error instanceof Error ? ... : ...）。fetchDiff(...).then(成功のとき, 失敗のとき) は、projectLoader.ts の settle と同じ形。
+    function load(from: string, to: string, attempt: number) {
+        const key = `${from} ${to}`;
+        fetchDiff(from, to).then(
+            (diff) => settle(key, { kind: 'ok', diff }),
+            (error: unknown) => {
+                const message = error instanceof Error ? error.message : '読み込めませんでした';
+                settle(key, { kind: 'error', message });
+                if (retryable(error) && attempt < MAX_RETRIES) {
+                    setTimeout(() => load(from, to, attempt + 1), retryMs * 2 ** attempt);
+                }
+            },
+        );
+    }
+
+    // 表に組が無ければ、取得中（undefined）として入れて、取得を始める。results.get(key) は、表の値（無ければ undefined）。同じ組には、同じ結果を返し続ける。
     function peek(from: string, to: string): DiffResult | undefined {
         const key = `${from} ${to}`;
         if (!results.has(key)) {
             results.set(key, undefined);
-            fetchDiff(from, to).then(
-                (diff) => settle(key, { kind: 'ok', diff }),
-                (error: unknown) =>
-                    settle(key, {
-                        kind: 'error',
-                        message: error instanceof Error ? error.message : '読み込めませんでした',
-                    }),
-            );
+            load(from, to, 0);
         }
 
         return results.get(key);

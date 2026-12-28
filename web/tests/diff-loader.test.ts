@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { createDiffLoader } from '../src/hooks/diffLoader.ts';
+import { createDiffLoader, httpError } from '../src/hooks/diffLoader.ts';
 import type { DiffInfo } from '../src/hooks/diff.ts';
 
 const diff: DiffInfo = {
@@ -54,10 +54,10 @@ describe('createDiffLoader（比べた結果の読み込み）', () => {
 });
 
 describe('createDiffLoader（失敗の読み直し）', () => {
-    test('失敗は、理由つきの結果にして、retryMs たったら捨てて知らせ、次に見たとき読み直す', async () => {
+    test('5xx は、間隔を伸ばして読み直し、失敗の表示を消さずに、成功したら替える', async () => {
         vi.useFakeTimers();
         const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => {
-            if (fetchDiff.mock.calls.length === 1) throw new Error('書き込み中です');
+            if (fetchDiff.mock.calls.length === 1) throw httpError('書き込み中です', 503);
 
             return diff;
         });
@@ -69,11 +69,47 @@ describe('createDiffLoader（失敗の読み直し）', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: '書き込み中です' });
 
-        await vi.advanceTimersByTimeAsync(100);
-        expect(listener).toHaveBeenCalledTimes(2);
-        expect(loader.peek('cp-0001', 'cp-0002')).toBeUndefined();
-        await vi.advanceTimersByTimeAsync(0);
-
+        await vi.advanceTimersByTimeAsync(99);
+        expect(fetchDiff).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
         expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'ok', diff });
+        expect(fetchDiff).toHaveBeenCalledTimes(2);
+    });
+
+    test('4xx は、読み直さない', async () => {
+        vi.useFakeTimers();
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => {
+            throw httpError('見つかりません', 404);
+        });
+        const loader = createDiffLoader(fetchDiff, 100);
+
+        loader.peek('cp-0001', 'cp-0002');
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(fetchDiff).toHaveBeenCalledTimes(1);
+        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: '見つかりません' });
+    });
+
+    test('5xx や接続の失敗は、3 回まで、間隔を倍にして読み直し、その後は止める', async () => {
+        vi.useFakeTimers();
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => {
+            throw new Error('つながりません');
+        });
+        const loader = createDiffLoader(fetchDiff, 100);
+
+        loader.peek('cp-0001', 'cp-0002');
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(fetchDiff).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(199);
+        expect(fetchDiff).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchDiff).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(400);
+        expect(fetchDiff).toHaveBeenCalledTimes(4);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(fetchDiff).toHaveBeenCalledTimes(4);
+        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: 'つながりません' });
     });
 });
