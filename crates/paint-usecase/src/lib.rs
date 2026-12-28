@@ -1,4 +1,4 @@
-//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export と view と pick と region と fill と patch と checkpoint と rollback と diff、操作の記録（record.rs）、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
+//! paint-usecase: 1コマンド1ファイルのユースケースを置く。今は、init と export と view と pick と region と fill と patch と checkpoint と rollback と diff と apply、操作の記録（record.rs）、エラーの種類（error.rs）、画像の読み書きと保存の約束（codec.rs、store.rs）。
 
 // codec は画像の読み込みの trait、store は保存の trait と保存する中身の型、init は init コマンドのユースケース。
 // checkpoint は checkpoint コマンドのユースケース（いまの状態を、新しい id で残す）。

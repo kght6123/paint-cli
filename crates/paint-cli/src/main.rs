@@ -1,10 +1,13 @@
 // mod 名前; は、同じフォルダの 名前.rs を、この下のモジュールとして読み込む。
 // commands は、コマンドごとの組み立て（本物のファイルや PNG の部品を usecase に渡す）。
+// apply_command は、apply の組み立て（commands.rs が大きいので別にした）。
+mod apply_command;
 mod commands;
 mod failure;
 
 // Parser は、引数を読む処理を作る clap の trait。
 // Subcommand は、paint init のような「サブコマンド」を enum から作る clap の trait。
+use apply_command::ApplyCommand;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use failure::Failure;
 // RegionAdd は、region add のユースケースへ渡す頼み方の型。
@@ -42,8 +45,10 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch・checkpoint・rollback がある。
+// サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch・checkpoint・rollback・apply がある。
 enum Command {
+    // Apply は、NDJSON に書いた操作をまとめて実行する。
+    Apply(ApplyArgs),
     // Checkpoint は、いまの状態を新しい id（cp-0001 の形）で残す。引数は CheckpointArgs にまとめる。
     Checkpoint(CheckpointArgs),
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
@@ -105,6 +110,16 @@ enum Command {
         #[arg(long)]
         scale: f64,
     },
+}
+
+#[derive(Args)]
+// file は名前なしの位置で受け取る（paint apply ops.ndjson）。
+struct ApplyArgs {
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    file: PathBuf,
 }
 
 // checkpoint の引数。名前は、位置で受け取る（paint checkpoint 下書き。付けなくてもよい）。
@@ -217,6 +232,7 @@ fn run() -> Result<(), Failure> {
         // match の中に match を入れて、サブコマンドごとの処理を呼ぶ。コマンドを足すときは、ここに腕を足す。
         Ok(cli) => match cli.command {
             // run の長さを抑えるため、checkpoint の分岐は run_checkpoint に分けた。
+            Command::Apply(args) => run_apply(args),
             Command::Checkpoint(args) => run_checkpoint(args),
             Command::Export { out } => commands::run_export(&out),
             // 取り出した値から Fill を作って渡す。dry_run は、Fill には入れず、run_fill の別の引数にする。
@@ -327,6 +343,17 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
             "--from self には、--offset が要ります（--path と --place は使えません）".to_string(),
         )),
     }
+}
+
+// 引数を組み立ての型に移して呼ぶ。
+fn run_apply(args: ApplyArgs) -> Result<(), Failure> {
+    let command = ApplyCommand {
+        dry_run: args.dry_run,
+        expected_revision: args.expected_revision,
+        file: args.file,
+    };
+
+    apply_command::run_apply(&command)
 }
 
 // checkpoint の引数を、ユースケースの頼み方（CheckpointRequest）にして呼ぶ。dry_run は、頼み方には入れず、別の引数にする。

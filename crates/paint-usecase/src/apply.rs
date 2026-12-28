@@ -2,9 +2,10 @@
 use crate::error::Error;
 use crate::op::{Op, run_op};
 use crate::record::ensure_expected_revision;
+use crate::region::RegionPreview;
 use crate::staging::{Changes, MAX_STAGED_BYTES, Staging};
 use crate::store::{Project, ProjectReader, Store};
-use paint_domain::region::Bounds;
+use paint_domain::region::{Bounds, tile_count};
 
 // 数の中の _ は、読みやすくする区切り。
 const MAX_OPS: usize = 10_000;
@@ -48,6 +49,23 @@ struct Planned {
     applied: Applied,
     before: Project,
     changes: Changes,
+}
+
+// --dry-run の見積もり。
+impl Applied {
+    #[must_use]
+    /// 全部の操作が影響する範囲を含む 1 つの長方形と、そのタイルの数。操作が無ければ None。
+    pub fn preview(&self) -> Option<RegionPreview> {
+        self.steps
+            .iter()
+            .map(|step| step.bbox)
+            // reduce は、2 つずつ union でまとめて 1 つにする。並びが空なら None。
+            .reduce(union)
+            .map(|bbox| RegionPreview {
+                bbox,
+                tiles: tile_count(bbox),
+            })
+    }
 }
 
 // From を実装すると、? が Error を ApplyError に変えてくれる。
@@ -143,14 +161,32 @@ fn run_step(
     })
 }
 
+// 2 つの長方形を両方含む、いちばん小さい長方形。min は小さい方、max は大きい方。
+fn union(a: Bounds, b: Bounds) -> Bounds {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    let right = (a.x + a.width).max(b.x + b.width);
+    let bottom = (a.y + a.height).max(b.y + b.height);
+
+    Bounds {
+        height: bottom - y,
+        width: right - x,
+        x,
+        y,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ApplyRequest, NumberedOp, apply, apply_preview, run_all, within_limit};
+    use super::{
+        Applied, ApplyRequest, NumberedOp, Step, apply, apply_preview, run_all, within_limit,
+    };
     use crate::error::Error;
     use crate::op::tests::{MemoryStore, RED, all_ops, stored};
     use crate::op::{Op, run_op};
     use crate::staging::Staging;
     use crate::store::{LogLine, Project, ProjectReader, Store};
+    use paint_domain::region::Bounds;
     use std::cell::Cell;
 
     // 偽の保存先。2 回目から後の read_project は版を進めて返し、実行中にほかが書き換えた状況を作る。
@@ -304,6 +340,43 @@ mod tests {
         assert_eq!(store.calls.iter().filter(|call| **call == "log").count(), 8);
         assert_eq!(store.calls.last(), Some(&"project"));
         assert_eq!(store.inner, stored());
+    }
+
+    #[test]
+    fn 見積もりの範囲は全部の操作の範囲を含む長方形で_タイルはその中だけ数える() {
+        let step = |x, y, width, height| Step {
+            bbox: Bounds {
+                height,
+                width,
+                x,
+                y,
+            },
+            id: None,
+            line: 1,
+            name: "fill",
+        };
+        let applied = Applied {
+            project: stored().read_project().expect("ある"),
+            steps: vec![step(300, 2, 10, 10), step(1, 600, 2, 2)],
+        };
+
+        let preview = applied.preview().expect("ある");
+        let empty = Applied {
+            steps: Vec::new(),
+            ..applied
+        };
+
+        assert_eq!(
+            preview.bbox,
+            Bounds {
+                height: 600,
+                width: 309,
+                x: 1,
+                y: 2
+            }
+        );
+        assert_eq!(preview.tiles, 6);
+        assert_eq!(empty.preview(), None);
     }
 
     #[test]
