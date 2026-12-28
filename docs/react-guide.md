@@ -55,7 +55,7 @@
 
 33. **（V3 修正 2 回目: 小さい絵を縮めたとき）web/src/hooks/zoom.ts の `zoomReducer` と、そのテスト:** 倍率の下限は `Math.min(fit, 1)`（画面に合わせた倍率と 1 の小さいほう）で、`Math.max(下限, ...)` で、下限より小さくしない。大きい絵（`fit` が 1 以下）は、下限まで縮めたら画面に合わせた状態（`FIT`）に戻る。小さい絵（`fit` が 1 より大きい）は、`FIT` に戻すと、縮めたのに大きくなって跳ぶので、下限の等倍（1）で止める（下限のままなら、同じ `state` を返す）。テストは、`for` で縮め続け、縮めるたびに、見える大きさが元以下なことを `every` で確かめる。
 
-31. **（V3b: 画面に合わせた状態の画素表示）web/src/hooks/useZoomGestures.ts の `view` と `fit`、web/src/hooks/zoom.ts の `isPixelated`、web/src/components/molecules/Stage.tsx、そのストーリー `SmallFit`:** 画面に合わせた状態でも、小さい絵は大きく見える。実際の倍率（`fitScale` = 表示領域 ÷ 絵）が 4 倍以上なら、`image-rendering: pixelated` にする。表示領域の大きさは、描いたあとにしか分からないので、`ResizeObserver`（要素の大きさが変わるたびに知らせる）で測り、測った値は画面に出るので `useReducer((_: number, next: number) => next, 1)`（受けた値をそのまま次の状態にする reducer）で持つ。`ref` に関数（`view(node)`）を渡すと、要素が付いたとき `node` を受け取り、返した関数が、外れるとき呼ばれる（`useEffect` なしで、始めと後片付けを書ける）。ストーリーは、測ったあとに変わるので `waitFor` で待つ。
+34. **（V3b: 画面に合わせた状態の画素表示）web/src/hooks/useZoomGestures.ts の `view` と `fit`、web/src/hooks/zoom.ts の `isPixelated`、web/src/components/molecules/Stage.tsx、そのストーリー `SmallFit`:** 画面に合わせた状態でも、小さい絵は大きく見える。実際の倍率（`fitScale` = 表示領域 ÷ 絵）が 4 倍以上なら、`image-rendering: pixelated` にする。表示領域の大きさは、描いたあとにしか分からないので、`ResizeObserver`（要素の大きさが変わるたびに知らせる）で測り、測った値は画面に出るので `useReducer((_: number, next: number) => next, 1)`（受けた値をそのまま次の状態にする reducer）で持つ。`ref` に関数（`view(node)`）を渡すと、要素が付いたとき `node` を受け取り、返した関数が、外れるとき呼ばれる（`useEffect` なしで、始めと後片付けを書ける）。ストーリーは、測ったあとに変わるので `waitFor` で待つ。
 
 ## よく出てくる記号
 
