@@ -159,6 +159,7 @@ test('変更範囲が出る: paint fill で変えてチェックポイントを�
     );
 });
 
+// 止めたあと、paint serve が終わっていて（fetch が、つながらず失敗する）、一時フォルダも消えている。existsSync は、道があるか。rejects.toThrow('fetch failed') は、約束が失敗することを確かめる。
 test('後片付け: 止めると、paint serve が終わり、一時フォルダも消える', async () => {
     const running = await startServe();
 

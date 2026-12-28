@@ -50,6 +50,7 @@ function solidPng(width: number, height: number, rgba: number[]): Buffer {
     ]);
 }
 
+// 標準エラーの文字を覚える上限（後ろの 8192 文字だけ残す）。出しすぎる子でも、メモリを使い切らない。
 const ERRORS_LIMIT = 8192;
 
 // 起動の 1 行を読む。new Promise((resolve, reject) => { ... }) は、あとで値が届く約束を、自分で作る書き方。resolve(値) で成功、reject(エラー) で失敗にする。
@@ -71,6 +72,7 @@ function firstLine(child: ChildProcess, errors: () => string): Promise<string> {
     });
 }
 
+// 子を止めて、終わるのを待つ。もう終わっていれば（exitCode か signalCode がある）何もしない。kill() は終わるよう頼むだけなので、'exit' が来るまで待つ。5 秒たっても終わらなければ、SIGKILL（強制終了）にする。setTimeout の戻り値は、clearTimeout で取り消す。
 async function terminate(child: ChildProcess | undefined): Promise<void> {
     if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
     const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
