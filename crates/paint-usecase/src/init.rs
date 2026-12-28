@@ -10,6 +10,20 @@ use paint_domain::image::Image;
 // impl Store は「Store の約束を守る何か」。本物（ファイル）でも、テストの偽物でも渡せる。
 // &mut は書き換える借り方。&Image は、画像を借りるだけ（コピーしない）。
 pub fn init(store: &mut impl Store, app_version: &str, image: &Image) -> Result<Project, Error> {
+    // 中身を書いてから、確定する。
+    let project = start(store, app_version, image)?;
+
+    store.commit()?;
+
+    Ok(project)
+}
+
+// start は確定の前まで。リプレイは、init のあとも操作を続けるので、確定を最後に回す。
+pub(crate) fn start(
+    store: &mut impl Store,
+    app_version: &str,
+    image: &Image,
+) -> Result<Project, Error> {
     // 画素から名前（ハッシュ）を決める。同じ画素なら同じ名前になる。
     let blob = blake3_hex(image.pixels());
     // ImageRef { 名前: 値, ... } で構造体を作る。
@@ -46,8 +60,6 @@ pub fn init(store: &mut impl Store, app_version: &str, image: &Image) -> Result<
     store.append_log(&header)?;
     store.append_log(&operation)?;
     store.write_project(&project)?;
-    // 最後に確定する。ここまでの書き込みは、確定するまで本物の名前では見えない（途中で止まっても、壊れた保存が残らない）。
-    store.commit()?;
 
     // 最後の式（; なし）が戻り値。作った Project を返す。
     Ok(project)

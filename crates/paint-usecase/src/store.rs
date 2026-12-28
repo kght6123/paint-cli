@@ -120,6 +120,14 @@ pub struct Project {
     pub regions: Vec<Region>,
 }
 
+// リプレイで、画像を取り込む元の約束。保存先（Store）とは別で、読むだけ。
+pub trait BlobSource {
+    /// リプレイで取り込む画像の元（--blobs の場所）から、名前（ハッシュ）の blob を読む。
+    /// # Errors
+    /// 無いとき（3）、長さが違う・読めない形のとき（5）。
+    fn read_source(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error>;
+}
+
 // 保存の約束。中身は paint-infra が実装する。
 // &mut self は、呼んだ値を書き換える借り方。保存の順番（blob → ログ → project.json）は、使う側の init が決める。
 // 読むだけの約束。Store（書く約束）とは別の trait にして、読むだけのユースケース（export）が、書く道具を受け取らないようにする。
