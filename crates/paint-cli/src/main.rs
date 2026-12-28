@@ -4,6 +4,8 @@
 mod apply_command;
 mod commands;
 mod failure;
+// serve_command は、paint serve の組み立て（serve_command.rs）。
+mod serve_command;
 
 // Parser は、引数を読む処理を作る clap の trait。
 // Subcommand は、paint init のような「サブコマンド」を enum から作る clap の trait。
@@ -25,6 +27,10 @@ use paint_usecase::rollback::RollbackRequest;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::diff::DiffRequest;
 use paint_usecase::view::ViewRequest;
+// Config は、paint serve の起動の設定（許可する Host とポート）。parse_allow_host は、--allow-host の値の確かめ。
+// paint-cli は paint-web に依存してよい（依存の向き: cli → web）。parse_allow_host は、--allow-host の値を確かめる関数で、clap の value_parser に渡す。
+use paint_web::guard::parse_allow_host;
+use paint_web::server::Config;
 // Place は、貼る長方形（--place を読んだ結果の型）。
 use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
@@ -88,6 +94,8 @@ enum Command {
         #[arg(long)]
         to: String,
     },
+    // Serve は、閲覧専用の Web プレビューを 127.0.0.1 で起動する。--host は無い（127.0.0.1 固定）。
+    Serve(ServeArgs),
     // Region は範囲の操作。いまは add だけ（サブコマンドの中のサブコマンド）。
     Region {
         // この項目の値を、サブコマンドとして読む指定。
@@ -134,6 +142,18 @@ struct CheckpointArgs {
     expected_revision: Option<u64>,
     // Option<String> は、付けなければ None。
     name: Option<String>,
+}
+
+// serve の引数。--host は無い（127.0.0.1 固定）。--allow-host は何回でも付けられ、値は parse_allow_host で確かめる（失敗は引数エラー、終了コード2）。
+#[derive(Args)]
+struct ServeArgs {
+    // Vec<String> の引数は、--allow-host を何回付けてもよく、付けた値が全部入る（付けなければ空）。value_parser に自分の関数を渡して、1 つずつ確かめる。
+    #[arg(long, value_parser = parse_allow_host)]
+    allow_host: Vec<String>,
+    // 0 なら、OS が空いているポートを選ぶ。
+    // u16 は 0〜65535 の整数。範囲の外（70000 など）は clap が引数エラー（終了コード2）にする。default_value_t は、値で決める既定値。
+    #[arg(long, default_value_t = 8787)]
+    port: u16,
 }
 
 // rollback の引数。戻し先のチェックポイントの id は、位置で受け取る（paint rollback cp-0001）。
@@ -276,6 +296,8 @@ fn run() -> Result<(), Failure> {
             ),
             // from と to は、そのまま DiffRequest の同じ名前の項目に入る（名前だけ書く省略）。
             Command::Diff { from, to } => commands::run_diff(&DiffRequest { from, to }),
+            // タプルの形の値 Serve(args) を取り出して、run_serve に分ける（run の長さを抑える）。
+            Command::Serve(args) => run_serve(args),
             // checkpoint と同じ形で、分岐は run_rollback に分けた。
             Command::Rollback(args) => run_rollback(args),
             Command::View {
@@ -380,4 +402,12 @@ fn run_rollback(args: RollbackArgs) -> Result<(), Failure> {
         },
         args.dry_run,
     )
+}
+
+// serve の引数を、paint-web の起動の設定（Config）にして呼ぶ。
+fn run_serve(args: ServeArgs) -> Result<(), Failure> {
+    serve_command::run_serve(&Config {
+        allow_hosts: args.allow_host,
+        port: args.port,
+    })
 }

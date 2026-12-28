@@ -102,6 +102,16 @@ pub fn finish(stream: &mut TcpStream) {
     }
 }
 
+// 待たない後始末。満杯の 503 のように、受け付けのスレッドで動かすときに使う。書く側を閉じ、すでに届いている分だけを捨てて、すぐ戻る。
+// set_nonblocking(true) は、読むときに待たない設定。届いている分が無ければ、WouldBlock という失敗で io::copy が終わる。
+pub fn finish_now(stream: &mut TcpStream) {
+    // 失敗しても、すでに切れているだけなので、続けて閉じる。
+    let closed = stream.shutdown(Shutdown::Write);
+    if closed.is_ok() && stream.set_nonblocking(true).is_ok() {
+        let _ = io::copy(&mut Read::take(&*stream, DRAIN_BYTES), &mut io::sink());
+    }
+}
+
 // リクエストの見出しまでを読む。本文は読まない（書き込みの口が無いので、使わない）。deadline を過ぎたら、遅い相手として切る。
 // impl Read は「Read の約束を満たす何か」を受け取る書き方。ふつうは TcpStream、テストでは偽物を入れられる。Result<成功の型, 失敗の型> は、成功か失敗か。
 pub fn read_request(stream: &mut impl Read, deadline: Instant) -> Result<Request, ReadFailure> {
