@@ -4,15 +4,18 @@ import { checkComponentOrder } from '../checks/component-order.mts';
 import { makeTree } from './tree.ts';
 
 // 順番が正しい部品。ほかの見本は、この中身の一部を入れ替えて作る。
+// '...\n' の \n は改行。テストで書くコードの、1行ぶんの見本。
 const HOOK = '    const [state, dispatch] = useReducer(reducer, 0);\n';
 const VALUE = '    const double = state * 2;\n';
 const EVENT = '    const onClick = () => dispatch(double);\n';
 const RETURN = '    return <button onClick={onClick}>{double}</button>;\n';
 
+// `...lines: string[]` は、残りの引数を全部、並びとして受け取る（可変長引数）。
 function component(...lines: string[]): string {
     return `export function Counter() {\n${lines.join('')}}\n`;
 }
 
+// path = '...' は、引数の既定値。
 function found(source: string, path = 'web/src/components/atoms/Counter.tsx'): string[] {
     return checkComponentOrder(makeTree({ [path]: source }));
 }

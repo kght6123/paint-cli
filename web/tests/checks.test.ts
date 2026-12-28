@@ -5,6 +5,7 @@ import { checkNoSuppress } from '../checks/no-suppress.mts';
 import { checkStories } from '../checks/stories.mts';
 import { DISABLE_WORDS, makeTree } from './tree.ts';
 
+// test.each([...])(名前, 関数) は、並びの要素ごとに、同じテストを1つずつ作る。名前の %s には、要素が入る。[`${dir}/x/a.js`] のように [式] を項目名にすると、値から名前を作れる。
 describe('JS のファイルを見つけたら赤', () => {
     test.each(['a.js', 'web/src/b.jsx', 'tools/c.mjs', '.github/d.cjs'])('%s があると、見つけて知らせる', (path) => {
         const found = checkNoJs(makeTree({ [path]: 'x\n' }));
@@ -17,6 +18,7 @@ describe('JS のファイルを見つけたら赤', () => {
     });
 });
 
+// toHaveLength(n) は、並びの長さが n か。toContain は、文や並びに、その値が入っているか。toEqual は、中身が等しいか。
 describe('検査を黙らせるコメントは赤', () => {
     test.each(DISABLE_WORDS)('%s を含む行を、行番号つきで知らせる', (word) => {
         const found = checkNoSuppress(makeTree({ 'web/src/a.ts': `const a = 1;\n// ${word} no-console\n` }));
@@ -40,6 +42,7 @@ describe('検査を黙らせるコメントは赤', () => {
 });
 
 describe('部品にストーリーが無ければ赤', () => {
+    // `[...並び, 'x']` は、並びに足して新しい並びを作る。
     const LAYERS = ['atoms', 'molecules', 'organisms', 'templates'].map((name) => `web/src/components/${name}`);
 
     test.each([...LAYERS, 'web/src/pages'])('%s の部品は、同じ名前の .stories.tsx が要る', (dir) => {

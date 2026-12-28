@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { DISABLE_WORDS, WEB, makeTree, runChecks } from './tree.ts';
 
+// join(WEB, '..') は、web/ の1つ上（リポジトリの一番上）。
 const REPO = join(WEB, '..');
 const STORY_MISSING = { 'web/src/components/atoms/Button.tsx': 'x\n' };
 
+// test.each([[名前, 値], ...]) は、組の並びで、組ごとにテストを作る。_name は、使わない引数の名前（先頭の _ は「使わない」の印）。
 describe('checks/run.mts は、違反があれば終了コード 1', () => {
     test.each([
         ['JS のファイル', { 'a.js': 'x\n' }],
@@ -39,6 +41,7 @@ describe('checks/run.mts は、違反があれば終了コード 1', () => {
 
 describe('web/check.sh は、Node の準備が無ければ飛ばさず失敗', () => {
     // check.sh を、node_modules の無い一時フォルダにコピーして動かす。env で CI の有無などを変える。
+    // spawnSync は、別のコマンド（bash）を動かして、終わるまで待つ。cwd は動かす場所、env は渡す環境変数。env に PATH だけ渡し、CI や PAINT_LINT_VIOLATIONS を引き継がない。
     function runScript(args: string[], env: Record<string, string>) {
         const root = makeTree({ 'web/placeholder.txt': 'x\n' });
         copyFileSync(join(WEB, 'check.sh'), join(root, 'web/check.sh'));
@@ -70,6 +73,7 @@ describe('web/check.sh は、Node の準備が無ければ飛ばさず失敗', (
 });
 
 describe('check.sh と CI の組み込み', () => {
+    // [...文.matchAll(/正規表現/gm)] は、合った所を全部集める。m は行ごとに ^ $ を見るフラグ、g は全部。match[1] は、( ) で囲んだ所。
     const script = readFileSync(join(REPO, 'check.sh'), 'utf8');
     const stages = [...script.matchAll(/^step "(.*)"$/gm)].map((match) => match[1] ?? '');
 
@@ -95,11 +99,13 @@ describe('check.sh と CI の組み込み', () => {
 
     test('CI は、check.sh の前に Node を入れて npm ci を流す', () => {
         const ci = readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8');
+        // split('\n') は、行ごとの並びにする。
         const lines = ci.split('\n');
         const order = [/uses: actions\/setup-node@/, /run: npm ci/, /run: \.\/check\.sh$/].map((pattern) =>
             lines.findIndex((line) => pattern.test(line.trim().replace(/^- /, ''))),
         );
         expect(order.every((at) => at >= 0)).toBe(true);
+        // [...order].sort((a, b) => a - b) は、コピーを小さい順に並べる（元の並びは変えない）。並べても同じなら、順番どおり。
         expect(order).toEqual([...order].sort((a, b) => a - b));
     });
 });
