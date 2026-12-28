@@ -41,6 +41,8 @@
 
 26. **（V1: ワイプで比べる画面）web/src/hooks/wipe.ts の `compareOptions`、web/src/components/molecules/CheckpointSelect.tsx、organisms/ComparePanel.tsx、templates/ViewerLayout.tsx の `actions`、web/src/pages/ProjectPage.tsx の `WipeView` と `ProjectView`、それぞれのストーリーとテスト:** `<select>` と `<option>`（`value` と `onChange`、`event.target.value`）、分割代入の rest（`{ a, b, ...rest }` と `{...rest}` で残りを渡す）、`a ?? b ?? c`、`.at(-1)?.id`、`({ ... })`（オブジェクトを返すアロー関数）、`[{ ... }, ...配列]`、`Dispatch<操作の型>`、`actions = null`（書かなかったときの既定値）、`aria-pressed` と `disabled`。見る絵と、ワイプの状態は、読み込みの失敗をまたいで覚えておくため `ProjectBody` が持ち、`ProjectView`（読み込めたときの画面）へ渡す。ストーリーは `userEvent.selectOptions`、`toHaveValue`、`toBeDisabled`、`toHaveBeenCalledWith`。
 
+27. **（V1b 修正 1 回目: 消えたチェックポイントが選ばれたまま）web/src/hooks/wipe.ts の `chooseCompare` と `pictureSize`、web/src/pages/ProjectPage.tsx の `WipeView`、components/organisms/ComparePanel.tsx の `beforeSize` と `afterSize`:** 選んでいる id が履歴に残っているかを `some` で確かめ、消えていたら選択を外して初めの状態（前は最新のチェックポイント、後ろは現在）に戻す。`wipe` の状態そのものは書き換えない（描くときだけ読み替える）ので、履歴が戻ってくれば、選び直しなしで続けられる。`const { before, after } = 関数()` は、返ってきたオブジェクトから 2 つの項目を取り出す。絵の大きさは、`pictureSize(project, id)` で 1 枚ずつ求め、`WipeStage` に `beforeSize` と `afterSize` として渡す（大きさが違っても、引き伸ばさない）。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
