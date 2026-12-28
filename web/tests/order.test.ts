@@ -79,6 +79,13 @@ describe('いろいろな書き方の部品も、順番を見る', () => {
         expect(found(direct)).toHaveLength(1);
     });
 
+    test('memo(forwardRef(...)) のように二重に包んだ部品も見る', () => {
+        const double = `export const Counter = memo(forwardRef(() => {\n${VALUE}${HOOK}${RETURN}}));\n`;
+        const direct = `export default React.memo(forwardRef(function () {\n${VALUE}${HOOK}${RETURN}}));\n`;
+        expect(found(double)).toHaveLength(1);
+        expect(found(direct)).toHaveLength(1);
+    });
+
     test('順番が正しければ、包んだ部品も無名の部品も通る', () => {
         const wrapped = `export const Counter = memo(() => {\n${HOOK}${VALUE}${RETURN}});\n`;
         const anonymous = `export default () => {\n${HOOK}${VALUE}${RETURN}};\n`;
