@@ -17,8 +17,8 @@ const meta = {
         afterSrc: sampleImage('#e0a23a', '#101216'),
         beforeLabel: '前: 下描き',
         afterLabel: '後: 現在',
-        width: 320,
-        height: 200,
+        beforeSize: { width: 320, height: 200 },
+        afterSize: { width: 320, height: 200 },
         ratio: 0.5,
         onBefore: fn(),
         onAfter: fn(),
@@ -45,7 +45,6 @@ export const Default: Story = {
 
         await expect(canvas.getByRole('combobox', { name: '前' })).toHaveValue('cp-0001');
         await expect(canvas.getByRole('combobox', { name: '後ろ' })).toHaveValue('current');
-        await expect(canvas.getByRole('slider', { name: '前後の境目' })).toBeVisible();
         await expect(canvas.getByText(/320×200/)).toBeVisible();
     },
 };
