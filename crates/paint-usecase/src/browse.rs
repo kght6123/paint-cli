@@ -1,31 +1,37 @@
 // browse は、閲覧用の読み取りのユースケース（paint serve が使う）。読む約束（ProjectReader）と PNG の約束だけを受け取るので、何も書けない。
 use crate::codec::ImageCodec;
 use crate::error::Error;
+// Exported は、export の結果の型（PNG のバイト列と大きさ）。expected_len と verified_image は、export と diff も使う確かめの関数（同じクレートの中だけに見せる pub(crate)）。
 use crate::export::{Exported, expected_len, export, verified_image};
 use crate::rollback::find;
 use crate::store::ProjectReader;
 
 // 「いまの状態」を表す名前。これ以外の名前は、チェックポイントの id（cp-0001 など）として探す。
+// pub const は、外にも見せる定数。
 pub const CURRENT: &str = "current";
 
 /// いまの状態か、チェックポイントの絵を、PNG にする。順番は、project.json を読む → blob を読む → ハッシュを確かめる → PNG にする。
 /// # Errors
 /// プロジェクトか、チェックポイントか、blob が無いとき（3）、blob の中身がハッシュと違うとき（5）、project.json が壊れているとき（1）。
+// which は、current か、チェックポイントの id。
 pub fn snapshot_png(
     source: &impl ProjectReader,
     codec: &impl ImageCodec,
     which: &str,
 ) -> Result<Exported, Error> {
+    // current ならいまの画像で、export と同じ道を通す（早めに return）。
     if which == CURRENT {
         return export(source, codec);
     }
     let project = source.read_project()?;
+    // find は、チェックポイントを id で探す（rollback.rs）。無ければ NotFound（404 になる）。
     let checkpoint = find(&project, which)?;
     let expected = expected_len(&checkpoint.image)?;
     let pixels = source.read_blob(&checkpoint.image.blob, expected)?;
     let image = verified_image(&checkpoint.image, pixels)?;
     let png = codec.encode(&image)?;
 
+    // 同じ Exported を作って返す。height: image.height() のように、フィールドの名前と値を書く。
     Ok(Exported {
         height: image.height(),
         png,
@@ -118,6 +124,7 @@ mod tests {
     }
 
     #[test]
+    // 偽物のコーデックの encode は、先頭に幅と高さの下位 1 バイトを付ける。png[2..] は、その後ろ（画素）だけ見る。
     fn current_はいまの画像を_cp_の_id_はその時点の画像を_png_にする() {
         let source = source();
 
@@ -137,6 +144,7 @@ mod tests {
     }
 
     #[test]
+    // values_mut() は、値を書き換える形で順に借りる。bytes[0] ^= 1 は、最初のバイトのビットを 1 つ反転する（^ は排他的論理和）。ハッシュが合わなくなる。
     fn blob_の中身がハッシュと違えばハッシュ不一致() {
         let mut source = source();
         for bytes in source.blobs.values_mut() {

@@ -1,23 +1,30 @@
 // 読み取り API（GET /api/…）。paint-usecase の読み取りのユースケースだけを呼ぶ。書き込みや project_revision を変える呼び出しは使わない。
 // リクエストのたびに、保存を開き直す（共有ロックは、その 1 回のあいだだけ。書く paint の邪魔をしない）。
 use crate::http::{Request, Response};
+// paint-web は paint-usecase の読み取りのユースケースだけを使う。paint-infra は use しない（知らない）。
 use paint_usecase::browse::snapshot_png;
 use paint_usecase::codec::ImageCodec;
 use paint_usecase::diff::{DiffInfo, DiffRequest, DiffSide, compare_checkpoints};
 use paint_usecase::error::Error;
 use paint_usecase::store::{Project, ProjectReader};
+// Value は、JSON の値の型。json! は、JSON を書いた形のまま Value にするマクロ。
 use serde_json::{Value, json};
 
 // id（cp-0001 や current）に使える長さの上限。
+// usize は、長さや個数を表す整数。
 const MAX_ID_LEN: usize = 64;
 
 /// /api/ の下の道に答える。エラーは JSON（存在しない cp は 404、引数の誤りは 400）。
 #[must_use]
+// <R: ProjectReader> は、型の引数（ジェネリクス）。「R は、読む約束 ProjectReader を満たす何かの型」。本物の FsReader でも、テストのメモリ上の偽物でも受けられる。
 pub fn handle<R: ProjectReader>(
     request: &Request,
+    // &impl Fn() -> Result<R, Error> は、「引数なしで呼ぶと、保存（R）か失敗を返す関数」を借りる。リクエストのたびに呼んで、保存を開き直す。
     open: &impl Fn() -> Result<R, Error>,
+    // &impl ImageCodec は、画像の PNG の読み書きの約束を満たす何かを借りる（本物は paint-infra の PngCodec）。
     codec: &impl ImageCodec,
 ) -> Response {
+    // match は、値の形ごとに分ける。結果はどの腕も Result<Response, Error>。_ は、残り全部（知らない道は 404）。
     let answered = match request.path.as_str() {
         "/api/project" => project(open),
         "/api/image" => image(request, open, codec),
@@ -26,10 +33,12 @@ pub fn handle<R: ProjectReader>(
         _ => Err(Error::NotFound("その道はありません".to_string())),
     };
 
+    // Result の unwrap_or_else(|error| 式) は、Ok ならその中身、Err のときだけクロージャで値を作る。ここは、失敗を、そのまま返事（JSON のエラー）にする。
     answered.unwrap_or_else(|error| error_response(&error))
 }
 
 // GET /api/project: project.json の要約（幅・高さ・版・チェックポイント・範囲）。
+// open()? は、関数 open を呼んで、失敗ならここで終える（? は error.rs で説明済み）。そのあとの .read_project() で project.json を読む。
 fn project<R: ProjectReader>(open: &impl Fn() -> Result<R, Error>) -> Result<Response, Error> {
     let project = open()?.read_project()?;
 
@@ -37,23 +46,28 @@ fn project<R: ProjectReader>(open: &impl Fn() -> Result<R, Error>) -> Result<Res
 }
 
 // GET /api/image?cp=<id|current>: その時点の絵を PNG で。
+// 1 つの道に 1 つの関数。引数は、リクエストと、保存を開く関数と、PNG の約束。
 fn image<R: ProjectReader>(
     request: &Request,
     open: &impl Fn() -> Result<R, Error>,
     codec: &impl ImageCodec,
 ) -> Result<Response, Error> {
+    // param は、問い合わせ（cp=…）から値を 1 つ取り出す関数（下に定義）。失敗（引数の誤り）は ? でそのまま返し、400 になる。
     let which = param(&request.query, "cp")?;
+    // &open()? は、開いた保存を、その場で借りて渡す（式の終わりで捨てられ、共有ロックも外れる）。
     let exported = snapshot_png(&open()?, codec, which)?;
 
     Ok(Response::png(exported.png))
 }
 
 // GET /api/diff?from=<cp>&to=<cp>: 既存の diff の JSON。比較画像のパスは含めない（画像は /api/diff-image）。何も書かない。
+// compare_checkpoints は、2 つのチェックポイントを比べるだけで、何も書かない（記録の約束を受け取らない）。.paint/diffs/ は作らない。
 fn diff<R: ProjectReader>(
     request: &Request,
     open: &impl Fn() -> Result<R, Error>,
     codec: &impl ImageCodec,
 ) -> Result<Response, Error> {
+    // ? が 3 つ並ぶ。保存を開く・リクエストを読む・比べる、のどれが失敗しても、その場で Err を返す。
     let compared = compare_checkpoints(&open()?, codec, &diff_request(request)?)?;
 
     Ok(Response::json(&diff_json(&compared.info)))
@@ -65,13 +79,16 @@ fn diff_image<R: ProjectReader>(
     open: &impl Fn() -> Result<R, Error>,
     codec: &impl ImageCodec,
 ) -> Result<Response, Error> {
+    // kind は、返す画像の種類（before・after・absdiff・bbox）。
     let kind = param(&request.query, "kind")?;
     let compared = compare_checkpoints(&open()?, codec, &diff_request(request)?)?;
+    // match の結果（PNG のバイト列）を png に入れる。"before" => ... のように、文字と比べて腕を選ぶ。
     let png = match kind {
         "before" => compared.pngs.before,
         "after" => compared.pngs.after,
         "absdiff" => compared.pngs.absdiff,
         "bbox" => compared.pngs.bbox,
+        // 残り全部（知らない kind）は、return Err(...) で関数を終える。return は、match の値にならずに抜ける。
         _ => {
             return Err(Error::InvalidInput(
                 "kind は before・after・absdiff・bbox のどれかにしてください".to_string(),
@@ -82,6 +99,7 @@ fn diff_image<R: ProjectReader>(
     Ok(Response::png(png))
 }
 
+// Result<DiffRequest, Error> の中で、param(...)? を 2 回使う。to_string() は、借りた文字から持ち主のある String を作る。
 fn diff_request(request: &Request) -> Result<DiffRequest, Error> {
     Ok(DiffRequest {
         from: param(&request.query, "from")?.to_string(),
@@ -90,17 +108,21 @@ fn diff_request(request: &Request) -> Result<DiffRequest, Error> {
 }
 
 // 問い合わせの 1 つの値。ちょうど 1 回あり、英数字・_・- だけの短い文字のときだけ通す（%エンコードや .. は、そもそも通さない）。
+// <'a> は、ライフタイムの名前。戻り値の &'a str は「query を借りた部分」で、query が生きている間だけ使える（複製しない）。
 fn param<'a>(query: &'a str, name: &str) -> Result<&'a str, Error> {
+    // split('&') は & で区切る。filter_map(|pair| pair.split_once('=')) は、= を含む組だけ、(名前, 値) に分けて集める（含まなければ捨てる）。filter(|(key, _)| *key == name) は名前が合うものだけ。map(|(_, value)| value) は値だけ取り出す。まだ使わず、順に取り出せる道具（イテレータ）のまま持つ。
     let mut values = query
         .split('&')
         .filter_map(|pair| pair.split_once('='))
         .filter(|(key, _)| *key == name)
         .map(|(_, value)| value);
+    // next() は、次の 1 つを取り出す（無ければ None）。(Some(値), None) は、「1 つ目があって、2 つ目が無い」＝ちょうど 1 回、の形。ほかの形（0 回・2 回以上）は else に進んで、引数の誤りにする。
     let (Some(value), None) = (values.next(), values.next()) else {
         return Err(Error::InvalidInput(format!(
             "{name} を 1 つだけ付けてください"
         )));
     };
+    // && でつないだ 3 つの条件。bytes().all(...) は、全部のバイトが英数字か _ か - か（b'_' はバイトの文字）。% や . や / を含めないので、%エンコードや .. は通らない。
     let valid = !value.is_empty()
         && value.len() <= MAX_ID_LEN
         && value
@@ -116,6 +138,7 @@ fn param<'a>(query: &'a str, name: &str) -> Result<&'a str, Error> {
 }
 
 // usecase のエラーを、状態と JSON にする。内部の事情（パスなど）は、404 と 400 以外では返さない。
+// usecase の Error の形ごとに、状態と JSON を決める。match は全部の形を書く（書き忘れるとコンパイルが通らない）。
 fn error_response(error: &Error) -> Response {
     match error {
         Error::NotFound(message) => Response::error(404, "not_found", message),
@@ -132,6 +155,7 @@ fn error_response(error: &Error) -> Response {
     }
 }
 
+// json!({ ... }) の中の iter().map(|checkpoint| json!({ ... })).collect::<Vec<_>>() は、並びの 1 つずつを JSON にして、Vec に集める（::<Vec<_>> は集める先の型の指定）。
 fn project_json(project: &Project) -> Value {
     json!({
         "width": project.image.width,
@@ -149,12 +173,14 @@ fn project_json(project: &Project) -> Value {
         "regions": project.regions.iter().map(|region| json!({
             "id": region.id,
             "feather": region.feather,
+            // |&(x, y)| は、(x, y) の組を、借りた形から分けて受け取る（& は、借りた組の中身を取り出す）。json!([x, y]) は、2 つの数の配列。
             "polygon": region.polygon.iter().map(|&(x, y)| json!([x, y])).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })
 }
 
 // paint diff の JSON と同じ項目（比較画像のパスの images と、command は除く）。
+// paint diff の JSON と同じ形（infra の diff_json は、paint-web からは使えないので、同じ形を作っている）。[u8; 4] の max_channel_diff は、max[0]（赤）〜 max[3]（透明度）で読む。
 fn diff_json(info: &DiffInfo) -> Value {
     let max = info.max_channel_diff;
 
@@ -165,6 +191,7 @@ fn diff_json(info: &DiffInfo) -> Value {
         "size_changed": info.from.width != info.to.width || info.from.height != info.to.height,
         "canvas": { "width": info.canvas_width, "height": info.canvas_height },
         "changed_pixels": info.changed_pixels,
+        // Option の map は、Some なら { x, y, w, h } に変え、None（差が無い）は JSON の null になる。
         "bbox": info.bbox.map(|bbox| json!({ "x": bbox.x, "y": bbox.y, "w": bbox.width, "h": bbox.height })),
         "tiles": info.tiles,
         "max_channel_diff": { "r": max[0], "g": max[1], "b": max[2], "a": max[3] },
@@ -176,6 +203,7 @@ fn diff_json(info: &DiffInfo) -> Value {
     })
 }
 
+// 片側のチェックポイントの情報。
 fn side_json(side: &DiffSide) -> Value {
     json!({
         "checkpoint_id": side.id,
@@ -188,21 +216,25 @@ fn side_json(side: &DiffSide) -> Value {
 
 #[cfg(test)]
 mod tests {
+    // テストでは、上の部分を super から使う。crate::testing は、テスト用の部品（メモリ上の保存）。
     use super::handle;
     use crate::testing::{FakeCodec, MemorySource, get};
     use paint_usecase::error::Error;
     use serde_json::Value;
+    // Cell は、借りたままでも中身を書き換えられる入れ物。呼ばれた回数を数えるのに使う。
     use std::cell::Cell;
 
     fn open() -> Result<MemorySource, Error> {
         Ok(MemorySource::sample())
     }
 
+    // serde_json::from_slice は、バイトを JSON の値にする。value["width"] のように、[ ] で項目を取り出す。
     fn body(response: &crate::http::Response) -> Value {
         serde_json::from_slice(&response.body).expect("本文は JSON")
     }
 
     #[test]
+    // assert_eq!(value["checkpoints"][1]["name"], Value::Null) は、名前が無い（null）ことを確かめる。
     fn project_は幅と高さと版とチェックポイントと範囲を返す() {
         let response = handle(&get("/api/project", ""), &open, &FakeCodec);
         let value = body(&response);
@@ -288,6 +320,7 @@ mod tests {
     }
 
     #[test]
+    // for (path, query) in [ ... ] は、組の配列を順に取り出す。(a, b) の形で 2 つの変数に分けて受け取る。
     fn 存在しないチェックポイントは_404() {
         for (path, query) in [
             ("/api/image", "cp=cp-0099"),
@@ -325,6 +358,7 @@ mod tests {
     }
 
     #[test]
+    // let fail = || Err::<MemorySource, Error>(...) は、呼ぶと必ず失敗するクロージャ。Err::<A, B> の <A, B> は、型の指定（成功の型 A、失敗の型 B）。error.clone() は複製。
     fn 保存のエラーは種類ごとの状態になり_内部の事情は返さない() {
         let cases = [
             (Error::NotFound("プロジェクトがありません".to_string()), 404),
@@ -347,6 +381,7 @@ mod tests {
     }
 
     #[test]
+    // let count = || { ... } は、呼ぶたびに数を 1 増やして保存を開く関数。回数が 2 になれば、リクエストごとに開き直している。
     fn リクエストのたびに保存を開き直す() {
         let opened = Cell::new(0);
         let count = || {

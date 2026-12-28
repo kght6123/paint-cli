@@ -15,6 +15,7 @@ pub struct DiffRequest {
     pub to: String,
 }
 
+// (補足) Compared は、diff と paint serve の両方が使う、比べた結果。
 // 比べた結果と、見比べる 4 枚の画像。記録（保存）はしていない。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Compared {
@@ -92,6 +93,7 @@ pub fn diff(
     request: &DiffRequest,
 ) -> Result<SavedDiff, Error> {
     // &impl ProjectReader は「読む約束を満たす値を借りる」。書く約束（Store）は受け取らないので、project.json などは書き換えられない。
+    // compare_checkpoints の結果を受けてから、保存（実行）する。実行のあとに let を置かない決まりのため、結果は先に全部そろえてある。
     let compared = compare_checkpoints(source, codec, request)?;
     let dir = sink.save_diff(&compared.pngs, &compared.info)?;
 
@@ -104,6 +106,7 @@ pub fn diff(
 /// 2 つのチェックポイントを比べて、結果と 4 枚の画像を返す。何も書かない（記録の約束も受け取らない）。`paint serve` の読み取り API も、これを使う。
 /// # Errors
 /// `diff` の、保存に失敗したとき以外と同じ。
+// diff の前半（読む・比べる・画像にする）だけを取り出した関数。diff はこれを呼んでから、記録の約束で保存する。記録の約束を受け取らないので、何も書けない。
 pub fn compare_checkpoints(
     source: &impl ProjectReader,
     codec: &impl ImageCodec,
@@ -132,6 +135,7 @@ pub fn compare_checkpoints(
         to: side(&to.id, to.project_revision, &to.image),
     };
 
+    // info と pngs は、同じ名前の変数なので名前だけで書ける（省略）。
     Ok(Compared { info, pngs })
 }
 
@@ -339,6 +343,7 @@ mod tests {
     }
 
     #[test]
+    // unwrap() は、失敗なら止まる（テストの中だけ許す）。
     fn 比べるだけの関数は_記録せずに結果と画像を返す() {
         let compared =
             compare_checkpoints(&source(), &FakeCodec, &request("cp-0001", "cp-0002")).unwrap();
