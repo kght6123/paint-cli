@@ -365,7 +365,8 @@ fn head_は_get_と同じ見出しで本文だけが無い() {
 fn どの返事にも_cors_の許可の見出しが付かない() {
     let served = Served::start("cors", &[]);
     let port = served.port;
-    let origin = "Origin: http://evil.example\r\n";
+    let origin = &format!("Origin: http://127.0.0.1:{port}\r\n");
+    let evil = "Origin: http://evil.example\r\n";
     let preflight =
         "Access-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n";
 
@@ -377,7 +378,7 @@ fn どの返事にも_cors_の許可の見出しが付かない() {
             "OPTIONS / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin}{preflight}\r\n"
         )),
         served.raw(&format!(
-            "GET / HTTP/1.1\r\nHost: evil.example\r\n{origin}\r\n"
+            "GET / HTTP/1.1\r\nHost: evil.example\r\n{evil}\r\n"
         )),
         served.raw(&format!(
             "GET /nothing HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin}\r\n"
@@ -488,6 +489,11 @@ fn host_を決める引数は無く_おかしな_allow_host_は引数エラー()
         vec!["serve", "--allow-host", ""],
         vec!["serve", "--allow-host", "a b"],
         vec!["serve", "--allow-host", "a/b"],
+        vec!["serve", "--allow-host", ".."],
+        vec!["serve", "--allow-host", "-"],
+        vec!["serve", "--allow-host", "a..b"],
+        vec!["serve", "--allow-host", "mac:99999"],
+        vec!["serve", "--allow-host", "mac:0"],
         vec!["serve", "--port", "70000"],
     ]
     .iter()
@@ -503,7 +509,98 @@ fn host_を決める引数は無く_おかしな_allow_host_は引数エラー()
     .collect();
     let _ = fs::remove_dir_all(&dir);
 
-    assert_eq!(codes, vec![Some(2); 5]);
+    assert_eq!(codes, vec![Some(2); 10]);
+}
+
+#[test]
+// 別のサイトからの呼び出しは、見出しの Origin や Sec-Fetch-Site で見分けて 403 にする（EventSource で枠を取られないように、/api/events も）。
+fn 別のサイトからの呼び出しは_403_で本文を返さない() {
+    let served = Served::start("origin", &[]);
+    // (道, 足す見出し, 何を確かめるか) の 3 つ組の配列。[型; 7] は、7 個の配列。
+    let cases: [(&str, &str, &str); 7] = [
+        ("/", "Origin: http://evil.example", "別のサイト"),
+        (
+            "/api/events",
+            "Origin: http://evil.example",
+            "別のサイトの SSE",
+        ),
+        ("/", "Origin: null", "null"),
+        ("/", "Origin: http://127.0.0.1:1", "別のポート"),
+        ("/", "Sec-Fetch-Site: cross-site", "cross-site"),
+        (
+            "/",
+            "Sec-Fetch-Site: same-site\r\nOrigin: http://localhost:1",
+            "same-site で Origin が違う",
+        ),
+        (
+            "/",
+            "Origin: http://evil.example\r\nSec-Fetch-Site: same-origin",
+            "Origin が違う same-origin",
+        ),
+    ];
+
+    // for (a, b, c) in 配列 は、3 つ組をその場で分けて受け取る。format! の {extra} のように、変数の名前をそのまま {} の中に書ける。
+    for (path, extra, label) in cases {
+        let reply = served.raw(&format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}\r\nConnection: close\r\n\r\n",
+            served.port
+        ));
+        assert_eq!(reply.status, 403, "{label}");
+        // assert! の最後の文字は、失敗したときに出す説明。どの場合かが分かる。
+        assert!(reply.text().contains("forbidden_origin"), "{label}");
+        assert!(
+            reply.header("access-control-allow-origin").is_none(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+// 同じ出所・Origin なし・許可した名前の Origin は通る。書き込みのメソッドは、Origin が合わなければ 405 より先に 403。
+fn 同じ出所と許可した名前の_origin_は通る() {
+    let served = Served::start("origin-ok", &["--allow-host", "paint.example.ts.net"]);
+    let port = served.port;
+    // クロージャ（その場で書く無名関数）を変数に入れる。served を借りて使うので、あとで何度も呼べる。
+    let send = |host: &str, extra: &str, method: &str| {
+        served
+            .raw(&format!(
+                "{method} / HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n"
+            ))
+            .status
+    };
+
+    // 1 回ごとに、Host・足す見出し・メソッドを変えて送り、状態の数だけを受け取る。
+    let own = send(
+        &format!("127.0.0.1:{port}"),
+        &format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n"),
+        "GET",
+    );
+    let local = send(
+        &format!("localhost:{port}"),
+        &format!("Origin: http://localhost:{port}\r\n"),
+        "GET",
+    );
+    let named = send(
+        "paint.example.ts.net",
+        "Origin: https://paint.example.ts.net\r\n",
+        "GET",
+    );
+    let direct = send(
+        &format!("127.0.0.1:{port}"),
+        "Sec-Fetch-Site: none\r\n",
+        "GET",
+    );
+    let wrong = send(
+        &format!("127.0.0.1:{port}"),
+        "Origin: http://evil.example\r\n",
+        "POST",
+    );
+    let post = send(&format!("127.0.0.1:{port}"), "", "POST");
+
+    // [200; 4] は、200 が 4 つ並んだ配列。配列どうしも assert_eq! で比べられる。
+    assert_eq!([own, local, named, direct], [200; 4]);
+    assert_eq!(wrong, 403);
+    assert_eq!(post, 405);
 }
 
 #[test]

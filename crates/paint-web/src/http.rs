@@ -36,8 +36,14 @@ pub enum ReadFailure {
 // 読み取ったリクエスト。hosts は Host の見出しの値を全部（ちょうど 1 つが正しい）。query は ? の後ろ（無ければ空）。
 // struct は、いくつかの値をまとめる型。pub の付いたフィールドは、外から読める。Vec<String> は、String を並べて持つ可変長の並び。
 pub struct Request {
+    // Sec-Fetch-Site の見出しの値を全部（ブラウザが付ける。どのサイトからのリクエストかを表す）。
+    // Vec<String> は、見出しの値を並べて持つ（見出しが重なっていれば、全部入る）。
+    pub fetch_sites: Vec<String>,
     pub hosts: Vec<String>,
     pub method: String,
+    // Origin の見出しの値を全部（ブラウザが、別のサイトのページからのリクエストなどに付ける）。
+    // Origin は、別のサイトのページからのリクエストなどに、ブラウザが付ける。
+    pub origins: Vec<String>,
     pub path: String,
     pub query: String,
 }
@@ -114,6 +120,16 @@ pub fn finish(stream: &mut TcpStream) {
     // is_ok() は、Result が Ok なら true。&& は「かつ」で、左が false なら右は動かさない。
     if closed.is_ok() && stream.set_read_timeout(Some(DRAIN_TIME)).is_ok() {
         // io::copy(読み手, 書き手) は、読み手が終わるまで書き手に写す。io::sink() は、書かれたものを全部捨てる書き手。Read::take(読み手, n) は、最大 n バイトで終わる読み手にする。let _ = は、結果（失敗も）を使わずに捨てる印。&*stream は、&mut の借りを、読むだけの借り & にし直す書き方。
+        let _ = io::copy(&mut Read::take(&*stream, DRAIN_BYTES), &mut io::sink());
+    }
+}
+
+// 待たない後始末。満杯の 503 のように、受け付けのスレッドで動かすときに使う。書く側を閉じ、すでに届いている分だけを捨てて、すぐ戻る。
+// set_nonblocking(true) は、読むときに待たない設定。届いている分が無ければ、WouldBlock という失敗で io::copy が終わる。
+pub fn finish_now(stream: &mut TcpStream) {
+    // 失敗しても、すでに切れているだけなので、続けて閉じる。
+    let closed = stream.shutdown(Shutdown::Write);
+    if closed.is_ok() && stream.set_nonblocking(true).is_ok() {
         let _ = io::copy(&mut Read::take(&*stream, DRAIN_BYTES), &mut io::sink());
     }
 }
@@ -212,6 +228,17 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
+// 名前が合う見出しの値を、全部（前後の空白を外して）集める。名前は大文字小文字を区別しない。
+// 名前が合う見出しだけを filter で残し、値を文字にして集める（Host・Origin・Sec-Fetch-Site で同じ形）。&httparse::Request は、読んだ結果を借りる。
+fn header_values(parsed: &httparse::Request, name: &str) -> Vec<String> {
+    parsed
+        .headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case(name))
+        .map(|header| String::from_utf8_lossy(header.value).trim().to_string())
+        .collect()
+}
+
 // httparse の結果から、自分の Request を作る。HTTP/1.0 と 1.1 だけ受ける。
 // &httparse::Request は、httparse が読んだ結果を借りる。
 fn to_request(parsed: &httparse::Request) -> Result<Request, ReadFailure> {
@@ -223,17 +250,15 @@ fn to_request(parsed: &httparse::Request) -> Result<Request, ReadFailure> {
     // split_once('?') は、最初の ? で 2 つに分ける（なければ None）。unwrap_or(値) は、None のときの代わりの値。ここは、? が無ければ（道全体, 空の文字）。
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     // filter(|header| 条件) は、条件に合うものだけ残す。eq_ignore_ascii_case は、大文字小文字を区別せずに比べる（見出しの名前は区別しない決まり）。String::from_utf8_lossy は、バイトを文字にする（読めない部分は代わりの記号にする）。trim() は前後の空白を外す。collect() で Vec<String> にする。
-    let hosts = parsed
-        .headers
-        .iter()
-        .filter(|header| header.name.eq_ignore_ascii_case("host"))
-        .map(|header| String::from_utf8_lossy(header.value).trim().to_string())
-        .collect();
-
+    // hosts と同じ形で、origins と fetch_sites も下で集める。
+    let hosts = header_values(parsed, "host");
     // Ok(値) は成功。フィールドと同じ名前の変数は、hosts, のように名前だけで書ける（省略）。
     Ok(Request {
+        // フィールドの名前: 値 の形で書く（hosts は名前だけの省略）。
+        fetch_sites: header_values(parsed, "sec-fetch-site"),
         hosts,
         method: method.to_string(),
+        origins: header_values(parsed, "origin"),
         path: path.to_string(),
         query: query.to_string(),
     })
