@@ -1,0 +1,2 @@
+{"op":"region_add","region":{"id":"r1","polygon":[[4,4],[16,4],[16,16],[4,16]],"feather":1}}
+{"op":"patch_self","region":"r1","offset":[8,0]}
