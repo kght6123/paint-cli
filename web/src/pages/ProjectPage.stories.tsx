@@ -336,7 +336,7 @@ export const WipeUnavailable: Story = {
     },
 };
 
-// 前と後ろにチェックポイントを選ぶと、/api/diff の bbox が、絵の上に枠で出る（80/320 = 25%）。前の絵（cp-0001）は半分の大きさ（160×100）にして、大きさが違う 2 枚でも、枠が台紙（大きいほう = 後ろの絵 320×200）に対する割合の位置に出ることを確かめる（getBoundingClientRect は、画面上の位置と大きさ）。差が無ければ「変更なし」、現在との比較は API が受けないので、その旨を出す。
+// 前と後ろにチェックポイントを選ぶと、/api/diff の bbox が、絵の上に枠で出る（80/320 = 25%）。前の絵（cp-0001）は半分の大きさ（160×100）にして、大きさが違う 2 枚でも、枠が台紙（大きいほう = 後ろの絵 320×200）に対する割合の位置に出ることを確かめる（getBoundingClientRect は、画面上の位置と大きさ）。差が無ければ「変更なし」。現在との比較は、下の WithCurrent と WithCurrentUpdated で確かめる。
 // toEqual([...]) は、配列の中身が等しいか。frame.style.left は、要素に直接書かれた style の値（% のまま）。userEvent.selectOptions で後ろを選ぶと、前（既定は最新のチェックポイント）との比較が始まる。
 export const Bbox: Story = {
     name: '2 つのチェックポイントを比べると、変更範囲を枠で重ね、変更の数を出す',
@@ -384,8 +384,9 @@ export const NoChange: Story = {
     },
 };
 
+// ワイプの既定は、前が最新のチェックポイント、後ろが現在。現在との比較でも、枠と数が出る（「出せません」の文は出ない）。
 export const WithCurrent: Story = {
-    name: '現在との比較では、変更範囲を出せないと伝える',
+    name: '現在との比較でも、変更範囲を枠で重ね、変更の数を出す',
     play: async ({ canvasElement, loaded }) => {
         const canvas = within(canvasElement);
         const fixture = loaded as Fixture;
@@ -394,8 +395,33 @@ export const WithCurrent: Story = {
         fixture.notify(5);
         await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
 
-        await expect(await canvas.findByText(/現在との比較では/)).toBeVisible();
-        await expect(canvas.queryByRole('img', { name: '変更範囲' })).toBeNull();
+        const frame = await canvas.findByRole('img', { name: '変更範囲' });
+        await expect([frame.style.left, frame.style.width]).toEqual(['25%', '50%']);
+        await expect(await canvas.findByText(/変更 1200 画素/)).toBeVisible();
+        await expect(canvas.queryByText(/現在との比較では/)).toBeNull();
+    },
+};
+
+// 現在との比較を開いたまま、絵が変わった（SSE の project 通知で版が 5 から 9 に進んだ）。サーバー側の比べた結果を替えて notify(9) すると、枠と数が新しい結果になる。
+// projectAt(9) は、版 9 の見本のプロジェクト。{ ...CHANGED, changed_pixels: 320, bbox: {...} } は、CHANGED の項目を写して、2 つだけ替える。10% は、幅 32 ÷ 絵の幅 320。canvas.findByText(/正規表現/) は、文字が現れるまで待つ。
+export const WithCurrentUpdated: Story = {
+    name: '現在との比較を開いたまま絵が変わると、枠と数が新しくなる',
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.open();
+        fixture.notify(5);
+        await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
+        await canvas.findByText(/変更 1200 画素/);
+
+        fixture.server.project = projectAt(9);
+        fixture.server.diff = { ...CHANGED, changed_pixels: 320, bbox: { x: 0, y: 0, w: 32, h: 20 } };
+        fixture.notify(9);
+
+        await canvas.findByText(/変更 320 画素/);
+        const frame = canvas.getByRole('img', { name: '変更範囲' });
+        await expect([frame.style.left, frame.style.width]).toEqual(['0%', '10%']);
     },
 };
 
