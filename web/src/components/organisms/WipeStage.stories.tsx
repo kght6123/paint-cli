@@ -72,6 +72,7 @@ export const Drag: Story = {
 };
 
 // 右ボタンと中ボタンでは、つまみを動かさない（主ボタンだけがドラッグを始める）。'[MouseRight>]' は右ボタンを押したまま、'[MouseMiddle>]' は中ボタンを押したまま。
+// start と end は、位置（clientX と clientY）の組。同じ組を右・中ボタンの 2 回の操作で使い回す。つまみは動かないので、aria-valuenow は最初の '50' のまま。
 export const DragOtherButtons: Story = {
     name: '右ボタンと中ボタンのドラッグでは、境目が動かない',
     play: async ({ canvasElement }) => {

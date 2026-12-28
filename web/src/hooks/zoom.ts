@@ -56,6 +56,7 @@ export function zoomReducer(state: ZoomState, action: ZoomAction): ZoomState {
             return state.fit ? state : { ...state, x: state.x + action.dx, y: state.y + action.dy };
         case 'zoomBy': {
             const base = state.fit ? action.fit : state.scale;
+            // Math.max(a, b, c) は、いちばん大きい値。Math.min(a, b) は、小さいほう。内側の Math.max(MAX_SCALE, action.fit, base) が上限、外側の Math.max(下限, Math.min(上限, 拡大した倍率)) が、下限と上限の間に収める計算。
             const scale = Math.max(
                 Math.min(action.fit, 1),
                 Math.min(Math.max(MAX_SCALE, action.fit, base), base * action.factor),

@@ -83,6 +83,7 @@ describe('zoomReducer（小さい絵の下限）', () => {
     });
 
     // 小さい絵（fit が 64 より大きい）では、上限の 64 倍より、最初から大きく見えている。拡大の操作で、64 倍に縮んではいけない。窓を狭めて fit が下がったあと（150 倍で拡大中に、fit が 40 になった）も同じ。
+    // toBe は同じ物か。縮まない（倍率が同じ）ときは、新しい状態を作らず、受け取った状態をそのまま返す。(state, fit) => ... は、引数 2 つのアロー関数。
     test('64 倍より大きく見えているとき、拡大しても縮まない', () => {
         const zoom = (state: ZoomState, fit: number) =>
             zoomReducer(state, { type: 'zoomBy', factor: 1.5, px: 0, py: 0, fit });
@@ -94,6 +95,7 @@ describe('zoomReducer（小さい絵の下限）', () => {
         expect(zoom(edge, 100)).toBe(edge);
     });
 
+    // 150 倍を半分（factor 0.5）にすると 75 倍。上限 64 に切り下げられない。
     test('64 倍より大きく見えているとき、縮小は今までどおり動く', () => {
         const state = zoomReducer(free(150), { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: 40 });
 

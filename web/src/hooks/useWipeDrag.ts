@@ -13,6 +13,7 @@ export function useWipeDrag(ratio: number, onRatio: (ratio: number) => void) {
     // 押したとき。主ボタン（button が 0。左ボタン、ペン、タッチ）でなければ、何もしない（右・中ボタンでは動かさない）。event.currentTarget は、操作を受けた要素（つまみ）。getBoundingClientRect() は、画面上の位置と大きさ（left は左端、width は幅）。ずれ = ポインターの位置 - つまみの中心。
     // setPointerCapture(id) は、ポインターがつまみの外へ出ても、動きをつまみが受け続けるようにする。
     function begin(event: PointerEvent<HTMLDivElement>) {
+        // event.button は、押したボタンの番号（0 が主ボタン、1 が中、2 が右）。if (...) return; は、条件が真なら、ここで関数を終える（早期 return。useZoomGestures.ts で説明済み）。ここで返せば、stopPropagation も呼ばないので、右・中ボタンの操作は外の箱にも伝わる。
         if (event.button !== 0) return;
         // stopPropagation() は、この操作を外の箱（Stage のドラッグで移動）に伝えない。つまみをつかんだとき、絵まで動かないようにする。
         event.stopPropagation();

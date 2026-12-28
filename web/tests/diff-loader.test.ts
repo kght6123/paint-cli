@@ -239,6 +239,7 @@ describe('createDiffLoader（遅れて届く古い応答）', () => {
 // 結果の表（results・latest・gaveUp）は、古いものから捨てて、上限（20 組）を超えて増えない。いま見ている組（直前に peek した組）は、捨てない。
 // for (let revision = 1; revision <= 100; revision += 1) は、1 から 100 までくり返す。await vi.waitFor(...) は、結果が届くまで待つ。
 describe('createDiffLoader（覚える数の上限）', () => {
+    // fetchDiff.mock.calls.length は、fetchDiff が呼ばれた回数。before に覚えて、あとの回数と比べる。peek を 1 回呼ぶだけで取得が始まる（届くのは非同期）ので、版 1 は捨てられていれば、すぐ数が 1 増える。
     test('版を 100 回進めても、古い結果は捨てられ、いま見ている組は残る', async () => {
         const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
         const loader = createDiffLoader(fetchDiff);
@@ -270,6 +271,7 @@ describe('createDiffLoader（覚える数の上限）', () => {
         expect(fetchDiff).toHaveBeenCalledTimes(before);
     });
 
+    // vi.fn<(from: string, to: string) => ...>(async (from) => ...) は、引数の型を決めた偽の関数。fetchDiff.mock.calls は、呼ばれたときの引数の並びの並びで、.filter(([from]) => from === 'cp-0001') は、各回の最初の引数が 'cp-0001' のものだけに絞る（([from]) は、配列の最初の要素を取り出す分割代入）。String(index).padStart(4, '0') は、数を 4 桁になるまで 0 で埋める（2 → '0002'）。toHaveLength(n) は、並びの長さが n か。
     test('捨てた組の読み直しは続けず、捨てた組の結果で表を増やさない', async () => {
         vi.useFakeTimers();
         const fetchDiff = vi.fn<(from: string, to: string) => Promise<DiffInfo>>(async (from) => {

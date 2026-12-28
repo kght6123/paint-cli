@@ -93,6 +93,7 @@ export const Drag: Story = {
 };
 
 // '[MouseRight>]' は右ボタン、'[MouseMiddle>]' は中ボタンを押したまま。ドラッグで移動を始めるのは、主ボタン（左ボタン、ペン、タッチ。button が 0）だけ。右・中ボタンで動かしても、絵は動かない。
+// `{ keys: ..., target, coords }` を並べた配列を、userEvent.pointer に渡す（Drag と同じ形）。別のボタンの押す・動かす・離すを順に続ける。toBeCloseTo(before, 0) は、動く前の位置とほぼ同じか。
 export const DragOtherButtons: Story = {
     name: '右ボタンと中ボタンのドラッグでは、絵が動かない',
     render: () => <ZoomDemo start={{ fit: false, scale: 2, x: 0, y: 0 }} />,
