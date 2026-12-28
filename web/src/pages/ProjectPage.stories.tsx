@@ -8,19 +8,23 @@ import type { ProjectInfo } from '../hooks/viewer.ts';
 import { SAMPLE_CHECKPOINTS, sampleImage } from '../samples/sample.ts';
 import { ProjectPage } from './ProjectPage.tsx';
 
+// 見本の色の表。見本の絵は、テスト用に作ったグラデーション（sampleImage）で、実在の絵ではない。
 const COLORS = ['#3b6fd8', '#e0a23a', '#2f9e6f', '#c2487a', '#7a5ad8'];
 
 // 選んだ絵と版から、見分けられる見本の絵を作る（本物の /api/image の代わり）。
+// 本物の /api/image の代わりに、選んだ絵と版から、見分けられる見本の絵の道を作る。selected.slice(-2) は、id（cp-0002）の最後の 2 文字、Number(...) は数にする。COLORS[seed % COLORS.length] ?? '#888888' の % は余り（色の数で回す）、?? は、無ければ代わりの色。
 function resolveImage(selected: string, revision: number): string {
     const seed = selected === CURRENT ? revision : Number(selected.slice(-2));
 
     return sampleImage(COLORS[seed % COLORS.length] ?? '#888888', '#101216');
 }
 
+// 見本のプロジェクト（版を指定）。extra = [] は、渡されなければ空の配列の既定値。ProjectInfo['checkpoints'] は、型の中の項目の型を取り出す書き方。[...a, ...b] は、2 つの配列をつなぐ。
 function projectAt(revision: number, extra: ProjectInfo['checkpoints'] = []): ProjectInfo {
     return { width: 320, height: 200, project_revision: revision, checkpoints: [...SAMPLE_CHECKPOINTS, ...extra] };
 }
 
+// 偽の SSE の入れ物と、偽の読み込みをまとめた見本の道具。接続を開く関数を差し替えて、handlers を覚え、テストの側から open・notify で出来事を流す（EventLog.stories.tsx と同じ作り）。server.project を書き換えてから notify すると、次の読み込みは新しいプロジェクトを返す。
 function createFixture(load: () => Promise<ProjectInfo>) {
     const connection: { handlers: EventHandlers | undefined } = { handlers: undefined };
     const store = createEventSourceStore('/api/events', (_url, handlers) => {
@@ -40,14 +44,17 @@ function createFixture(load: () => Promise<ProjectInfo>) {
     };
 }
 
+// ReturnType<typeof 関数> は、その関数が返す値の型。
 type Fixture = ReturnType<typeof createFixture>;
 
+// 読み込みがすぐ終わる道具。const fixture: Fixture = createFixture(async () => fixture.server.project) は、自分自身の中身を、あとで呼ばれるときに読む（その場では呼ばない）。
 function readyFixture(): Fixture {
     const fixture: Fixture = createFixture(async () => fixture.server.project);
 
     return fixture;
 }
 
+// あとから増える、新しいチェックポイントの見本。
 const NEWEST = {
     id: 'cp-0004',
     name: '仕上げ',
@@ -58,6 +65,7 @@ const NEWEST = {
     height: 200,
 };
 
+// loaders は、ストーリーごとに、描く前に道具を作る。render は、loaded（loaders の結果）から ProjectPage を描く。loaded as Fixture は、型を言い換える書き方。
 const meta = {
     title: 'pages/ProjectPage',
     loaders: [() => readyFixture()],
@@ -72,6 +80,7 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
+// userEvent.click は、人と同じ操作。findByRole は、現れるまで待つ（get は、すぐ探す）。waitFor は、条件が真になるまで待つ。toHaveAttribute('src', ...) は、絵の道が、期待した見本か。
 export const Select: Story = {
     name: '履歴を選ぶと、その時点の絵に替わり、現在を選ぶと現在の絵に戻る',
     play: async ({ canvasElement, loaded }) => {
@@ -95,6 +104,7 @@ export const Select: Story = {
     },
 };
 
+// server.project を新しい版に替えて notify(9) すると、SSE の知らせとして届く。画面は、履歴に新しい行が増え、現在の絵の道が版 9 のものに替わる。queryByRole は、無ければ null（get と違い、無くても失敗しない）。
 export const Updated: Story = {
     name: 'project.json の変更を受けたら、履歴と現在の絵を更新する',
     play: async ({ canvasElement, loaded }) => {
@@ -117,6 +127,7 @@ export const Updated: Story = {
     },
 };
 
+// 履歴の絵を見ている間に、新しい版の知らせが来ても、見ている絵（下描き）は替わらない。履歴の一覧だけ更新される。
 export const Pinned: Story = {
     name: '履歴の絵を見ている間に変更が来ても、見ている絵は替わらない',
     play: async ({ canvasElement, loaded }) => {
@@ -139,6 +150,7 @@ export const Pinned: Story = {
     },
 };
 
+// new Promise(() => {}) は、いつまでも終わらない約束。読み込み中の表示を確かめる。
 export const Loading: Story = {
     name: '読み込み中は、そのことを出す',
     loaders: [() => createFixture(() => new Promise(() => {}))],
@@ -147,6 +159,7 @@ export const Loading: Story = {
     },
 };
 
+// async の中で throw すると、失敗する約束になる。loader は、これを error の結果にして、画面に理由を出す。次の版が届くと読み直して、絵が出る。
 export const Failed: Story = {
     name: '読み込みに失敗したら、理由を出して、次の更新で読み直す',
     loaders: [
