@@ -21,7 +21,7 @@
 15. **（その2・修正 2 回目）web/checks/component-order.mts、stories.mts、no-suppress.mts の足した部分:** `unwrap` が自分を呼んで、`memo(forwardRef(...))` の二重の包みをほどく（再帰）。ストーリーの名前つき export は、`(const|let|function|async\s+function|class)` の正規表現で、値の export だけを数える（`export type`・`export {}`・`export * from` は数えない）。`.TS`・`.Tsx` のような大文字の拡張子は、正規表現の `i` で見る。
 16. **（その3）web/.storybook/、web/src/components/atoms/Button.tsx と Button.stories.tsx:** Storybook の設定（`StorybookConfig`、`mergeConfig`、`storybookTest`、`new URL('.', import.meta.url)`）、`Record<K, V>`、`Omit`、交差型 `A & B`、分割代入と `...props`、Tailwind の `disabled:`・`hover:`・`border-ink/30`。ストーリーは `satisfies Meta<typeof 部品>`、`StoryObj`、`fn()`（スパイ）、`play`（`async` / `await`、`within`、`getByRole`、`userEvent.click`、`expect`）。
 
-17. **（その3）web/src/hooks/eventLog.ts、useEventSource.ts、web/src/components/organisms/EventLog.tsx、EventLog.stories.tsx、web/tests/event-source.test.ts:** ひな形（下の「ひな形」）。`readonly`、ユニオン型と `A | undefined`、型の絞り込み（`action.type === 'pause'`）、関数を返す関数の型（`() => () => void`）、`new Set<() => void>()`、`let x: A | undefined = undefined`、`useSyncExternalStore`、`use(Promise)` と `Suspense`、`useReducer`、`ReturnType<typeof f>`、`loaders` と `loaded`、`findByText` / `queryByText` / `waitFor`、`as`（型の指定）。
+17. **（その3）web/src/hooks/eventLog.ts、useEventSource.ts、web/src/components/organisms/EventLog.tsx、EventLog.stories.tsx、web/tests/event-source.test.ts:** ひな形（下の「ひな形」）。`readonly`、ユニオン型と `A | undefined`、型の絞り込み（`action.type === 'pause'`）、関数を返す関数の型（`() => () => void`）、`new Set<() => void>()`、`let x: A | undefined = undefined`、`useSyncExternalStore`、`use(Promise)` と `Suspense`、`useReducer`、`ReturnType<typeof f>`、`loaders` と `loaded`、`findByText` / `queryByText` / `waitFor`、`as`（型の指定）、`.some`、`+= 1`、`new Set(配列).size`（修正 1 回目）。
 ## よく出てくる記号
 
 | 書き方 | 意味 |
@@ -69,6 +69,10 @@ DB を触るコードは、この PR にはありません。
 - **画面に出る値は `useReducer`:** reducer は React に頼らない関数にして、Vitest で直接テストする。
 - **テストしやすくする:** 本物の `EventSource` は `openEventSource` の 1 か所だけ。入れ物は `open` を引数で受け取るので、テストと Storybook は偽物を渡す。
 - **部品の中の順番:** フック → 計算した値 → イベントの関数 → JSX。
+- **`key` の id:** サーバーが `id:` を送らないと、`event.lastEventId` は空か前の値のままになる。入れ物は、id が空か、一覧にもう有るときは、`local-連番` の id に替える（`receive`）。部品の `key={item.id}` は、この id が重ならないことに頼っている。
+- **注意（`connect` が `snapshot` を替える）:** `subscribe` の中の `connect` は、接続を始めるとき `snapshot` を新しいオブジェクトに替える（`status` を `connecting` にする）。購読し直すたびに、状態の値が 1 回替わる。`getSnapshot` は、替えたあとは同じ値を返すので描き直しは止まるが、`subscribe` が読む側の描画中に呼ばれる前提では書かないこと。
+- **注意（`closed` のあとは再接続しない）:** ブラウザが再接続を諦める（`onError(true)`）と状態は `closed` になるが、入れ物は全員の購読が外れるまで接続し直さない。再接続したいときは、部品の側で購読を外してから付け直す（`key` を替えて部品を作り直す）か、入れ物に再接続の操作を足す。ひな形には入れていない。
+- **ストーリーで「出ていない」を確かめる:** 固定の待ち時間（`setTimeout`）は使わない。確かめたい出来事のあとに、別の目に見える出来事（例: 「切断」）を流し、それが見えるまで待ってから「出ていない」を確かめる。同じ入れ物の更新は順番に描かれるので、あとの出来事が見えたら、前の出来事の描き直しも終わっている。
 
 ## 仕様として決めたこと
 - **同じ段どうしの読み込みは止めない。** `./Other` も `../atoms/Other`（atoms の中から）も通る。`no-restricted-imports` のパターンでは、`./Other` と `../atoms/Other` を見分けられず、片方だけ止めると書き方で結果が変わってしまうため、そろえた。止めるのは「自分より上の段」だけ（`web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx`）。

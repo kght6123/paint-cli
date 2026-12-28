@@ -52,6 +52,7 @@ export function createEventSourceStore(
     let snapshot: EventSnapshot = { status: 'connecting', items: [] };
     // let x: A | undefined = undefined は、最初は「まだ無い」で、あとで閉じる関数を入れる。値なしの let x; は禁止なので = undefined と書く。
     let close: (() => void) | undefined = undefined;
+    // 連番の数。id を作り直すたびに 1 ずつ増やす（+= 1 は「1 を足して入れ直す」）。
     let sequence = 0;
 
     // 状態を新しいものに替えて、購読者全員に知らせる。forEach は、配列や Set の要素 1 つずつに関数を呼ぶ。
@@ -62,6 +63,8 @@ export function createEventSourceStore(
 
     // 届いた項目を足す。id が空（サーバーが id: を送らない）か、一覧にもう有るときは、連番の id に替える（部品の key が重ならないように）。
     function receive(item: EventItem) {
+        // || は「または」。.some((x) => 条件) は、条件に合う要素が 1 つでもあれば true（同じ id の項目が既にあるか）。
+        // 条 ? A : B は、真なら A、偽なら B。{ ...item, id: ... } は、item を写して id だけ替えた新しいオブジェクト。
         const taken = item.id === '' || snapshot.items.some((entry) => entry.id === item.id);
         sequence += 1;
         const next = taken ? { ...item, id: `local-${sequence}` } : item;

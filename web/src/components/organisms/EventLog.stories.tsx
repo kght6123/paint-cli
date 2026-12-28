@@ -28,6 +28,7 @@ function createFixture(initial: Promise<readonly EventItem[]>) {
         // ?.onOpen() は「受け口があれば呼び、無ければ何もしない」（オプショナルチェーン）。open は「接続できた」、send は「項目が届いた」を流す。
         open: () => connection.handlers?.onOpen(),
         send: (item: EventItem) => connection.handlers?.onItem(item),
+        // onError(true) は「再接続を諦めた」。画面には「切断」と出る。
         close: () => connection.handlers?.onError(true),
     };
 }
@@ -72,6 +73,7 @@ export const Default: Story = {
 
         await userEvent.click(canvas.getByRole('button', { name: '一時停止' }));
         fixture.send({ id: 'live-2', data: '塗りつぶした' });
+        // 「切断」を流す。同じ入れ物に、前の項目のあとで届くので、「切断」が見えたときは、前の項目の描き直しも終わっている。これで、固定の待ち時間なしに「新着が出ていない」を確かめられる。
         fixture.close();
         await canvas.findByText('切断');
         // queryByText は、見つからなければ null を返す（getByText は失敗になる）。「画面に無い」ことの確かめに使う。

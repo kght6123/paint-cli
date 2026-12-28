@@ -139,6 +139,7 @@ describe('createEventSourceStore（状態の読み方）', () => {
         handlers[0]?.onItem({ id: 'x', data: 'd' });
 
         const ids = store.getSnapshot().items.map((entry) => entry.id);
+        // new Set(配列) は、同じ値を 1 つにまとめた集まり。.size は、その数。4 つとも別の id なら 4 になる。
         expect(new Set(ids).size).toBe(4);
         expect(ids[2]).toBe('x');
     });
