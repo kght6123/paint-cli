@@ -140,6 +140,7 @@ impl FsViewer {
     /// すでにある .paint/ を、閲覧のために開く。ロックは取らない。
     /// # Errors
     /// .paint が無いとき（`Error::NotFound`）。
+    // FsReader::open と同じ形だが、open_layout（フォルダの確認とロック）を使わず、フォルダの確認だけをする。is_dir() は、フォルダかどうか。
     pub fn open(project_dir: &Path) -> Result<Self, Error> {
         let dir = project_dir.join(".paint");
         if !dir.is_dir() {
@@ -149,6 +150,7 @@ impl FsViewer {
             )));
         }
 
+        // Self { dir } は、フィールド名 dir と同じ名前の変数 dir を渡す省略。ロックのファイルは持たないので、FsReader のような _lock の項目が無い。
         Ok(Self { dir })
     }
 }
@@ -874,6 +876,7 @@ mod tests {
     }
 
     #[test]
+    // assert_eq!(a, b) は a と b が等しいか。viewer.read_project() の戻り値は Result で、Ok(project()) と比べる。drop(writer) は、writer をここで捨てて（排他ロックを外して）、持っている間だけ読めたことを確かめる。
     // paint serve の閲覧は、書く paint の排他ロックに参加しない。書く側が持っている間も、同じ project.json を読める。
     fn 閲覧用は書き込み用が排他ロックを持っている間も開けて読める() {
         let dir = TestDir::new("fs_viewer_while_writer");
