@@ -1,7 +1,9 @@
+// CompareOption は選択肢の型（hooks/wipe.ts）。organisms は、molecules（CheckpointSelect）と、同じ段の WipeStage を読める。
 import type { CompareOption } from '../../hooks/wipe.ts';
 import { CheckpointSelect } from '../molecules/CheckpointSelect.tsx';
 import { WipeStage } from './WipeStage.tsx';
 
+// before と after は、選んでいる id。beforeSrc などは、WipeStage に渡す値。onBefore・onAfter は、選び直したとき id を渡して呼ぶ関数。
 type Props = {
     options: readonly CompareOption[];
     before: string;
@@ -19,6 +21,8 @@ type Props = {
 };
 
 /** 2 つのチェックポイントを選んで、ワイプで比べる画面 */
+// { options, before, after, onBefore, onAfter, ...stage } は、受け取った props から名前を取り出し、残り全部（...stage）を stage にまとめる（分割代入の rest）。残りは、そのまま WipeStage に {...stage} で渡す。
+// <section> は、まとまりを表す要素。h-full は高さいっぱい、gap-3 は子の隙間、p-6 は余白、flex gap-4 は選ぶ欄を横に並べる。text-center は文字を中央に。{stage.beforeLabel} ・ ... は、{ } の中の値が文字として出る。
 export function ComparePanel({ options, before, after, onBefore, onAfter, ...stage }: Props) {
     return (
         <section className="flex h-full min-h-0 flex-col gap-3 p-6">

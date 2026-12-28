@@ -2,10 +2,12 @@
 import type { ReactNode } from 'react';
 
 // canvas と history は、はめ込む場所。ReactNode を受け取り、中に何を置くかは使う側（pages）が決める。
+// actions? の ? は、書かなくてもよい（書かなければ null）。上の帯に置くボタンなどを、props で受ける。
 type Props = { title: string; status: string; actions?: ReactNode; canvas: ReactNode; history: ReactNode };
 
 // テンプレートは、段（atoms < molecules < organisms < templates < pages）の中で、配置だけを決める。データは取らない。
 /** 閲覧画面の配置。上に題と接続の様子、左に絵（主役）、右に履歴 */
+// 帯の右側は、操作（actions）と接続の様子を横に並べる <div>（flex と gap-3）。actions = null は、渡されなかったときの既定値。
 export function ViewerLayout({ title, status, actions = null, canvas, history }: Props) {
     // 全体は縦に並べる箱。flex は並べる箱にする、h-screen は高さを画面いっぱい、flex-col は縦並び、bg-stage は暗い背景（styles.css の @theme）、text-fg は明るい文字色。
     // <header>（上の帯）: flex と justify-between で、題と接続の様子を左右の端に離して置く。border-b は下の線、border-edge は線の色、bg-panel は帯の面の色、px-4 py-2 は左右・上下の余白。

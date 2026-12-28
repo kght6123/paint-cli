@@ -31,6 +31,7 @@ export const Default: Story = {
     },
 };
 
+// args: { actions: ... } は、meta の args のうち actions だけを足す。
 export const Actions: Story = {
     name: '上の帯に、操作のボタンを置ける',
     args: { actions: <button type="button">比べる</button> },

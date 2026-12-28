@@ -4,6 +4,7 @@ import { compareOptions } from '../../hooks/wipe.ts';
 import { SAMPLE_CHECKPOINTS, sampleImage } from '../../samples/sample.ts';
 import { ComparePanel } from './ComparePanel.tsx';
 
+// args は、props の初期値。compareOptions(SAMPLE_CHECKPOINTS) は、見本の履歴から選択肢を作る。h-[28rem] は高さ 28rem。そのほかは Canvas.stories.tsx と HistoryItem.stories.tsx で説明済み。
 const meta = {
     title: 'organisms/ComparePanel',
     component: ComparePanel,
@@ -35,6 +36,7 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
+// toHaveValue('current') は、後ろの欄が「現在」を選んでいること。getByText(/320×200/) は、その文字を含む要素。
 export const Default: Story = {
     name: '前と後ろを選ぶ欄と、重ねた絵と、大きさを出す',
     play: async ({ canvasElement }) => {

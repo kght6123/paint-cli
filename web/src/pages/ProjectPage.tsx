@@ -1,5 +1,6 @@
 // use は、Promise を読むフック（届くまで Suspense の fallback が出る。EventLog.tsx で説明済み）。useDeferredValue は、値が変わったあとも、新しい値の用意（読み込み）ができるまで、古い値を使い続けるフック。useReducer は EventLog.tsx で説明済み。
 import { Suspense, use, useDeferredValue, useReducer, useSyncExternalStore } from 'react';
+// Dispatch<操作の型> は、useReducer が返す dispatch 関数の型。
 import type { Dispatch } from 'react';
 // pages は、下の段（organisms・templates）を全部読める。
 import { Button } from '../components/atoms/Button.tsx';
@@ -26,6 +27,7 @@ type Props = {
     resolveImage?: (selected: string, revision: number) => string;
 };
 
+// 下の WipeView が受け取る値。ProjectBody が持つ状態（wipe）と dispatch を、子の部品へ props で渡す。
 type WipeViewProps = {
     project: ProjectInfo;
     wipe: WipeState;
@@ -35,8 +37,10 @@ type WipeViewProps = {
 
 // ワイプで比べる画面。前を選んでいなければ、いちばん新しいチェックポイント（無ければ現在）。選んだ id から、絵の道・名前・大きさを作って ComparePanel に渡す。
 function WipeView({ project, wipe, dispatch, resolveImage }: WipeViewProps) {
+    // a ?? b ?? c は、a が無ければ b、b も無ければ c。前を選んでいなければ、最後（いちばん新しい）のチェックポイントの id（at(-1) は最後の要素、?. は、無ければ undefined）。
     const before = wipe.before ?? project.checkpoints.at(-1)?.id ?? CURRENT;
     const options = compareOptions(project.checkpoints);
+    // 後ろの絵の大きさ。find で見つけたチェックポイントか、無ければ（現在なら）project。どちらも width と height を持つ。title は、id から画面に出す名前を引く小さな関数（find で探し、?. で無ければ undefined、?? id で見つからなければ id）。
     const size = project.checkpoints.find((entry) => entry.id === wipe.after) ?? project;
     const title = (id: string) => options.find((option) => option.id === id)?.title ?? id;
 
@@ -52,6 +56,7 @@ function WipeView({ project, wipe, dispatch, resolveImage }: WipeViewProps) {
             width={size.width}
             height={size.height}
             ratio={wipe.ratio}
+            // onBefore などの () => dispatch(...) は、選んだ・動かしたとき、reducer に操作を送る、その場で書いた関数。
             onBefore={(id) => dispatch({ type: 'before', id })}
             onAfter={(id) => dispatch({ type: 'after', id })}
             onRatio={(ratio) => dispatch({ type: 'ratio', ratio })}
@@ -117,6 +122,7 @@ function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, reso
     const checkpoint = project.checkpoints.find((entry) => entry.id === view.selected);
     // `${a || b}...` の || は、a が空の文字なら b。名前が空なら id を出す。
     const label = checkpoint === undefined ? '現在の絵' : `${checkpoint.name || checkpoint.id} の絵`;
+    // <Button> は atom（Button.tsx）。aria-pressed は押された状態、disabled は、押せない（チェックポイントが 1 つも無いとき）。onClick で、開閉の操作を reducer に送る。variant は、開いているとき目立つ色。
     const toggle = (
         <Button
             variant={wipe.open ? 'primary' : 'secondary'}
@@ -127,6 +133,7 @@ function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, reso
             ワイプで比べる
         </Button>
     );
+    // 開いているときは、絵の代わりにワイプの画面を canvas の場所に置く（下の canvas={wipe.open ? wipeView : canvas}）。actions={toggle} は、上の帯にボタンを置く。
     const wipeView = <WipeView project={project} wipe={wipe} dispatch={wipeDispatch} resolveImage={resolveImage} />;
     // JSX は変数に入れて、あとで渡せる。checkpoint?.width ?? project.width は、「チェックポイントがあればその幅、無ければ（いまの絵なら）プロジェクトの幅」（?. は、無ければ undefined、?? は、undefined のときの代わり）。絵の道は resolveImage(見る絵, 版) で作る。
     const canvas = (

@@ -259,6 +259,7 @@ export const Throttled: Story = {
     },
 };
 
+// findByRole は、現れるまで待つ。selectOptions で前を選び直すと、前の絵の道が替わる。もう一度ボタンを押すと、ワイプが閉じて「現在の絵」に戻る。
 export const Wipe: Story = {
     name: 'ワイプで比べるを押すと前と後ろを重ねて見せ、選び直すと絵が替わり、もう一度押すと戻る',
     play: async ({ canvasElement, loaded }) => {
@@ -290,6 +291,7 @@ export const Wipe: Story = {
     },
 };
 
+// fixture.server.project を、チェックポイントが空のプロジェクトに替えてから開く。toBeDisabled は、押せない状態か。
 export const WipeUnavailable: Story = {
     name: 'チェックポイントが無いときは、ワイプで比べるを押せない',
     loaders: [

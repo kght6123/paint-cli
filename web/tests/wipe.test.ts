@@ -78,6 +78,7 @@ describe('keyRatio（キーで境目を動かす）', () => {
     });
 });
 
+// checkpoint(id, name) は、テストで使う、チェックポイント 1 つを作る小さな関数（: CheckpointInfo は、戻り値の型）。
 describe('compareOptions（比べる相手の選択肢）', () => {
     const checkpoint = (id: string, name: string): CheckpointInfo => ({
         id,
