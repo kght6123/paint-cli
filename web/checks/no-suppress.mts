@@ -9,6 +9,7 @@ const WORDS = [
     ['eslint', '-disable'],
     ['@ts', '-ignore'],
     ['@ts', '-nocheck'],
+    ['@ts', '-expect-error'],
 ].map((pieces) => pieces.join(''));
 
 // わざと違反したファイルの置き場は、見ない（そこにはこの文字が、狙って書いてある）。

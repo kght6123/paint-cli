@@ -154,7 +154,7 @@ export const LINT_RULES: DummyRuleMap = {
     'react/no-clone-element': 'error',
     'paint/no-context-element': 'error',
     'typescript/no-explicit-any': 'error',
-    // 説明つきの @ts-expect-error も止める（true は、説明があっても禁止）。
+    // 説明つきの ts-expect-error も止める（true は、説明があっても禁止）。
     'typescript/ban-ts-comment': ['error', { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true }],
     'no-console': 'error',
     // ['error', { max: 60 }] は、重さと設定の組。1つの関数は 60 行まで。

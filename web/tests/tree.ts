@@ -13,6 +13,7 @@ export const DISABLE_WORDS = [
     ['eslint', '-disable'],
     ['@ts', '-ignore'],
     ['@ts', '-nocheck'],
+    ['@ts', '-expect-error'],
 ].map((pieces) => pieces.join(''));
 
 // web/ のフォルダ。実行する自作の検査（checks/run.mts）の場所を決めるために使う。

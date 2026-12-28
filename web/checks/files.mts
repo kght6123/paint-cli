@@ -3,14 +3,18 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// 中を見ないフォルダの名前。ライブラリ、ビルドの出力、git の中身。
+// 中を見ないフォルダの名前。ライブラリと git の中身は、どこにあっても見ない。
 // new Set([...]) は、重複しない値の集まり。.has(値) で、入っているかを調べる。
-const SKIPPED_DIRS = new Set(['node_modules', 'target', 'dist', '.git']);
+const SKIPPED_ANYWHERE = new Set(['node_modules', '.git']);
+// ビルドの出力（target、dist）は、リポジトリの一番上と web/ の直下だけ見ない。ほかの場所の同じ名前のフォルダ（src/dist など）は、ふつうのフォルダとして見る。
+const SKIPPED_AT_TOP = new Set(['target', 'dist']);
+const TOP_DIRS = new Set(['', 'web']);
 
 // root の下のファイルを、root からの相対パス（/ 区切り）の並びで返す。シンボリックリンクは、たどらない。
-// export は、外のファイルから読めるようにする。dir = '' は、引数の既定値（渡さなければ空の文字）。戻り値の型 string[] は、文字の並び。
+// withLinks が true なら、シンボリックリンクも「ファイル」として並びに入れる（中身は読まず、名前だけ見る検査のため）。
+// export は、外のファイルから読めるようにする。dir = '' と withLinks = false は、引数の既定値。戻り値の型 string[] は、文字の並び。
 // 再帰は、関数が自分自身を呼ぶ書き方。フォルダの中を、深さに関係なく読める。
-export function listFiles(root: string, dir = ''): string[] {
+export function listFiles(root: string, dir = '', withLinks = false): string[] {
     // withFileTypes: true を付けると、名前だけでなく、フォルダかファイルかも分かる（Dirent）。
     const entries = readdirSync(join(root, dir), { withFileTypes: true });
     // flatMap は、1つずつ並びに直してから、1本の並びにつなぐ。[] を返せば、その要素は無かったことになる。
@@ -18,16 +22,21 @@ export function listFiles(root: string, dir = ''): string[] {
         // `a === '' ? A : B` は、条件が真なら A、偽なら B。`${...}` は、文字に値を埋め込むテンプレート文字列。
         const path = dir === '' ? entry.name : `${dir}/${entry.name}`;
         // if (条件) 式; は、中括弧なしの短い if。フォルダなら、除くフォルダは空の並び、それ以外は中を読む。
-        if (entry.isDirectory()) return SKIPPED_DIRS.has(entry.name) ? [] : listFiles(root, path);
-        // 通常のファイルなら [path]、シンボリックリンクなどなら空の並び。
-        return entry.isFile() ? [path] : [];
+        // `A || (B && C)` は「A か、B かつ C」。ビルドの出力は、親が一番上か web/ のときだけ除く。
+        if (entry.isDirectory()) {
+            const skipped = SKIPPED_ANYWHERE.has(entry.name) || (SKIPPED_AT_TOP.has(entry.name) && TOP_DIRS.has(dir));
+            return skipped ? [] : listFiles(root, path, withLinks);
+        }
+        // 通常のファイルなら [path]。シンボリックリンクは、withLinks のときだけ [path]、それ以外は空の並び。
+        return entry.isFile() || (withLinks && entry.isSymbolicLink()) ? [path] : [];
     });
 }
 
-// 検査の対象にしない、わざと違反したファイルの置き場と、テストのフォルダか。
-// path.split('/') は、/ で区切って並びにする。.includes('tests') は、その名前が並びに入っているか。
+// 検査の対象にしない、web/tests/（テストと、わざと違反した見本の置き場）の中か。
+// ほかの場所の tests/ という名前のフォルダ（web/src/components/atoms/tests/ など）は、ふつうのフォルダとして見る。
+// startsWith は、先頭が一致するか。
 export function isUnderTests(path: string): boolean {
-    return path.split('/').includes('tests');
+    return path.startsWith('web/tests/');
 }
 
 // ファイルの中身を文字で読む。

@@ -276,6 +276,18 @@ fn ts_の_コメント行と_web_の_tests_は大きさに数えない() {
     assert_eq!(labels_of(&run(&code_repo, &[])), ["allow-large-pr"]);
 }
 
+#[test]
+// TypeScript の /* */ の行は、// ではないので、コメントとは数えない（今の仕様）。301行足すと大きすぎで赤になる。
+fn ts_の_ブロックコメントの行は大きさに数える() {
+    let repo = TempRepo::new(
+        "ts-block-comments",
+        &[("a.txt", "1\n")],
+        &[("web/src/a.ts", &lines(301, "/* 説明 */"))],
+    );
+
+    assert_eq!(labels_of(&run(&repo, &[])), ["allow-large-pr"]);
+}
+
 // 追加の .rs の中身 head を、a.txt だけの base に足した PR を検査して、赤の印（ラベル）の並びを返す。
 fn size_labels(label: &str, head: &str) -> Vec<&'static str> {
     let repo = TempRepo::new(label, &[("a.txt", "1\n")], &[("src/a.rs", head)]);

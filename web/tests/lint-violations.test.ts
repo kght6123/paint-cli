@@ -28,7 +28,7 @@ const CASES: Record<string, Expected> = {
     'react/dangerously.tsx': ['react(no-danger)', 'dangerouslySetInnerHTML'],
     'react/explicit-any.ts': ['typescript(no-explicit-any)', 'Unexpected `any`'],
     'react/ts-ignore.ts': ['typescript(ban-ts-comment)', ['@ts', '-ignore'].join('')],
-    'react/ts-expect-error-described.ts': ['typescript(ban-ts-comment)', '@ts-expect-error'],
+    'react/ts-expect-error-described.ts': ['typescript(ban-ts-comment)', ['@ts', '-expect-error'].join('')],
     'react/ts-nocheck.ts': ['typescript(ban-ts-comment)', ['@ts', '-nocheck'].join('')],
     'react/console-log.ts': ['eslint(no-console)', 'Unexpected console statement'],
     'react/long-function.ts': ['eslint(max-lines-per-function)', 'Maximum allowed is 60'],

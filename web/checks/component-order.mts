@@ -10,6 +10,8 @@ const SOURCE = /^web\/(src|lint|checks)\/.+\.(ts|tsx|mts)$/;
 const RANKS = ['フック', '計算した値', 'イベントの関数'] as const;
 // `^use([A-Z]|$)` は、use で始まり、次が大文字か、そこで終わる名前（use、useState、useReducer など）。
 const HOOK_NAME = /^use([A-Z]|$)/;
+// 部品を包む関数の名前（使えない書き方だが、書かれても順番は検査にかける）。
+const WRAPPERS = new Set(['memo', 'forwardRef']);
 
 // type は、型に名前を付ける。readonly は、中身を変えられない。ts.Statement[] は、文（Statement）の並び。
 type Body = readonly ts.Statement[];
@@ -29,9 +31,11 @@ function rankOf(statement: ts.Statement): number | undefined {
     if (ts.isFunctionDeclaration(statement)) return 2;
     if (ts.isExpressionStatement(statement)) return isHookCall(statement.expression) ? 0 : undefined;
     if (!ts.isVariableStatement(statement)) return undefined;
-    // `a[0]?.b` は、a[0] が無い（undefined の）ときは、エラーにせず undefined を返す。
-    const init = statement.declarationList.declarations[0]?.initializer;
-    if (isHookCall(init)) return 0;
+    // `const a = 1, b = useX();` のように、1 つの文に宣言が並ぶことがある。どれか 1 つでもフックなら、この文はフック。
+    // some は、1 つでも条件に合うか。`a?.b` は、a が無い（undefined の）ときは、エラーにせず undefined を返す。
+    const declarations = statement.declarationList.declarations;
+    if (declarations.some((declaration) => isHookCall(declaration.initializer))) return 0;
+    const init = declarations[0]?.initializer;
     return init !== undefined && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? 2 : 1;
 }
 
@@ -63,14 +67,26 @@ function orderProblems(body: Body, lineOf: (node: ts.Node) => number): string[] 
 // { name: 文; fn: Node または undefined } は、項目の名前と型を決めた型。
 type Named = { name: string; fn: ts.Node | undefined };
 
-// 文が「function 名前() {}」か「const 名前 = 関数」なら、名前と関数を返す。
-// `statement.name?.text ?? ''` は、名前があればその文字、無ければ空の文字。
+// memo(...)・forwardRef(...)・React.memo(...) の、包んでいる中の関数を取り出す（包みの無い式は、そのまま返す）。
+// 呼び出しの最初の引数（arguments[0]）が関数のときだけ。
+function unwrap(node: ts.Node | undefined): ts.Node | undefined {
+    if (node === undefined || !ts.isCallExpression(node)) return node;
+    const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
+    const wrapped = ts.isIdentifier(callee) && WRAPPERS.has(callee.text) ? node.arguments[0] : undefined;
+    return wrapped ?? node;
+}
+
+// 文が「function 名前() {}」「const 名前 = 関数」「export default 関数」なら、名前と関数を返す。
+// `export default () => {}` や `export default function () {}` は名前が無いので、部品の名前に当たる名前として 'Default' を使う。
+// `statement.name?.text ?? 'Default'` は、名前があればその文字、無ければ 'Default'。
 function namedFunction(statement: ts.Statement): Named | undefined {
-    if (ts.isFunctionDeclaration(statement)) return { name: statement.name?.text ?? '', fn: statement };
+    if (ts.isFunctionDeclaration(statement)) return { name: statement.name?.text ?? 'Default', fn: statement };
+    // ExportAssignment は、export default 式 の形。
+    if (ts.isExportAssignment(statement)) return { name: 'Default', fn: unwrap(statement.expression) };
     if (!ts.isVariableStatement(statement)) return undefined;
     const declaration = statement.declarationList.declarations[0];
     const name = declaration !== undefined && ts.isIdentifier(declaration.name) ? declaration.name.text : '';
-    return { name, fn: declaration?.initializer };
+    return { name, fn: unwrap(declaration?.initializer) };
 }
 
 // 大文字で始まる名前の関数で、中に JSX がある部品の、本体の文の並び。

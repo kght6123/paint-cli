@@ -52,7 +52,40 @@ describe('部品の中の順番が崩れていたら赤', () => {
         const source = `export const Counter = () => {\n${VALUE}${HOOK}${RETURN}};\n`;
         expect(found(source)).toHaveLength(1);
     });
+});
 
+describe('いろいろな書き方の部品も、順番を見る', () => {
+    test('2つ目以降の宣言にあるフックも見る', () => {
+        const result = found(component(VALUE, '    const a = 1, b = useX();\n', RETURN));
+        expect(result).toHaveLength(1);
+        expect(result[0]).toContain('フック');
+    });
+
+    test('export default の無名の関数・アロー関数の部品も見る', () => {
+        const arrow = `export default () => {\n${VALUE}${HOOK}${RETURN}};\n`;
+        const fn = `export default function () {\n${VALUE}${HOOK}${RETURN}}\n`;
+        expect(found(arrow)).toHaveLength(1);
+        expect(found(fn)).toHaveLength(1);
+    });
+
+    test.each(['memo', 'forwardRef', 'React.memo'])('%s(...) で包んだ部品も見る', (wrapper) => {
+        const arrow = `export const Counter = ${wrapper}(() => {\n${VALUE}${HOOK}${RETURN}});\n`;
+        const named = `export const Counter = ${wrapper}(function Counter() {\n${VALUE}${HOOK}${RETURN}});\n`;
+        const direct = `export default ${wrapper}(() => {\n${VALUE}${HOOK}${RETURN}});\n`;
+        expect(found(arrow)).toHaveLength(1);
+        expect(found(named)).toHaveLength(1);
+        expect(found(direct)).toHaveLength(1);
+    });
+
+    test('順番が正しければ、包んだ部品も無名の部品も通る', () => {
+        const wrapped = `export const Counter = memo(() => {\n${HOOK}${VALUE}${RETURN}});\n`;
+        const anonymous = `export default () => {\n${HOOK}${VALUE}${RETURN}};\n`;
+        expect(found(wrapped)).toEqual([]);
+        expect(found(anonymous)).toEqual([]);
+    });
+});
+
+describe('部品ではない関数と、見ない場所', () => {
     test('JSX を返さない関数と、小文字で始まる関数は見ない', () => {
         const plain = `export function build() {\n${VALUE}${HOOK}    return state;\n}\n`;
         expect(found(plain)).toEqual([]);
