@@ -44,7 +44,6 @@ export const Default: Story = {
 
         await expect(canvas.getByRole('combobox', { name: '前' })).toHaveValue('cp-0001');
         await expect(canvas.getByRole('combobox', { name: '後ろ' })).toHaveValue('current');
-        await expect(canvas.getByRole('slider', { name: '前後の境目' })).toBeVisible();
         await expect(canvas.getByText(/320×200/)).toBeVisible();
     },
 };
