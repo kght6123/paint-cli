@@ -70,6 +70,7 @@ export const Disabled: Story = {
 
 // 暗い舞台（bg-stage）の上に、全部の種類のボタンを並べる。マウスを載せたとき（hover）とキーボードで選んだとき（focus-visible）は、文字と背景の明るさの比が 4.5 以上（WCAG の AA）。
 // 押せないボタンは、意図して薄くしている（opacity-50）。WCAG は押せない部品に比を求めないので、消えてしまわない下限として 2 を確かめる。
+// decorators ではなく render で 4 つ並べる。for (const x of [...] as const) の as const は、並びの中身を、決まった文字の組として扱う（型が 'hover' | 'focus-visible' になる）。expect(値, 説明) の 2 つ目は、失敗したときに出す文。
 export const Readable: Story = {
     name: '全部の種類のボタンは、hover と focus-visible で、暗い舞台の上でも文字が読める',
     render: () => (

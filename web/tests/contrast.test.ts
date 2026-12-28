@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { contrastRatio, overColor } from '../src/hooks/contrast.ts';
 
+// toBeCloseTo(値, 桁) は、小数の誤差を許して近いか。toBeLessThan は「より小さい」。const stage: [number, number, number] は、3 つの数のタプルの型を書いた変数。
 describe('contrastRatio（文字と背景の明るさの差）', () => {
     test('黒と白は 21、同じ色は 1', () => {
         expect(contrastRatio([0, 0, 0], [255, 255, 255])).toBeCloseTo(21, 5);

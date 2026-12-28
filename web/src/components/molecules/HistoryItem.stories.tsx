@@ -41,6 +41,7 @@ export const Selected: Story = {
 };
 
 // 履歴は、暗い面（bg-panel）の上に置く。マウスを載せた行（選んでいない行と、選んでいる行）の文字が、背景に対して、明るさの比 4.5 以上で読める。
+// decorators は、見本を包む関数の並び。(Story) => (<div>...<Story /></div>) は、見本を、幅 18rem（w-72）・暗い面（bg-panel）・余白 0.75rem（p-3）の箱で包む。
 export const HoverReadable: Story = {
     name: '履歴の行は、マウスを載せても、暗い面の上で文字が読める',
     decorators: [
@@ -57,6 +58,7 @@ export const HoverReadable: Story = {
     },
 };
 
+// HoverReadable.decorators と .play は、上の見本の設定を使い回す（同じ確かめを、選んでいる行でもする）。
 export const SelectedHoverReadable: Story = {
     name: '選んでいる履歴の行も、マウスを載せて、暗い面の上で文字が読める',
     args: { selected: true },
