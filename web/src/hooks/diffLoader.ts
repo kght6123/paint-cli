@@ -13,9 +13,6 @@ export type DiffLoader = {
     readonly subscribe: (listener: () => void) => () => void;
 };
 
-// 読み直す回数の上限。間隔は、1 回ごとに倍にする（retryMs、2 倍、4 倍）。
-const MAX_RETRIES = 3;
-
 // HTTP の失敗（status つき）の Error を作る。Object.assign(a, b) は、a に b の項目を足して a を返す。status が無い失敗は、接続の失敗（fetch が投げる TypeError など）。
 export function httpError(message: string, status: number): Error & { readonly status: number } {
     return Object.assign(new Error(message), { status });
@@ -23,9 +20,9 @@ export function httpError(message: string, status: number): Error & { readonly s
 
 // 読み直してよい失敗か。接続の失敗（status が無い）と 5xx（サーバー側の一時的な失敗）だけ。4xx（頼み方が悪い）と、形が違う（200 なのに読めない）は、読み直しても同じ。'status' in error は、error にその項目があるか。
 function retryable(error: unknown): boolean {
-    if (!(error instanceof Error) || !('status' in error) || typeof error.status !== 'number') return true;
+    const status = error instanceof Error && 'status' in error ? error.status : undefined;
 
-    return error.status >= 500;
+    return typeof status !== 'number' || status >= 500;
 }
 
 // 比べた結果の入れ物を作る。fetchDiff は、本物なら pages/api.ts の fetchDiff、テストなら偽物。retryMs = 2000 は、渡されなければ 2000 ミリ秒（引数の既定値）。
@@ -37,18 +34,13 @@ export function createDiffLoader(
     const results = new Map<string, DiffResult | undefined>();
     const listeners = new Set<() => void>();
 
-    // forEach((listener) => listener()) は、集まりの 1 つずつを呼ぶ。購読している全員に知らせる。
-    function notify() {
+    // 結果を表に入れて、購読している全員に知らせる。forEach((listener) => listener()) は、集まりの 1 つずつを呼ぶ。
+    function settle(key: string, result: DiffResult) {
+        results.set(key, result);
         listeners.forEach((listener) => listener());
     }
 
-    // 結果を表に入れて、知らせる。
-    function settle(key: string, result: DiffResult) {
-        results.set(key, result);
-        notify();
-    }
-
-    // 取得する。attempt は、何回目の読み直しか（最初は 0）。失敗しても結果は表に残す（undefined に戻さない = 表示がちらつかない）。読み直してよい失敗で、回数の上限までなら、setTimeout で、retryMs × 2 の attempt 乗 たってから、もう一度取得する。
+    // 取得する。attempt は、何回目の読み直しか（最初は 0）。失敗しても結果は表に残す（undefined に戻さない = 表示がちらつかない）。読み直してよい失敗で、3 回（attempt が 0・1・2 のとき）までなら、setTimeout で、retryMs × 2 の attempt 乗 たってから、もう一度取得する。
     // (error: unknown) は、何が投げられたか分からない値で、Error ならそのメッセージを使う（error instanceof Error ? ... : ...）。fetchDiff(...).then(成功のとき, 失敗のとき) は、projectLoader.ts の settle と同じ形。
     function load(from: string, to: string, attempt: number) {
         const key = `${from} ${to}`;
@@ -57,7 +49,7 @@ export function createDiffLoader(
             (error: unknown) => {
                 const message = error instanceof Error ? error.message : '読み込めませんでした';
                 settle(key, { kind: 'error', message });
-                if (retryable(error) && attempt < MAX_RETRIES) {
+                if (retryable(error) && attempt < 3) {
                     setTimeout(() => load(from, to, attempt + 1), retryMs * 2 ** attempt);
                 }
             },
@@ -79,9 +71,7 @@ export function createDiffLoader(
     function subscribe(listener: () => void) {
         listeners.add(listener);
 
-        return () => {
-            listeners.delete(listener);
-        };
+        return () => listeners.delete(listener);
     }
 
     return { peek, subscribe };

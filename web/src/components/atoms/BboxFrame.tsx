@@ -1,6 +1,7 @@
 // Bbox と Size は型（hooks/diff.ts）。bboxStyle は、枠の位置と大きさを %で返す。atoms は、hooks を読める。
 import { bboxStyle } from '../../hooks/diff.ts';
-import type { Bbox, Size } from '../../hooks/diff.ts';
+import type { Bbox } from '../../hooks/diff.ts';
+import type { Size } from '../../hooks/stage.ts';
 
 type Props = { bbox: Bbox; canvas: Size };
 
