@@ -38,7 +38,8 @@ async function settle(fetchProject: () => Promise<ProjectInfo>): Promise<Project
 }
 
 /**
- * 取得を、間隔をあけて 1 つずつにする。待っている間に来た呼び出しは、同じ 1 回の取得にまとめる（連続の知らせで、取得が重ならないように）。
+ * 取得を、1 つずつ、間隔をあけて始める。前の取得が終わるのを待ち、始めてから intervalMs たってから次を始める。
+ * まだ始まっていない取得を待つ呼び出しは、同じ 1 回の取得にまとめる（取得の途中に来た呼び出しも、次の 1 回にまとまる）。
  * 失敗は投げずに error の結果にする。
  */
 // 戻り値の型 () => Promise<ProjectResult> は、引数なしで約束を返す関数。Number.NEGATIVE_INFINITY は「いちばん小さい数」で、最初の取得は待たない。
@@ -46,24 +47,33 @@ export function createThrottledFetch(
     fetchProject: () => Promise<ProjectInfo>,
     intervalMs: number,
 ): () => Promise<ProjectResult> {
-    // let x: A | undefined = undefined は、あとで入れ替える変数。shared は、待っている取得の約束。lastStart は、最後に取得を始めた時刻（ミリ秒）。
-    let shared: Promise<ProjectResult> | undefined = undefined;
+    // let x: A | undefined = undefined は、あとで入れ替える変数。waiting は、まだ始まっていない取得の約束。running は、いま走っている取得の約束（settle は投げないので、必ず果たされる）。lastStart は、最後に取得を始めた時刻（ミリ秒）。
+    let waiting: Promise<ProjectResult> | undefined = undefined;
+    let running: Promise<ProjectResult | void> = Promise.resolve();
     let lastStart = Number.NEGATIVE_INFINITY;
 
-    // Date.now() は今の時刻（ミリ秒）。待ちが終わったら、時刻を覚え、待っている取得を空にして、取得を始める。
+    // Date.now() は今の時刻（ミリ秒）。取得を始めるとき、時刻を覚え、待っている取得を空にして、走っている取得として覚える。
     function start(): Promise<ProjectResult> {
         lastStart = Date.now();
-        shared = undefined;
+        waiting = undefined;
+        const result = settle(fetchProject);
+        running = result;
 
-        return settle(fetchProject);
+        return result;
     }
 
-    // Math.max(0, x) は大きいほう（マイナスの待ちにしない）。shared ??= A は「shared が空のときだけ A を入れる」。new Promise<void>((resolve) => setTimeout(resolve, wait)) は、wait ミリ秒たつと果たされる約束。.then(start) で、待ったあとに start を呼ぶ。
-    return function request() {
-        const wait = Math.max(0, lastStart + intervalMs - Date.now());
-        shared ??= new Promise<void>((resolve) => setTimeout(resolve, wait)).then(start);
+    // 走っている取得が終わってから、間隔の残りを待って、始める。Math.max(0, x) は大きいほう（マイナスの待ちにしない）。waiting ??= A は「waiting が空のときだけ A を入れる」。new Promise<void>((resolve) => setTimeout(resolve, ms)) は、ms ミリ秒たつと果たされる約束。
+    function begin(): Promise<ProjectResult> {
+        const ms = Math.max(0, lastStart + intervalMs - Date.now());
+        if (ms === 0) return start();
 
-        return shared;
+        return new Promise<void>((resolve) => setTimeout(resolve, ms)).then(start);
+    }
+
+    return function request() {
+        waiting ??= running.then(begin);
+
+        return waiting;
     };
 }
 

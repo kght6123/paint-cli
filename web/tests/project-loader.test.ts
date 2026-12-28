@@ -172,3 +172,41 @@ describe('createProjectLoader（連続の知らせは間引く）', () => {
         expect(await loader.load(9)).toEqual({ kind: 'ok', project: project(9) });
     });
 });
+
+describe('createProjectLoader（取得は 1 本ずつ）', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    test('応答が間隔より遅くても、知らせが続く間、同時に走る取得は 1 本だけで、次の取得は読み込みを頼んだあとに始まる', async () => {
+        const run = { running: 0, most: 0, starts: [] as number[] };
+        const fetchProject = async () => {
+            run.running += 1;
+            run.most = Math.max(run.most, run.running);
+            run.starts.push(Date.now());
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            run.running -= 1;
+
+            return project(run.starts.length);
+        };
+        const loader = createProjectLoader(fetchProject, { intervalMs: 100 });
+        const origin = Date.now();
+
+        const first = loader.load(1);
+        await vi.advanceTimersByTimeAsync(120);
+        const second = loader.load(2);
+        await vi.advanceTimersByTimeAsync(120);
+        const third = loader.load(3);
+        await vi.advanceTimersByTimeAsync(2000);
+
+        expect(run.most).toBe(1);
+        expect(run.starts.map((at) => at - origin)).toEqual([0, 300]);
+        expect(await first).toEqual({ kind: 'ok', project: project(1) });
+        expect(await second).toEqual({ kind: 'ok', project: project(2) });
+        expect(await third).toBe(await second);
+    });
+});
