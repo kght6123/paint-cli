@@ -20,6 +20,7 @@
 14. **（その2・修正 1 回目）web/checks/files.mts、no-js.mts、no-suppress.mts、stories.mts、component-order.mts の足した部分:** 除外するフォルダの絞り込み（`SKIPPED_ANYWHERE` と `SKIPPED_AT_TOP`）、正規表現の `i`（大文字小文字を区別しない）、シンボリックリンクを名前だけ見る（`isSymbolicLink`）、ストーリーの中身の確認（`(?!default\b)` は「あとが default ではない」）、1 つの文に並ぶ宣言（`some`）、`export default` と `memo(...)` で包んだ部品（`ts.isExportAssignment`、`unwrap`）。テストは `symlinkSync` でリンクを作る。
 15. **（その3）web/.storybook/、web/src/components/atoms/Button.tsx と Button.stories.tsx:** Storybook の設定（`StorybookConfig`、`mergeConfig`、`storybookTest`、`new URL('.', import.meta.url)`）、`Record<K, V>`、`Omit`、交差型 `A & B`、分割代入と `...props`、Tailwind の `disabled:`・`hover:`・`border-ink/30`。ストーリーは `satisfies Meta<typeof 部品>`、`StoryObj`、`fn()`（スパイ）、`play`（`async` / `await`、`within`、`getByRole`、`userEvent.click`、`expect`）。
 
+16. **（その3）web/src/hooks/eventLog.ts、useEventSource.ts、web/src/components/organisms/EventLog.tsx、EventLog.stories.tsx、web/tests/event-source.test.ts:** ひな形（下の「ひな形」）。`readonly`、ユニオン型と `A | undefined`、型の絞り込み（`action.type === 'pause'`）、関数を返す関数の型（`() => () => void`）、`new Set<() => void>()`、`let x: A | undefined = undefined`、`useSyncExternalStore`、`use(Promise)` と `Suspense`、`useReducer`、`ReturnType<typeof f>`、`loaders` と `loaded`、`findByText` / `queryByText` / `waitFor`、`as`（型の指定）。
 ## よく出てくる記号
 
 | 書き方 | 意味 |
@@ -46,8 +47,27 @@
 | `x satisfies T` | `x` が型 `T` の条件を満たすか確かめる。`x` の型は狭いまま |
 | `async () => { await 処理; }` | `await` は、処理が終わるまで待ってから次へ進む。`async` の関数の中だけで使える |
 | `A & B`（型） | 交差型。A の項目と B の項目の両方を持つ |
+| `Promise<T>` | あとで `T` が届く約束の型。`use(promise)` で読むと、届くまで `Suspense` の fallback が出る |
+| `x?.f()` | `x` があれば `f()` を呼ぶ。無ければ何もしない |
 
 DB を触るコードは、この PR にはありません。
+
+## ひな形（SSE を購読するフックと、それを使う部品）
+書くときの見本です。`./check.sh`（`vp check`、自作の検査、Vitest）と、Storybook の操作テスト（`npm run test-storybook`）を通ることを確かめてから載せています。禁止の一覧（`docs/react-rules.md`）に当たりそうなときは、まずここを写してください。
+
+| 置く場所 | 中身 | 使うもの |
+|---|---|---|
+| `web/src/hooks/eventLog.ts` | 型と reducer（`appendItem`、`viewReducer`）。React に頼らない関数 | Vitest（`web/tests/event-source.test.ts`） |
+| `web/src/hooks/useEventSource.ts` | SSE の入れ物（`createEventSourceStore`）と、それを読むフック（`useEventSource`） | `useSyncExternalStore` |
+| `web/src/components/organisms/EventLog.tsx` | 履歴を `use` で読み、新着をフックで受け、一時停止を `useReducer` で持つ部品 | `use`、`Suspense`、`useReducer`、atom の `Button` |
+| `web/src/components/organisms/EventLog.stories.tsx` | 操作テスト。偽の SSE を `loaders` で作り、`play` から出来事を流す | Storybook、`storybook/test` |
+
+- **`useEffect` の代わり:** 外の流れ（SSE）は、入れ物に `subscribe` と `getSnapshot` を持たせ、`useSyncExternalStore` で読む。接続は、最初の購読で開き、最後の購読が外れたら閉じる。部品の中で接続を開閉しない。
+- **`getSnapshot` は、変わらない間は同じ値を返す。** 状態は新しいオブジェクトに替えるときだけ作り直す。毎回新しいオブジェクトを返すと、描き直しが止まらない。
+- **読み込みは `use` + `Suspense`:** `pages` が `fetch` して Promise を作り、部品へ props で渡す。部品は `use(initial)` で読む。`Suspense` で包むのは、部品の外側（見本では `EventLog` が `EventLogBody` を包む）。
+- **画面に出る値は `useReducer`:** reducer は React に頼らない関数にして、Vitest で直接テストする。
+- **テストしやすくする:** 本物の `EventSource` は `openEventSource` の 1 か所だけ。入れ物は `open` を引数で受け取るので、テストと Storybook は偽物を渡す。
+- **部品の中の順番:** フック → 計算した値 → イベントの関数 → JSX。
 
 ## 仕様として決めたこと
 - **同じ段どうしの読み込みは止めない。** `./Other` も `../atoms/Other`（atoms の中から）も通る。`no-restricted-imports` のパターンでは、`./Other` と `../atoms/Other` を見分けられず、片方だけ止めると書き方で結果が変わってしまうため、そろえた。止めるのは「自分より上の段」だけ（`web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx`）。

@@ -1,3 +1,4 @@
+// describe はテストをまとめる箱、test は 1 つのテスト、expect は「こうなるはず」と確かめる道具（lint-violations.test.ts で説明済み）。
 import { describe, expect, test } from 'vitest';
 import { appendItem, viewReducer } from '../src/hooks/eventLog.ts';
 import type { EventItem } from '../src/hooks/eventLog.ts';
@@ -5,8 +6,11 @@ import { createEventSourceStore } from '../src/hooks/useEventSource.ts';
 import type { EventHandlers, OpenEventSource } from '../src/hooks/useEventSource.ts';
 
 // 本物の EventSource の代わりに、開いた回数・閉じた回数・渡された handlers を覚える偽物を作る。
+// 偽の「接続を開く関数」。開いた回数・閉じた回数・渡された受け口を覚え、テストから確かめられるようにする。
 function fakeOpen() {
+    // 回数を数える入れ物。log.opened += 1 は log.opened に 1 を足す。
     const log = { opened: 0, closed: 0 };
+    // EventHandlers[] は EventHandlers の配列。接続を開くたびに、渡された受け口を後ろへ足す（push）。
     const handlers: EventHandlers[] = [];
     const open: OpenEventSource = (_url, given) => {
         log.opened += 1;
@@ -16,9 +20,11 @@ function fakeOpen() {
         };
     };
 
+    // { open, log, handlers } は { open: open, ... } の省略形。
     return { open, log, handlers };
 }
 
+// テスト用の項目を作る。`データ ${id}` はテンプレート文字列。
 function item(id: string): EventItem {
     return { id, data: `データ ${id}` };
 }
@@ -27,8 +33,10 @@ describe('appendItem（項目を足す）', () => {
     test('上限を超えたら、古いものから捨てる', () => {
         const items = [item('1'), item('2')];
 
+        // 上限 2 で 3 つめを足すと、古い 1 つめが捨てられる。
         const result = appendItem(items, item('3'), 2);
 
+        // toEqual は「中身が等しい」。.map((entry) => entry.id) は、各項目から id だけを取り出した配列を作る。
         expect(result.map((entry) => entry.id)).toEqual(['2', '3']);
     });
 
@@ -85,11 +93,14 @@ describe('createEventSourceStore（SSE の状態の入れ物）', () => {
         const { open, handlers } = fakeOpen();
         const store = createEventSourceStore('/events', open);
         const calls: number[] = [];
+        // 購読者として、呼ばれるたびに calls へ 1 を足す関数を渡す。
         store.subscribe(() => calls.push(1));
 
+        // handlers[0] は最初に渡された受け口。?. は「あれば呼ぶ」。
         handlers[0]?.onOpen();
 
         expect(store.getSnapshot().status).toBe('open');
+        // toHaveLength(n) は、配列の長さが n であること。
         expect(calls).toHaveLength(1);
     });
 
@@ -113,6 +124,7 @@ describe('createEventSourceStore（状態の読み方）', () => {
         store.subscribe(() => {});
         handlers[0]?.onItem(item('1'));
 
+        // toBe は「同じ値（同じオブジェクト）」。useSyncExternalStore は、変わらない間は同じ値が返ることを前提にしている。
         expect(store.getSnapshot()).toBe(store.getSnapshot());
     });
 
@@ -122,6 +134,7 @@ describe('createEventSourceStore（状態の読み方）', () => {
         store.subscribe(() => {});
         handlers[0]?.onOpen();
 
+        // onError(false) は「エラーだが、ブラウザは再接続する」、onError(true) は「再接続を諦めた」。
         handlers[0]?.onError(false);
         expect(store.getSnapshot().status).toBe('connecting');
 
@@ -139,6 +152,7 @@ describe('createEventSourceStore（状態の読み方）', () => {
         store.subscribe(() => {});
 
         expect(log.opened).toBe(2);
+        // 最後の購読が外れても、ためた項目は残る。
         expect(store.getSnapshot()).toEqual({ status: 'connecting', items: [item('1')] });
     });
 });
