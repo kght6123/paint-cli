@@ -104,3 +104,22 @@ export const Readable: Story = {
         }
     },
 };
+
+// 測っている途中で例外が出ても、一時的に足した目印のクラスと <style> が残らない（あとの見本の見た目を壊さない）。
+export const Cleanup: Story = {
+    name: '測る途中で例外が出ても、目印のクラスと一時的な style が残らない',
+    play: async ({ canvasElement }) => {
+        const button = within(canvasElement).getByRole('button', { name: '保存' });
+        const styles = document.head.querySelectorAll('style').length;
+        const classes = button.className;
+
+        await expect(() =>
+            readabilityIn(button, 'hover', () => {
+                throw new Error('測る途中の失敗');
+            }),
+        ).toThrow('測る途中の失敗');
+
+        await expect(button.className).toBe(classes);
+        await expect(document.head.querySelectorAll('style').length).toBe(styles);
+    },
+};

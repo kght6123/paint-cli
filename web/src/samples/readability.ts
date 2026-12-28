@@ -48,7 +48,11 @@ export function readability(element: HTMLElement): { text: Rgb; background: Rgb;
 
 /** state（hover か focus-visible）のときの、文字と背景の色と明るさの比。userEvent では本物の :hover が付かないので、スタイルシートの `:state` の規則を、目印のクラスに替えた写しを一時的に足して、同じ規則を要素に当てる（Tailwind v4 の入れ子の `&:hover { }` もそのまま写せる） */
 // 'hover' | 'focus-visible' は、この 2 つの文字のどちらかだけを許す型。
-export function readabilityIn(element: HTMLElement, state: 'hover' | 'focus-visible') {
+export function readabilityIn(
+    element: HTMLElement,
+    state: 'hover' | 'focus-visible',
+    measure: (target: HTMLElement) => ReturnType<typeof readability> = readability,
+) {
     const marker = `paint-state-${state}`;
     // [...x] は、並びのようなものを配列に広げる。flatMap は、各スタイルシートの規則の並びを 1 本につなぐ。rule.cssText は、規則を CSS の文字にしたもの（入れ子の規則も中に入る）。
     const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules].map((rule) => rule.cssText));
@@ -58,11 +62,13 @@ export function readabilityIn(element: HTMLElement, state: 'hover' | 'focus-visi
         .filter((text) => text.includes(`:${state}`))
         .map((text) => text.replaceAll(`:${state}`, `.${marker}`))
         .join('\n');
-    document.head.append(style);
-    element.classList.add(marker);
-    const result = readability(element);
-    element.classList.remove(marker);
-    style.remove();
+    try {
+        document.head.append(style);
+        element.classList.add(marker);
 
-    return result;
+        return measure(element);
+    } finally {
+        element.classList.remove(marker);
+        style.remove();
+    }
 }
