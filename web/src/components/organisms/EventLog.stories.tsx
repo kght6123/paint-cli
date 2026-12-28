@@ -28,6 +28,7 @@ function createFixture(initial: Promise<readonly EventItem[]>) {
         // ?.onOpen() は「受け口があれば呼び、無ければ何もしない」（オプショナルチェーン）。open は「接続できた」、send は「項目が届いた」を流す。
         open: () => connection.handlers?.onOpen(),
         send: (item: EventItem) => connection.handlers?.onItem(item),
+        close: () => connection.handlers?.onError(true),
     };
 }
 
@@ -71,8 +72,8 @@ export const Default: Story = {
 
         await userEvent.click(canvas.getByRole('button', { name: '一時停止' }));
         fixture.send({ id: 'live-2', data: '塗りつぶした' });
-        // 50ms だけ待つ。new Promise((resolve) => ...) は、resolve を呼ぶと終わる約束。描き直しが起きる時間を与えてから、次の確かめをする。
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        fixture.close();
+        await canvas.findByText('切断');
         // queryByText は、見つからなければ null を返す（getByText は失敗になる）。「画面に無い」ことの確かめに使う。
         await expect(canvas.queryByText('塗りつぶした')).toBeNull();
 

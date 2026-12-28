@@ -52,11 +52,21 @@ export function createEventSourceStore(
     let snapshot: EventSnapshot = { status: 'connecting', items: [] };
     // let x: A | undefined = undefined は、最初は「まだ無い」で、あとで閉じる関数を入れる。値なしの let x; は禁止なので = undefined と書く。
     let close: (() => void) | undefined = undefined;
+    let sequence = 0;
 
     // 状態を新しいものに替えて、購読者全員に知らせる。forEach は、配列や Set の要素 1 つずつに関数を呼ぶ。
     function update(next: EventSnapshot) {
         snapshot = next;
         listeners.forEach((listener) => listener());
+    }
+
+    // 届いた項目を足す。id が空（サーバーが id: を送らない）か、一覧にもう有るときは、連番の id に替える（部品の key が重ならないように）。
+    function receive(item: EventItem) {
+        const taken = item.id === '' || snapshot.items.some((entry) => entry.id === item.id);
+        sequence += 1;
+        const next = taken ? { ...item, id: `local-${sequence}` } : item;
+
+        update({ ...snapshot, items: appendItem(snapshot.items, next, limit) });
     }
 
     // 接続を開く。onOpen などは、出来事が起きたら呼ばれる。
@@ -65,7 +75,7 @@ export function createEventSourceStore(
         close = open(url, {
             // { ...snapshot, status: 'open' } は、snapshot を写して status だけ替えた新しいオブジェクト。
             onOpen: () => update({ ...snapshot, status: 'open' }),
-            onItem: (item) => update({ ...snapshot, items: appendItem(snapshot.items, item, limit) }),
+            onItem: receive,
             onError: (closed) => update({ ...snapshot, status: closed ? 'closed' : 'connecting' }),
         });
     }

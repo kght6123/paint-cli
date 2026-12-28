@@ -128,6 +128,21 @@ describe('createEventSourceStore（状態の読み方）', () => {
         expect(store.getSnapshot()).toBe(store.getSnapshot());
     });
 
+    test('サーバーが id を送らないメッセージが続いても、id が重ならない', () => {
+        const { open, handlers } = fakeOpen();
+        const store = createEventSourceStore('/events', open);
+        store.subscribe(() => {});
+
+        handlers[0]?.onItem({ id: '', data: 'a' });
+        handlers[0]?.onItem({ id: '', data: 'b' });
+        handlers[0]?.onItem({ id: 'x', data: 'c' });
+        handlers[0]?.onItem({ id: 'x', data: 'd' });
+
+        const ids = store.getSnapshot().items.map((entry) => entry.id);
+        expect(new Set(ids).size).toBe(4);
+        expect(ids[2]).toBe('x');
+    });
+
     test('エラーのあと、ブラウザが再接続するなら接続中、諦めたら切断になる', () => {
         const { open, handlers } = fakeOpen();
         const store = createEventSourceStore('/events', open);
