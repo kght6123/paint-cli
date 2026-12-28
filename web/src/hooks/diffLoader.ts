@@ -4,7 +4,7 @@ import type { DiffInfo } from './diff.ts';
 import { CURRENT } from './viewer.ts';
 
 // const KEEP は、入れ直せない定数（projectLoader.ts と同じ考え）。
-/** 結果を覚える組の数の上限。超えたら、古いものから捨てる（いま見ている組は捨てない） */
+/** 結果を覚える組の数の上限。超えたら、古いものから捨てる（直前に peek した 1 組だけは捨てない。それ以外は、古ければ捨てる） */
 const KEEP = 20;
 
 // 結果は、成功（ok）か失敗（error）。kind の文字で見分ける判別つきユニオン（projectLoader.ts で説明済み）。
@@ -33,7 +33,7 @@ function retryable(error: unknown): boolean {
 // 組ごとの、いちばん新しい成功の結果と、それを読んだ版。Map<キー, 値> の値は、{ revision, result } のオブジェクト。
 type Latest = Map<string, { readonly revision: number; readonly result: DiffResult }>;
 
-// 表が KEEP を超えたら、いちばん古い（最初に入れた）キーを捨てる。ただし、いま見ている keep は捨てない（見つからなければ、何も捨てない）。table.keys() はキーの並びで、[...x] で配列にして、find で最初の条件に合うものを探す。1 回に増えるのは 1 件なので、捨てるのも 1 件でよい。捨てたキーを返す（無ければ undefined）。
+// 表が KEEP を超えたら、いちばん古い（最初に入れた）キーを捨てる。ただし、keep（直前に peek した 1 組）だけは捨てない（見つからなければ、何も捨てない）。table.keys() はキーの並びで、[...x] で配列にして、find で最初の条件に合うものを探す。1 回に増えるのは 1 件なので、捨てるのも 1 件でよい。捨てたキーを返す（無ければ undefined）。
 // <V> は、型の引数（ジェネリクス）。表の値の型 V を、呼ぶ側に合わせる（results では DiffResult、latest ではべつの型）。Map<string, V> は、キーが文字で値が V の表。table.size は、表の件数。条件 ? A : B は、真なら A、偽なら B。[...table.keys()] の ... は、並びを 1 つずつ広げて配列にする。find((key) => key !== keep) は、条件に合う最初の要素（無ければ undefined）。string | undefined は「文字か undefined」の型。
 function trim<V>(table: Map<string, V>, keep: string): string | undefined {
     const oldest = table.size > KEEP ? [...table.keys()].find((key) => key !== keep) : undefined;
@@ -56,7 +56,7 @@ function isStale(lastTry: number | undefined, retryMs: number): boolean {
 }
 
 // 覚える表をまとめて作る。results は、組（前 後ろ。現在を含むときは版つき）ごとの結果（undefined は取得中）、gaveUp は、読み直しをやり尽くした時刻、latest は、組ごとに、いちばん新しく届いた成功の結果（現在との比較で、新しい版の結果が届くまでの間、前の結果を見せ続ける。枠と数がちらつかない）。
-// let shown は、いま見ている組（直前に peek した組）。表が上限を超えても、これは捨てない。show は、見ている組を替える。tidy は、表を KEEP 件以内に整える（古いものから捨てる）。results から捨てたキーは、やり尽くした印（gaveUp）も一緒に捨てる。
+// let shown は、直前に peek した 1 組だけ（同時に別の組を見ていても、守るのは最後に peek した組だけ）。表が上限を超えても、これは捨てない。show は、見ている組を替える。tidy は、表を KEEP 件以内に整える（古いものから捨てる）。results から捨てたキーは、やり尽くした印（gaveUp）も一緒に捨てる。
 // return { a, b } は、{ a: a, b: b } の短い書き方（項目名と変数名が同じとき）。呼ぶ側は、const { results, show } = createTables() のように、必要な項目だけ取り出す（分割代入）。let は、あとで入れ直せる名前（shown を show が替える）。
 function createTables() {
     const results = new Map<string, DiffResult | undefined>();
