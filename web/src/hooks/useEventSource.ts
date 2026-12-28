@@ -12,6 +12,16 @@ export type EventHandlers = {
     readonly onError: (closed: boolean) => void;
 };
 
+// EventSource のうち、使う部分だけの型。テストでは、同じ形の偽物を渡す。
+export type SourceLike = {
+    readyState: number;
+    onopen: ((event: Event) => void) | null;
+    onmessage: ((event: MessageEvent) => void) | null;
+    onerror: ((event: Event) => void) | null;
+    addEventListener: (name: string, listener: (event: Event) => void) => void;
+    close: () => void;
+};
+
 // 接続を開いて、閉じる関数を返す。テストと Storybook は、本物の代わりに偽物を渡す。
 // 関数を返す関数の型は、=> が 2 つ並ぶ（右の () => void が、返す関数の型）。
 export type OpenEventSource = (url: string, handlers: EventHandlers) => () => void;
@@ -24,14 +34,25 @@ export type EventSourceStore = {
 };
 
 // 本物の EventSource で、SSE（サーバーから届く出来事の流れ）を受け取る。
-export function openEventSource(url: string, handlers: EventHandlers): () => void {
+// paint serve は event: project という名前つきの出来事を流すので、名前なし（onmessage）に加えて、project も受ける。
+// create は、EventSource を作る関数。渡されなければ本物を作る。テストでは偽物を渡す。
+export function openEventSource(
+    url: string,
+    handlers: EventHandlers,
+    create: (url: string) => SourceLike = (target) => new EventSource(target),
+): () => void {
     // new EventSource(url) は、ブラウザの SSE の接続を作る。作ると接続を始める。
-    const source = new EventSource(url);
+    const source = create(url);
+    // 届いた出来事を、項目にして渡す。event.lastEventId はサーバーが付けた id、event.data は本文。
+    const receive = (event: Event) => {
+        if (event instanceof MessageEvent) handlers.onItem({ id: event.lastEventId, data: event.data });
+    };
 
     // source.onopen = 関数 は、「接続できたとき、この関数を呼んで」という登録。onmessage は届いたとき、onerror はエラーのとき。
     source.onopen = handlers.onOpen;
-    // event.lastEventId はサーバーが付けた id、event.data は本文。
-    source.onmessage = (event) => handlers.onItem({ id: event.lastEventId, data: event.data });
+    source.onmessage = receive;
+    // addEventListener('project', 関数) は、event: project と名前の付いた出来事が届いたとき、関数を呼ぶ登録。
+    source.addEventListener('project', receive);
     // source.readyState は接続の状態の数。EventSource.CLOSED と同じなら、ブラウザは再接続を諦めている。
     source.onerror = () => handlers.onError(source.readyState === EventSource.CLOSED);
 

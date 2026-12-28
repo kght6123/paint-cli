@@ -77,6 +77,37 @@ export function latestRevision(items: readonly EventItem[]): number | undefined 
 }
 
 // try { } catch { } は、中で失敗（例外）が起きたら、catch の中へ進む。JSON.parse は、文字を JSON として読んで値にする。壊れた文字だと例外になるので、undefined にする。
+/** API の答え（GET /api/project の JSON）の形を確かめて、必要な項目だけを取り出す。合わなければ undefined */
+export function parseProject(value: unknown): ProjectInfo | undefined {
+    const {
+        width,
+        height,
+        project_revision: revision,
+        checkpoints,
+    } = isRecord(value) ? value : ({} as Record<string, unknown>);
+    const valid =
+        typeof width === 'number' &&
+        typeof height === 'number' &&
+        typeof revision === 'number' &&
+        Array.isArray(checkpoints) &&
+        checkpoints.every(isCheckpoint);
+
+    return valid ? { width, height, project_revision: revision, checkpoints } : undefined;
+}
+
+function isCheckpoint(value: unknown): value is CheckpointInfo {
+    return (
+        isRecord(value) &&
+        typeof value.id === 'string' &&
+        typeof value.name === 'string' &&
+        typeof value.seq === 'number' &&
+        typeof value.project_revision === 'number' &&
+        (value.restored_from === null || typeof value.restored_from === 'string') &&
+        typeof value.width === 'number' &&
+        typeof value.height === 'number'
+    );
+}
+
 function parseJson(text: string): unknown {
     try {
         return JSON.parse(text);

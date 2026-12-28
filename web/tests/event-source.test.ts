@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'vitest';
 import { appendItem, viewReducer } from '../src/hooks/eventLog.ts';
 import type { EventItem } from '../src/hooks/eventLog.ts';
-import { createEventSourceStore } from '../src/hooks/useEventSource.ts';
+import { createEventSourceStore, openEventSource } from '../src/hooks/useEventSource.ts';
 import type { EventHandlers, OpenEventSource } from '../src/hooks/useEventSource.ts';
 
 // 本物の EventSource の代わりに、開いた回数・閉じた回数・渡された handlers を覚える偽物を作る。
@@ -170,5 +170,41 @@ describe('createEventSourceStore（状態の読み方）', () => {
         expect(log.opened).toBe(2);
         // 最後の購読が外れても、ためた項目は残る。
         expect(store.getSnapshot()).toEqual({ status: 'connecting', items: [item('1')] });
+    });
+});
+
+describe('openEventSource（名前つきの出来事も受ける）', () => {
+    // 本物の EventSource の代わりの偽物。addEventListener で付けた受け口を、名前ごとに覚える。
+    function fakeSource() {
+        const listeners = new Map<string, (event: Event) => void>();
+        const source = {
+            readyState: 1,
+            closed: false,
+            onopen: null as (() => void) | null,
+            onmessage: null as ((event: MessageEvent) => void) | null,
+            onerror: null as (() => void) | null,
+            addEventListener: (name: string, listener: (event: Event) => void) => listeners.set(name, listener),
+            close: () => {
+                source.closed = true;
+            },
+        };
+
+        return { source, listeners };
+    }
+
+    test('event: project の出来事を、項目として受け取る', () => {
+        const { source, listeners } = fakeSource();
+        const items: EventItem[] = [];
+        const stop = openEventSource(
+            '/api/events',
+            { onOpen: () => {}, onItem: (entry) => items.push(entry), onError: () => {} },
+            () => source,
+        );
+
+        listeners.get('project')?.(new MessageEvent('project', { data: '{"project_revision":4}', lastEventId: '' }));
+
+        expect(items).toEqual([{ id: '', data: '{"project_revision":4}' }]);
+        stop();
+        expect(source.closed).toBe(true);
     });
 });

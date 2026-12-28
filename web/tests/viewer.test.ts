@@ -1,7 +1,7 @@
 // describe はテストをまとめる箱、test は 1 つのテスト、expect は「こうなるはず」と確かめる道具（lint-violations.test.ts で説明済み）。
 import { describe, expect, test } from 'vitest';
 // ../src/hooks/viewer.ts の関数と定数を読む。reducer は React に頼らない関数なので、画面を出さずにテストできる。
-import { CURRENT, imageUrl, latestRevision, parseRevision, viewerReducer } from '../src/hooks/viewer.ts';
+import { CURRENT, imageUrl, latestRevision, parseProject, parseRevision, viewerReducer } from '../src/hooks/viewer.ts';
 
 describe('viewerReducer（どの絵を見るか）', () => {
     test('いまの状態（CURRENT）を選ぶと、現在の絵に戻る', () => {
@@ -71,5 +71,34 @@ describe('latestRevision（出来事の並びから、いちばん新しい版�
 
     test('出来事が無ければ undefined', () => {
         expect(latestRevision([])).toBeUndefined();
+    });
+});
+
+describe('parseProject（API の答えを確かめて読む）', () => {
+    const checkpoint = {
+        id: 'cp-0001',
+        name: '下描き',
+        seq: 1,
+        project_revision: 2,
+        restored_from: null,
+        width: 4,
+        height: 3,
+    };
+    const valid = { width: 4, height: 3, project_revision: 5, checkpoints: [checkpoint], regions: [] };
+
+    test('形が合っていれば、必要な項目だけ取り出す', () => {
+        expect(parseProject(valid)).toEqual({ width: 4, height: 3, project_revision: 5, checkpoints: [checkpoint] });
+    });
+
+    test.each([
+        ['null', null],
+        ['配列', []],
+        ['幅が文字', { ...valid, width: '4' }],
+        ['版が無い', { ...valid, project_revision: undefined }],
+        ['チェックポイントが配列でない', { ...valid, checkpoints: {} }],
+        ['チェックポイントの id が数', { ...valid, checkpoints: [{ ...checkpoint, id: 1 }] }],
+        ['戻した元が数', { ...valid, checkpoints: [{ ...checkpoint, restored_from: 1 }] }],
+    ])('形が合わない答え（%s）は undefined', (_name, value) => {
+        expect(parseProject(value)).toBeUndefined();
     });
 });
