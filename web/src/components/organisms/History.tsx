@@ -1,5 +1,5 @@
 // import { 名前 } from 'ファイル' は、そのファイルから名前を指定して読む（vite.config.ts で説明済み）。../../hooks は 2 つ上の src の中の hooks。CURRENT は「いまの状態」を表す文字。
-// // organisms は、下の段の molecules（HistoryItem）を読める。hooks も読める。
+// organisms は、下の段の molecules（HistoryItem）を読める。hooks も読める。
 import { CURRENT } from '../../hooks/viewer.ts';
 import type { CheckpointInfo } from '../../hooks/viewer.ts';
 import { HistoryItem } from '../molecules/HistoryItem.tsx';
@@ -25,10 +25,10 @@ export function History({ checkpoints, selected, onSelect }: Props) {
     const newest = [...checkpoints].reverse();
 
     // <nav aria-label="履歴"> は、ナビゲーションの領域。aria-label は、読み上げソフトに見せる名前。
-    // // <ul> と <li> は、箇条書き。先頭の 1 つが「現在」で、そのあとに newest.map((checkpoint) => (...)) で、チェックポイントごとの <li> を並べる。key={checkpoint.id} は、React が項目を見分ける目印。
-    // // onSelect={() => onSelect(CURRENT)} は、押したときに onSelect を CURRENT つきで呼ぶ、その場で書いたアロー関数。
-    // // title={... === '' ? ... : ...} は、名前が空なら id を、あれば名前を出す。
-    // // Tailwind: space-y-2 は、子の要素どうしの縦の間隔。px-1 は左右の余白、text-xs は小さい文字、font-semibold は少し太い字、tracking-wider は字の間を少し広く、text-mute は控えめな色。
+    // <ul> と <li> は、箇条書き。先頭の 1 つが「現在」で、そのあとに newest.map((checkpoint) => (...)) で、チェックポイントごとの <li> を並べる。key={checkpoint.id} は、React が項目を見分ける目印。
+    // onSelect={() => onSelect(CURRENT)} は、押したときに onSelect を CURRENT つきで呼ぶ、その場で書いたアロー関数。
+    // title={... === '' ? ... : ...} は、名前が空なら id を、あれば名前を出す。
+    // Tailwind: space-y-2 は、子の要素どうしの縦の間隔。px-1 は左右の余白、text-xs は小さい文字、font-semibold は少し太い字、tracking-wider は字の間を少し広く、text-mute は控えめな色。
     return (
         <nav aria-label="履歴" className="space-y-2">
             <h2 className="px-1 text-xs font-semibold tracking-wider text-mute">履歴</h2>

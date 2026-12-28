@@ -1,17 +1,17 @@
 // import type { ... } は「型だけ」を読む（main.tsx で説明済み）。EventItem は、SSE の 1 つの出来事（id と data）の型。
-// // './eventLog.ts' の ./ は、同じフォルダ。
+// './eventLog.ts' の ./ は、同じフォルダ。
 import type { EventItem } from './eventLog.ts';
 
 // export const は、外のファイルからも読める、入れ直せない名前。値は文字 'current'。
-// // API の ?cp=current が「いまの状態」を指す。チェックポイントの id（cp-0001 など）とは重ならない。
-// // /** ... */ は、ドキュメントコメント（エディタが説明として出す）。
+// API の ?cp=current が「いまの状態」を指す。チェックポイントの id（cp-0001 など）とは重ならない。
+// /** ... */ は、ドキュメントコメント（エディタが説明として出す）。
 /** 「いまの状態」を表す名前（API の cp= に渡す。チェックポイントの id と重ならない） */
 export const CURRENT = 'current';
 
 // type 名前 = { ... } は、オブジェクトの形に名前を付ける。項目ごとに 名前: 型。
-// // readonly は「あとから書き換えない」印。number は数、string は文字。
-// // string | null の | は「または」。戻していないチェックポイントは null（値が無い）、戻したものは元の id（文字）。
-// // 形は、GET /api/project が返す JSON と同じ（paint-web の api.rs の project_json）。
+// readonly は「あとから書き換えない」印。number は数、string は文字。
+// string | null の | は「または」。戻していないチェックポイントは null（値が無い）、戻したものは元の id（文字）。
+// 形は、GET /api/project が返す JSON と同じ（paint-web の api.rs の project_json）。
 export type CheckpointInfo = {
     readonly id: string;
     readonly name: string;
@@ -38,10 +38,10 @@ export type ViewerState = { readonly selected: string };
 export type ViewerAction = { readonly type: 'select'; readonly id: string };
 
 // reducer は「今の状態 と 操作 から、次の状態を返す」関数。React の useReducer に渡す。画面を描く部品に頼らないので、Vitest で直接テストできる。
-// // (state: ViewerState, action: ViewerAction): ViewerState は、引数の型と、戻り値の型。
+// (state: ViewerState, action: ViewerAction): ViewerState は、引数の型と、戻り値の型。
 export function viewerReducer(state: ViewerState, action: ViewerAction): ViewerState {
     // 条件 ? A : B は、条件が真なら A、偽なら B。同じ絵を選び直したときは、同じ state をそのまま返す（描き直さない）。
-    // // { ...state, selected: action.id } は、state の項目を取り込み、selected だけ新しい値にした新しいオブジェクト（元は変えない）。
+    // { ...state, selected: action.id } は、state の項目を取り込み、selected だけ新しい値にした新しいオブジェクト（元は変えない）。
     return action.id === state.selected ? state : { ...state, selected: action.id };
 }
 
@@ -86,7 +86,7 @@ function parseJson(text: string): unknown {
 }
 
 // value is Record<string, unknown> は「型の述語」。true を返したとき、呼んだ側で value を Record<string, unknown>（文字の名前から値を引くオブジェクト）として扱ってよい、とコンパイラに伝える。
-// // !== null が要るのは、typeof null が 'object' になるため。
+// !== null が要るのは、typeof null が 'object' になるため。
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
 }
