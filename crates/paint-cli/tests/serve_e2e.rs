@@ -1,0 +1,463 @@
+// 本物の paint serve を、空の一時フォルダで動かして、実際に HTTP のリクエストを送って確かめる（E2E）。
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+// 画像の大きさ（2×2）。
+const SIZE: u32 = 2;
+
+// paint serve を動かしている間の入れ物。フォルダと、子のプロセスと、待ち受けのポートを持つ。
+struct Served {
+    child: Child,
+    dir: PathBuf,
+    port: u16,
+}
+
+// サーバーの返事。見出しの名前は小文字にそろえて持つ。
+struct Reply {
+    body: Vec<u8>,
+    headers: Vec<(String, String)>,
+    status: u16,
+}
+
+impl Served {
+    // 空のフォルダを作り、init して、paint serve --port 0 を起動する。最初の 1 行（JSON）から、OS が決めたポートを読む。
+    fn start(label: &str, extra: &[&str]) -> Self {
+        let dir = std::env::temp_dir().join(format!("paint-serve-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("作れません: {error}"));
+        write_png(&dir.join("in.png"));
+        run_paint(&dir, &["init", "--from", "in.png"]);
+        let mut child = spawn_serve(&dir, extra);
+        let stdout = child
+            .stdout
+            .take()
+            .unwrap_or_else(|| panic!("標準出力がありません"));
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .unwrap_or_else(|error| panic!("起動の 1 行を読めません: {error}"));
+        let value: serde_json::Value = serde_json::from_str(line.trim_end())
+            .unwrap_or_else(|error| panic!("起動の 1 行が JSON ではありません: {error}: {line}"));
+        let port = value["port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or_else(|| panic!("port がありません: {line}"));
+
+        Self { child, dir, port }
+    }
+
+    // Host を指定して、GET を送る。
+    fn get_with_host(&self, path: &str, host: &str) -> Reply {
+        self.raw(&format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        ))
+    }
+
+    // 許可された Host（127.0.0.1:ポート）で GET を送る。
+    fn get(&self, path: &str) -> Reply {
+        self.get_with_host(path, &format!("127.0.0.1:{}", self.port))
+    }
+
+    // 好きな文字を、そのまま送って、返事を最後まで読む（サーバーは返事のあとで接続を閉じる）。
+    fn raw(&self, request: &str) -> Reply {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port))
+            .unwrap_or_else(|error| panic!("つながりません: {error}"));
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap_or_else(|error| panic!("タイムアウトを決められません: {error}"));
+        stream
+            .write_all(request.as_bytes())
+            .unwrap_or_else(|error| panic!("送れません: {error}"));
+        let mut bytes = Vec::new();
+        stream
+            .read_to_end(&mut bytes)
+            .unwrap_or_else(|error| panic!("読めません: {error}"));
+
+        parse_reply(&bytes)
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+// フォルダを「いまのフォルダ」にして paint を動かし、成功を確かめる。
+fn run_paint(dir: &Path, args: &[&str]) {
+    let output = Command::new(env!("CARGO_BIN_EXE_paint"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap_or_else(|error| panic!("paint を起動できません: {error}"));
+    assert!(output.status.success(), "paint {args:?} が失敗しました");
+}
+
+// paint serve を、標準出力をつないで起動する（標準エラーは捨てる）。
+fn spawn_serve(dir: &Path, extra: &[&str]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_paint"))
+        .args(["serve", "--port", "0"])
+        .args(extra)
+        .current_dir(dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|error| panic!("paint serve を起動できません: {error}"))
+}
+
+// 見本の PNG（2×2、全部不透明）を作る。png クレートは、paint-cli のテスト用の依存。
+fn write_png(path: &Path) {
+    let file = fs::File::create(path).unwrap_or_else(|error| panic!("作れません: {error}"));
+    let mut encoder = png::Encoder::new(file, SIZE, SIZE);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .unwrap_or_else(|error| panic!("ヘッダを書けません: {error}"));
+    writer
+        .write_image_data(&[255, 0, 0, 255].repeat(4))
+        .unwrap_or_else(|error| panic!("画素を書けません: {error}"));
+}
+
+// 返事の文字を、状態・見出し・本文に分ける。
+fn parse_reply(bytes: &[u8]) -> Reply {
+    let split = bytes
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap_or_else(|| panic!("見出しの終わりがありません"));
+    let head = String::from_utf8_lossy(&bytes[..split]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("状態の行を読めません: {head}"));
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+        .collect();
+
+    Reply {
+        body: bytes[split + 4..].to_vec(),
+        headers,
+        status,
+    }
+}
+
+// フォルダの中を、(相対パス, 中身) の一覧にする。前後で比べて、何も書き換わっていないことを見るために使う。
+fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut entries = Vec::new();
+    collect(root, root, &mut entries);
+    entries.sort();
+    entries
+}
+
+fn collect(root: &Path, path: &Path, entries: &mut Vec<(String, Vec<u8>)>) {
+    for entry in fs::read_dir(path).unwrap_or_else(|error| panic!("読めません: {error}")) {
+        let entry = entry.unwrap_or_else(|error| panic!("読めません: {error}"));
+        let name = entry
+            .path()
+            .strip_prefix(root)
+            .unwrap_or_else(|error| panic!("相対にできません: {error}"))
+            .display()
+            .to_string();
+        if entry.path().is_dir() {
+            entries.push((name, Vec::new()));
+            collect(root, &entry.path(), entries);
+        } else {
+            let bytes =
+                fs::read(entry.path()).unwrap_or_else(|error| panic!("読めません: {error}"));
+            entries.push((name, bytes));
+        }
+    }
+}
+
+#[test]
+fn 許可された_host_の_get_は_200_で画面を返す() {
+    let served = Served::start("host-ok", &[]);
+
+    for host in [
+        format!("127.0.0.1:{}", served.port),
+        format!("localhost:{}", served.port),
+    ] {
+        let reply = served.get_with_host("/", &host);
+
+        assert_eq!(reply.status, 200, "Host: {host}");
+        assert!(
+            reply
+                .header("content-type")
+                .is_some_and(|value| value.starts_with("text/html")),
+            "Host: {host}"
+        );
+        assert!(!reply.body.is_empty(), "Host: {host}");
+    }
+}
+
+#[test]
+fn 許可リストに無い_host_は_403_で本文を返さない() {
+    let served = Served::start("host-ng", &[]);
+    let port = served.port;
+    let hosts = [
+        "evil.example".to_string(),
+        format!("evil.example:{port}"),
+        "127.0.0.1".to_string(),
+        format!("127.0.0.1:{}", port.wrapping_add(1)),
+        format!("localhost.evil.example:{port}"),
+        format!("127.0.0.1:{port}.evil.example"),
+        String::new(),
+    ];
+
+    for host in hosts {
+        let reply = served.get_with_host("/", &host);
+
+        assert_eq!(reply.status, 403, "Host: {host:?}");
+        assert!(reply.text().contains("forbidden_host"), "Host: {host:?}");
+        assert!(!reply.text().contains("<html"), "Host: {host:?}");
+    }
+}
+
+#[test]
+fn host_の見出しが無い_ホストが2つあるリクエストは_403() {
+    let served = Served::start("host-missing", &[]);
+    let port = served.port;
+
+    let none = served.raw("GET / HTTP/1.0\r\n\r\n");
+    let twice = served.raw(&format!(
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: evil.example\r\n\r\n"
+    ));
+
+    assert_eq!(none.status, 403);
+    assert_eq!(twice.status, 403);
+}
+
+#[test]
+fn allow_host_で足した名前だけが通る() {
+    let served = Served::start("allow-host", &["--allow-host", "paint.example.ts.net"]);
+
+    let added = served.get_with_host("/", "paint.example.ts.net");
+    let upper = served.get_with_host("/", "PAINT.Example.TS.net");
+    let other = served.get_with_host("/", "other.example.ts.net");
+    let base = served.get_with_host("/", &format!("localhost:{}", served.port));
+
+    assert_eq!(added.status, 200);
+    assert_eq!(upper.status, 200);
+    assert_eq!(other.status, 403);
+    assert_eq!(base.status, 200);
+}
+
+#[test]
+fn 書き込みのメソッドは_405_で何も書き換えない() {
+    let served = Served::start("methods", &[]);
+    let before = snapshot(&served.dir);
+    let port = served.port;
+
+    for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "TRACE", "FOO"] {
+        let reply = served.raw(&format!(
+            "{method} /api/project HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\n\r\n{{}}"
+        ));
+
+        assert_eq!(reply.status, 405, "{method}");
+        assert_eq!(reply.header("allow"), Some("GET, HEAD"), "{method}");
+    }
+
+    assert_eq!(snapshot(&served.dir), before);
+}
+
+#[test]
+fn head_は_get_と同じ見出しで本文だけが無い() {
+    let served = Served::start("head", &[]);
+    let port = served.port;
+
+    let get = served.get("/");
+    let head = served.raw(&format!(
+        "HEAD / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    ));
+
+    assert_eq!(head.status, 200);
+    assert!(head.body.is_empty());
+    assert_eq!(
+        head.header("content-length"),
+        Some(get.body.len().to_string().as_str())
+    );
+    assert_eq!(head.header("content-type"), get.header("content-type"));
+}
+
+#[test]
+fn どの返事にも_cors_の許可の見出しが付かない() {
+    let served = Served::start("cors", &[]);
+    let port = served.port;
+    let origin = "Origin: http://evil.example\r\n";
+    let preflight =
+        "Access-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n";
+
+    let replies = [
+        served.raw(&format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin}\r\n"
+        )),
+        served.raw(&format!(
+            "OPTIONS / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin}{preflight}\r\n"
+        )),
+        served.raw(&format!(
+            "GET / HTTP/1.1\r\nHost: evil.example\r\n{origin}\r\n"
+        )),
+        served.raw(&format!(
+            "GET /nothing HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin}\r\n"
+        )),
+        served.raw(&format!(
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin}\r\n"
+        )),
+    ];
+
+    assert_eq!(
+        replies.iter().map(|reply| reply.status).collect::<Vec<_>>(),
+        [200, 405, 403, 404, 405]
+    );
+    for reply in &replies {
+        assert!(
+            reply
+                .headers
+                .iter()
+                .all(|(name, _)| !name.starts_with("access-control-")),
+            "見出し: {:?}",
+            reply.headers
+        );
+    }
+}
+
+#[test]
+fn セキュリティの見出しが付き_画面は外のサイトを読み込まない() {
+    let served = Served::start("security", &[]);
+
+    let reply = served.get("/");
+    let text = reply.text();
+
+    assert!(
+        reply
+            .header("content-security-policy")
+            .is_some_and(|value| value.contains("default-src 'self'"))
+    );
+    assert_eq!(reply.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    assert!(!text.contains("http://") && !text.contains("https://") && !text.contains("src=\"//"));
+}
+
+#[test]
+fn 知らない道は_404_で_json_のエラーを返す() {
+    let served = Served::start("not-found", &[]);
+
+    let reply = served.get("/nothing");
+    let value: serde_json::Value = serde_json::from_slice(&reply.body)
+        .unwrap_or_else(|error| panic!("JSON ではありません: {error}"));
+
+    assert_eq!(reply.status, 404);
+    assert_eq!(value["error"]["kind"], "not_found");
+}
+
+#[test]
+fn 壊れたリクエストは_400_大きすぎる見出しは_431() {
+    let served = Served::start("malformed", &[]);
+
+    let broken = served.raw("これは HTTP ではない\r\n\r\n");
+    let huge = served.raw(&format!(
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Big: {}\r\n\r\n",
+        "a".repeat(40_000)
+    ));
+
+    assert_eq!(broken.status, 400);
+    assert_eq!(huge.status, 431);
+}
+
+#[test]
+fn 起動の_1_行は_127_0_0_1_のアドレスと許可する_host_を出す() {
+    let dir = std::env::temp_dir().join(format!("paint-serve-line-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("作れません: {error}"));
+    write_png(&dir.join("in.png"));
+    run_paint(&dir, &["init", "--from", "in.png"]);
+    let mut child = spawn_serve(&dir, &["--allow-host", "paint.example.ts.net"]);
+    let stdout = child.stdout.take();
+    let mut line = String::new();
+    if let Some(stdout) = stdout {
+        let _ = BufReader::new(stdout).read_line(&mut line);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+    let value: serde_json::Value = serde_json::from_str(line.trim_end())
+        .unwrap_or_else(|error| panic!("JSON ではありません: {error}: {line}"));
+
+    assert_eq!(value["command"], "serve");
+    assert_eq!(value["host"], "127.0.0.1");
+    assert_eq!(value["url"], format!("http://127.0.0.1:{}/", value["port"]));
+    assert_eq!(
+        value["allow_hosts"],
+        serde_json::json!(["paint.example.ts.net"])
+    );
+}
+
+#[test]
+fn host_を決める引数は無く_おかしな_allow_host_は引数エラー() {
+    let dir = std::env::temp_dir().join(format!("paint-serve-args-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("作れません: {error}"));
+    write_png(&dir.join("in.png"));
+    run_paint(&dir, &["init", "--from", "in.png"]);
+
+    let codes: Vec<Option<i32>> = [
+        vec!["serve", "--host", "0.0.0.0"],
+        vec!["serve", "--allow-host", ""],
+        vec!["serve", "--allow-host", "a b"],
+        vec!["serve", "--allow-host", "a/b"],
+        vec!["serve", "--port", "70000"],
+    ]
+    .iter()
+    .map(|args| {
+        Command::new(env!("CARGO_BIN_EXE_paint"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap_or_else(|error| panic!("paint を起動できません: {error}"))
+            .status
+            .code()
+    })
+    .collect();
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(codes, vec![Some(2); 5]);
+}
+
+#[test]
+fn プロジェクトが無ければ終了コード3で起動しない() {
+    let dir = std::env::temp_dir().join(format!("paint-serve-empty-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("作れません: {error}"));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_paint"))
+        .args(["serve", "--port", "0"])
+        .current_dir(&dir)
+        .output()
+        .unwrap_or_else(|error| panic!("paint を起動できません: {error}"));
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+}
