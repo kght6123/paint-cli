@@ -22,6 +22,9 @@
 16. **（その3）web/.storybook/、web/src/components/atoms/Button.tsx と Button.stories.tsx:** Storybook の設定（`StorybookConfig`、`mergeConfig`、`storybookTest`、`new URL('.', import.meta.url)`）、`Record<K, V>`、`Omit`、交差型 `A & B`、分割代入と `...props`、Tailwind の `disabled:`・`hover:`・`border-ink/30`。ストーリーは `satisfies Meta<typeof 部品>`、`StoryObj`、`fn()`（スパイ）、`play`（`async` / `await`、`within`、`getByRole`、`userEvent.click`、`expect`）。
 
 17. **（その3）web/src/hooks/eventLog.ts、useEventSource.ts、web/src/components/organisms/EventLog.tsx、EventLog.stories.tsx、web/tests/event-source.test.ts:** ひな形（下の「ひな形」）。`readonly`、ユニオン型と `A | undefined`、型の絞り込み（`action.type === 'pause'`）、関数を返す関数の型（`() => () => void`）、`new Set<() => void>()`、`let x: A | undefined = undefined`、`useSyncExternalStore`、`use(Promise)` と `Suspense`、`useReducer`、`ReturnType<typeof f>`、`loaders` と `loaded`、`findByText` / `queryByText` / `waitFor`、`as`（型の指定）、`.some`、`+= 1`、`new Set(配列).size`（修正 1 回目）。
+
+18. **（U1: 画面の埋め込み）web/check.sh の `build` の段と web/tests/pipeline.test.ts の足した部分:** `web/check.sh build` が `npx vp build` を流して `web/dist` を作る（`case` の 1 つの場合）。ルートの `check.sh` が、`cargo clippy` より前にこれを流し、Rust 側の `build.rs` が `dist` を読んで埋め込む。テストは、`script.indexOf(文)` で、文が出る位置の順番を比べる（`indexOf` は最初の位置、無ければ `-1`）。`(text: string) => …` は、文字を受け取るアロー関数。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |

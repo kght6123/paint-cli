@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# web/ の検査を、段ごとに流す入口。使い方: web/check.sh <fmt|lint|own|unit>。ルートの check.sh と CI が、決まった順番で呼ぶ（ハーネス設計 §4）。
+# web/ の検査を、段ごとに流す入口。使い方: web/check.sh <fmt|build|lint|own|unit>。ルートの check.sh と CI が、決まった順番で呼ぶ（ハーネス設計 §4）。
 # Node の準備が無いときは、警告して飛ばさず、失敗にする（手元も CI も同じ）。
 # set -e は、コマンドが失敗したらそこで止める。-u は、決めていない変数を使ったらエラー。-o pipefail は、| の途中の失敗も失敗にする。
 set -euo pipefail
@@ -16,10 +16,12 @@ fail() {
 # ${1:-} は、引数が無ければ空の文字。case は、値ごとに分けて、実行するコマンドを決める。
 case "${1:-}" in
     fmt) command=(npx vp fmt --check) ;;
+    # build は、画面を web/dist に作る。build) のように ) で終わる行が、case の 1 つの場合。;; が、その場合の終わり。
+    build) command=(npx vp build) ;;
     lint) command=(npx vp check) ;;
     own) command=(node checks/run.mts) ;;
     unit) command=(npx vp test run) ;;
-    *) fail "使い方: web/check.sh <fmt|lint|own|unit>" ;;
+    *) fail "使い方: web/check.sh <fmt|build|lint|own|unit>" ;;
 esac
 
 # PAINT_LINT_VIOLATIONS は、違反ファイルのテストだけが付ける。付いたまま流すと、型の検査が切れて型の誤りを見逃す。

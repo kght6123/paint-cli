@@ -157,6 +157,18 @@ impl Response {
         }
     }
 
+    // 200 の静的ファイルの返事（埋め込んだ画面）。種類は呼ぶ側が決める。body: &[u8] は、借りたバイトの並び。to_vec() で、持ち主のいる Vec<u8> に複製する（埋め込んだ表は借り物なので、返事にそのまま持たせられない）。
+    #[must_use]
+    pub fn file(body: &[u8], content_type: &'static str) -> Self {
+        Self {
+            body: body.to_vec(),
+            content_type,
+            extra: Vec::new(),
+            follow: None,
+            status: 200,
+        }
+    }
+
     #[must_use]
     // html は、本文の文字から、200 の HTML の返事を作る。&str で借りた文字を、as_bytes().to_vec() で、バイトの並びに複製して持つ。
     pub fn html(body: &str) -> Self {

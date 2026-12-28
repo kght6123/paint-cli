@@ -1031,6 +1031,116 @@ fn events_を開いたままでも_通常の_api_は答え_paint_は書き込め
     );
 }
 
+// 画面の HTML から、script と link が指すファイルの道（/assets/…）を取り出す。
+// split(文字) は、その文字で区切る。skip(1) は、最初の 1 つ（区切りの前）を飛ばす。split('"').next() は、次の " の前まで。unwrap_or("") は、無ければ空の文字。
+fn asset_paths(html: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for marker in ["src=\"", "href=\""] {
+        for part in html.split(marker).skip(1) {
+            let path = part.split('"').next().unwrap_or("");
+            if path.starts_with("/assets/") {
+                paths.push(path.to_string());
+            }
+        }
+    }
+
+    paths
+}
+
+#[test]
+fn ルートは埋め込んだ画面の_html_を返し_インラインのスクリプトとスタイルを含まない() {
+    let served = Served::start("screen", &[]);
+
+    let reply = served.get("/");
+    let text = reply.text();
+
+    assert_eq!(reply.status, 200);
+    assert!(
+        reply
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("text/html"))
+    );
+    assert!(text.contains("<div id=\"root\">"), "{text}");
+    assert!(text.contains("<script type=\"module\""), "{text}");
+    assert!(
+        !text.contains("<style") && !text.contains(" style="),
+        "{text}"
+    );
+    // <script ごとに区切り、> までの 1 つのタグを見る。skip(1) で、最初（<script の前）を飛ばす。
+    for part in text.split("<script").skip(1) {
+        let tag = part.split('>').next().unwrap_or("");
+
+        assert!(
+            tag.contains(" src=\"/assets/"),
+            "src の無い script があります: {tag}"
+        );
+    }
+    assert!(
+        !text.contains("http://") && !text.contains("https://"),
+        "{text}"
+    );
+}
+
+#[test]
+fn 画面が読むファイルは_種類ごとの_content_type_で返り_キャッシュさせない() {
+    let served = Served::start("assets", &[]);
+    let paths = asset_paths(&served.get("/").text());
+
+    assert!(paths.iter().any(|path| path.ends_with(".js")), "{paths:?}");
+    assert!(paths.iter().any(|path| path.ends_with(".css")), "{paths:?}");
+    for path in paths {
+        let reply = served.get(&path);
+        let expected = if path.ends_with(".js") {
+            "text/javascript"
+        } else {
+            "text/css"
+        };
+
+        assert_eq!(reply.status, 200, "{path}");
+        assert!(
+            reply
+                .header("content-type")
+                .is_some_and(|value| value.starts_with(expected)),
+            "{path}"
+        );
+        assert_eq!(reply.header("cache-control"), Some("no-store"), "{path}");
+        assert_eq!(
+            reply.header("x-content-type-options"),
+            Some("nosniff"),
+            "{path}"
+        );
+        assert!(
+            reply
+                .header("content-security-policy")
+                .is_some_and(|value| value.contains("default-src 'self'")),
+            "{path}"
+        );
+        assert!(!reply.body.is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn 未知の道とさかのぼる道は_index_html_に落とさず_404_の_json() {
+    let served = Served::start("unknown", &[]);
+
+    for path in [
+        "/nothing",
+        "/assets/missing.js",
+        "/spa/route",
+        "/../Cargo.toml",
+        "/assets/../index.html",
+        "/%2e%2e/%2e%2e/etc/passwd",
+        "/assets/%2e%2e/index.html",
+    ] {
+        let reply = served.get(path);
+        let value: serde_json::Value = serde_json::from_slice(&reply.body)
+            .unwrap_or_else(|error| panic!("{path}: JSON ではありません: {error}"));
+
+        assert_eq!(reply.status, 404, "{path}");
+        assert_eq!(value["error"]["kind"], "not_found", "{path}");
+    }
+}
+
 // 1 つの読み取りの結果が、壊れていないかを調べる。壊れていれば理由を返す。絵は全面が単色（赤・緑・青のどれか）で、半端に書き換わった画像は混ざらない。
 // &mut u64 は、書き換えてよい借り方（前に見た版を覚えておく）。Option<String> は、壊れていれば Some(理由)、問題なしなら None。? は Option でも使え、None ならその場で None を返す。let Some(x) = 式 else { ... } は、式が Some のときだけ x に取り出し、None なら else の中（ここでは Some(理由) を返して終わる）。as_u64() は、数でなければ None。pixels.get(..4) は、最初の 4 バイト（1 画素）で、足りなければ None。どちらも、読めないときは「壊れている」と返す。chunks(4) は 4 バイトずつに区切り、all(|pixel| pixel == first) は、全部の画素が最初と同じ（全面が単色）か。older.then(|| ...) は、older が真のときだけ Some(...) を作る（bool の then）。
 fn broken_reason(path: &str, reply: &Reply, last_revision: &mut u64) -> Option<String> {
