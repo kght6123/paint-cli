@@ -789,6 +789,7 @@ fn api_diff_は既存の_diff_の_json_を返し_パスは含めない() {
 }
 
 #[test]
+// .clone() は複製。revision は、JSON の値を持ち主のある値にして、あとの assert_eq! と比べるために取っておく。assert_ne! は「等しくない」の確かめ。[0, 0, 255, 255].repeat(4) は、青の 1 画素を 4 回並べる。
 fn api_diff_は_current_を受け_paint_fill_の直後の絵と比べて版も新しくなる() {
     let served = Served::start_with_history("api-diff-current");
     run_paint(
@@ -820,6 +821,7 @@ fn api_diff_は_current_を受け_paint_fill_の直後の絵と比べて版も�
 }
 
 #[test]
+// serde_json::Value::Null は、JSON の null。差が無いとき bbox は null になる。
 fn 現在どうしの比較は差が無く_存在しない_id_は_404のまま() {
     let served = Served::start_with_history("api-diff-current-same");
 

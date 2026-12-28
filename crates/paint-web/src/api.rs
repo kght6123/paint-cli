@@ -306,6 +306,7 @@ mod tests {
     }
 
     #[test]
+    // serde_json::json!(["r1"]) は、JSON の配列を作って比べる。value["to"]["checkpoint_id"] のように [ ] で JSON の項目を取り出す（api.rs の上のテストで説明済み）。
     fn diff_は_current_を比べる側に使え_現在の版と絵と範囲を返す() {
         let response = handle(
             &get("/api/diff", "from=cp-0001&to=current"),
@@ -325,6 +326,7 @@ mod tests {
     }
 
     #[test]
+    // after.body[2..] は、偽の PNG の先頭 2 バイトを除いた画素（上のテストで説明済み）。
     fn diff_image_も_current_を受け_現在の絵を後ろの画像にする() {
         let after = handle(
             &get("/api/diff-image", "from=cp-0001&to=current&kind=after"),
