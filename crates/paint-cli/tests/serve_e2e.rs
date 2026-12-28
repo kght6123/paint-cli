@@ -38,6 +38,7 @@ impl Served {
     }
 
     // 大きい絵（size×size）で履歴つき。重い読み取りを続けるテスト用。
+    // start_in に、画像の大きさ（size）を渡す。start と start_with_history は SIZE（2）を渡す。
     fn start_sized(label: &str, size: u32) -> Self {
         Self::start_in(label, &[], true, size)
     }
@@ -810,6 +811,7 @@ fn serve_中でも_paint_は書き込め_api_は新しい版を返す() {
 }
 
 // 1 つの読み取りの結果が、壊れていないかを調べる。壊れていれば理由を返す。絵は全面が単色（赤・緑・青のどれか）で、半端に書き換わった画像は混ざらない。
+// &mut u64 は、書き換えてよい借り方（前に見た版を覚えておく）。Option<String> は、壊れていれば Some(理由)、問題なしなら None。? は Option でも使え、None ならその場で None を返す。as_u64()? は、数でなければ None で終わる（読めなかった分は、別の確認で見つかる）。pixels.get(..4)? は、最初の 4 バイト（1 画素）。chunks(4) は 4 バイトずつに区切り、all(|pixel| pixel == first) は、全部の画素が最初と同じ（全面が単色）か。older.then(|| ...) は、older が真のときだけ Some(...) を作る（bool の then）。
 fn broken_reason(path: &str, reply: &Reply, last_revision: &mut u64) -> Option<String> {
     if reply.status != 200 {
         return Some(format!("{path}: 状態 {}（{}）", reply.status, reply.text()));
@@ -832,6 +834,7 @@ fn broken_reason(path: &str, reply: &Reply, last_revision: &mut u64) -> Option<S
 }
 
 // stop が立つまで、path を読み続ける。数と、壊れていた理由を返す。
+// &AtomicBool は、複数のスレッドで安全に読み書きできる真偽の値（借りる）。stop.load(Ordering::Relaxed) は、いまの値を読む。while は、条件が真の間くり返す。problems.extend(Option) は、Some のときだけ足す。
 fn read_until_stopped(served: &Served, path: &str, stop: &AtomicBool) -> (usize, Vec<String>) {
     let mut count = 0;
     let mut problems = Vec::new();
@@ -847,6 +850,8 @@ fn read_until_stopped(served: &Served, path: &str, stop: &AtomicBool) -> (usize,
 }
 
 #[test]
+// std::thread::scope(|scope| { ... }) は、中で作ったスレッドが全部終わるまで待つ書き方。借りた値（served と stop）を、スレッドに渡せる。scope.spawn(|| ...) は、スレッドを 1 つ起こし、join() で終わりを待って結果を受け取る。
+// ここでは、3 本のスレッドが絵（/api/image）・比較画像（/api/diff-image）・/api/project を読み続け、その間に本流で paint fill を 30 回打つ。status.code() は終了コード（Option<i32>）。全部 Some(0)（成功）で、4（競合）が 1 つも無いことを確かめる。reads.iter().zip(paths) は、結果と道を組にして順に回す。
 fn 重い読み取りを続けても_paint_fill_は終了コード_4_にならず_読み取りも壊れない() {
     let served = Served::start_sized("lock-free", LARGE);
     let stop = AtomicBool::new(false);
