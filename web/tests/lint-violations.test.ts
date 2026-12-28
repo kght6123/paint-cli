@@ -1,7 +1,7 @@
 // node:... は、Node に入っている部品。spawnSync は、別のコマンドを動かして終わるまで待つ。
 import { spawnSync } from 'node:child_process';
 // readdirSync は、フォルダの中身の一覧を読む。
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 // join はパスをつなぐ。relative は、あるパスを別のパスからの相対に直す。
 import { join, relative } from 'node:path';
 // describe は、テストをまとめる。test は 1 つのテスト。expect は、値を確かめる（assert）。
@@ -14,25 +14,63 @@ type Diagnostic = { code: string; filename: string; message: string; severity: s
 const ROOT = join(import.meta.dirname, '..');
 const VIOLATIONS = 'tests/violations';
 const IMPORTS = 'eslint(no-restricted-imports)';
-// 名前の決まりどおり（react/*.tsx と、段ごとの *.tsx）なら no-restricted-imports。それ以外の違反だけ、ここに書く。
-// Record<string, string> は、「文字 → 文字」の表の型。キーは violations/ からの相対パス、値は止まるはずの規則の名前。
-const OTHER_CODES: Record<string, string> = {
-    'react/context-provider.tsx': 'paint(no-context-element)',
-    'react/context-consumer.tsx': 'paint(no-context-element)',
-    'react/dangerously.tsx': 'react(no-danger)',
-    'react/explicit-any.ts': 'typescript(no-explicit-any)',
-    'react/ts-ignore.ts': 'typescript(ban-ts-comment)',
-    'react/console-log.ts': 'eslint(no-console)',
-    'react/long-function.ts': 'eslint(max-lines-per-function)',
-    'react/test-only.test.ts': 'vitest(no-focused-tests)',
-    'react/test-skip.test.ts': 'vitest(no-disabled-tests)',
-    'react/test-english-title.test.ts': 'vitest(valid-title)',
-    'components/atoms/calls-fetch.tsx': 'eslint(no-restricted-globals)',
-    'components/templates/uses-event-source.tsx': 'eslint(no-restricted-globals)',
+// 止まるはずの規則の名前と、エラー文（message か help）に入るはずの文字。名前だけでなく文字も見て、狙った規則で止まったことを確かめる。
+type Expected = [code: string, text: string];
+const API = 'API を呼んでよいのは pages だけ';
+const BANNED_REACT = '使う関数の名前を書いて読み込んで';
+const CASES: Record<string, Expected> = {
+    'react/context-provider.tsx': ['paint(no-context-element)', 'ThemeContext.Provider'],
+    'react/context-consumer.tsx': ['paint(no-context-element)', 'ThemeContext.Consumer'],
+    'react/dangerously.tsx': ['react(no-danger)', 'dangerouslySetInnerHTML'],
+    'react/explicit-any.ts': ['typescript(no-explicit-any)', 'any'],
+    'react/ts-ignore.ts': ['typescript(ban-ts-comment)', '@ts-ignore'],
+    'react/ts-expect-error-described.ts': ['typescript(ban-ts-comment)', '@ts-expect-error'],
+    'react/ts-nocheck.ts': ['typescript(ban-ts-comment)', '@ts-nocheck'],
+    'react/console-log.ts': ['eslint(no-console)', 'console'],
+    'react/long-function.ts': ['eslint(max-lines-per-function)', '60'],
+    'react/test-only.test.ts': ['vitest(no-focused-tests)', 'focused'],
+    'react/test-skip.test.ts': ['vitest(no-disabled-tests)', 'Disabled'],
+    'react/test-english-title.test.ts': ['vitest(valid-title)', '日本語'],
+    'react/default-import.tsx': [IMPORTS, BANNED_REACT],
+    'react/namespace-import.tsx': [IMPORTS, BANNED_REACT],
+    'react/default-with-named.tsx': [IMPORTS, BANNED_REACT],
+    'react/alias-import.tsx': [IMPORTS, 'useReducer'],
+    'react/react-dom-default.tsx': [IMPORTS, '必要なものだけ名前で'],
+    'react/flush-sync.tsx': [IMPORTS, 'flushSync は使えません'],
+    'react/test-utils.tsx': [IMPORTS, 'Storybook か Vitest'],
+    'react/test-renderer.tsx': [IMPORTS, 'Storybook か Vitest'],
+    'react/multiline-import.tsx': [IMPORTS, 'useReducer'],
+    'react/split-imports.tsx': [IMPORTS, 'useReducer'],
+    'react/dynamic-import-react.tsx': ['paint(no-dynamic-import)', 'react は動的な読み込み'],
+    'react/dynamic-import-react-dom.tsx': ['paint(no-dynamic-import)', 'react-dom は動的な読み込み'],
+    'react/require-react.ts': ['paint(no-dynamic-import)', 'require は使えません'],
+    'components/atoms/imports-molecule.tsx': [IMPORTS, 'atoms は molecules を読み込めません'],
+    'components/atoms/imports-organism.tsx': [IMPORTS, 'atoms は organisms を読み込めません'],
+    'components/atoms/imports-page.tsx': [IMPORTS, 'atoms は pages を読み込めません'],
+    'components/atoms/imports-api.tsx': [IMPORTS, API],
+    'components/atoms/index-import-molecule.tsx': [IMPORTS, 'atoms は molecules を読み込めません'],
+    'components/atoms/index-import-api.tsx': [IMPORTS, API],
+    'components/atoms/dynamic-import-api.tsx': [IMPORTS, API],
+    'components/atoms/dynamic-import-molecule.tsx': [IMPORTS, 'atoms は molecules を読み込めません'],
+    'components/atoms/calls-fetch.tsx': ['eslint(no-restricted-globals)', 'fetch'],
+    'components/atoms/window-fetch.tsx': ['eslint(no-restricted-properties)', 'window.fetch'],
+    'components/atoms/global-this-fetch.tsx': ['eslint(no-restricted-properties)', 'globalThis.fetch'],
+    'components/molecules/imports-organism.tsx': [IMPORTS, 'molecules は organisms を読み込めません'],
+    'components/molecules/imports-api.tsx': [IMPORTS, API],
+    'components/molecules/index-import-organism.tsx': [IMPORTS, 'molecules は organisms を読み込めません'],
+    'components/molecules/window-xhr.tsx': ['eslint(no-restricted-properties)', 'window.XMLHttpRequest'],
+    'components/organisms/imports-template.tsx': [IMPORTS, 'organisms は templates を読み込めません'],
+    'components/organisms/imports-api.tsx': [IMPORTS, API],
+    'components/organisms/self-event-source.tsx': ['eslint(no-restricted-properties)', 'self.EventSource'],
+    'components/templates/imports-page.tsx': [IMPORTS, 'templates は pages を読み込めません'],
+    'components/templates/imports-api.tsx': [IMPORTS, API],
+    'components/templates/uses-event-source.tsx': ['eslint(no-restricted-globals)', 'EventSource'],
+    'components/templates/window-websocket.tsx': ['eslint(no-restricted-properties)', 'window.WebSocket'],
+    'components/templates/dynamic-import-page.tsx': [IMPORTS, 'templates は pages を読み込めません'],
+    'hooks/imports-component.tsx': [IMPORTS, 'hooks は atoms を読み込めません'],
+    'hooks/imports-page.tsx': [IMPORTS, 'hooks は pages を読み込めません'],
 };
 
-// フォルダの下のファイルを、すべて並べる。`: string[]` は、文字の配列を返すという意味。
-// { withFileTypes: true } は、名前だけでなくファイルかフォルダかも一緒に読む指定。
 function listFiles(dir: string): string[] {
     const entries = readdirSync(join(ROOT, dir), { withFileTypes: true });
     // flatMap は、1つずつ配列に直してから、1本の配列につなぐ。フォルダなら、中を自分自身で読む（再帰）。
@@ -52,6 +90,8 @@ function runLint(): Diagnostic[] {
         env: { ...process.env, PAINT_LINT_VIOLATIONS: '1' },
         maxBuffer: 64 * 1024 * 1024,
     });
+    // JSON にならないのは、設定の誤りなどで検査が始まらなかったとき。理由（stderr と出力）をそのまま見せる。
+    if (!run.stdout.startsWith('{')) throw new Error(`${run.stderr}${run.stdout}`);
     return (JSON.parse(run.stdout) as { diagnostics: Diagnostic[] }).diagnostics;
 }
 
@@ -67,35 +107,30 @@ function errorsOf(file: string): Diagnostic[] {
     return diagnostics.filter((d) => d.filename === join(VIOLATIONS, file) && d.severity === 'error');
 }
 
-// test.each(配列)(名前, 関数) は、配列の要素ごとに 1 つずつテストを作る。%s に要素が入る。
-// ?? は、左が無ければ（undefined なら）右を使う。toContain は、配列に含まれるかを確かめる。
+// 表に無いファイルは「react から名前を1つ読み込む」見本。読み込む名前が、エラー文に入るはず。
+function expectedOf(file: string): Expected {
+    const named = /import \{ (\w+) \} from 'react'/.exec(readFileSync(join(ROOT, VIOLATIONS, file), 'utf8'));
+    return CASES[file] ?? [IMPORTS, named?.[1] ?? file];
+}
+
 describe('わざと違反したファイルは、全部赤になる', () => {
-    test.each(badFiles)('%s は、決めた規則で止まる', (file) => {
-        const expected = OTHER_CODES[file] ?? IMPORTS;
-        const codes = errorsOf(file).map((d) => d.code);
-        expect(codes).toContain(expected);
+    test.each(badFiles)('%s は、決めた規則と、決めたエラー文で止まる', (file) => {
+        const [code, text] = expectedOf(file);
+        const hits = errorsOf(file).filter((d) => d.code === code);
+        expect(hits.map((d) => `${d.message} ${d.help ?? ''}`).join('\n')).toContain(text);
     });
 
     test('止めた import には、日本語で直し方が付く', () => {
-        // every は、すべての要素が条件を満たすか。/[ぁ-ん]/ は正規表現で、ひらがなが 1 文字あるか。
-        const helps = badFiles.filter((file) => OTHER_CODES[file] === undefined).flatMap((file) => errorsOf(file));
-        const restricted = helps.filter((d) => d.code === IMPORTS);
+        const restricted = badFiles.flatMap((file) => errorsOf(file)).filter((d) => d.code === IMPORTS);
         expect(restricted.every((d) => /[ぁ-ん]/.test(d.help ?? ''))).toBe(true);
     });
 
     test('react の複数行の import と、分けた import は、禁止の名前だけを止める', () => {
-        // 配列の要素から message だけを取り出し（map）、改行でつないで 1 つの文字にする（join）。
-        const messages = (file: string) =>
-            errorsOf(file)
-                .map((d) => d.message)
-                .join('\n');
         expect(errorsOf('react/multiline-import.tsx').length).toBe(1);
         expect(errorsOf('react/split-imports.tsx').length).toBe(1);
-        expect(messages('react/split-imports.tsx')).toContain('useState');
     });
 });
 
-// toEqual([]) は、中身が空の配列と等しいか。何も指摘されないことを確かめる。
 describe('通ってよい書き方は、止まらない', () => {
     test.each(okFiles)('%s は、何も指摘されない', (file) => {
         const found = diagnostics.filter((d) => d.filename === join(VIOLATIONS, file));

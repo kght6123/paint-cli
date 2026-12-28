@@ -65,16 +65,23 @@ const LAYERS = ['atoms', 'molecules', 'organisms', 'templates', 'pages'] as cons
 // (typeof LAYERS)[number] は、LAYERS の要素の型（5つの名前のどれか）。
 type Layer = (typeof LAYERS)[number];
 
+// フォルダの index 読み込み（'../molecules'）も止めるため、フォルダ自体と、その下の両方を書く。
+function folderPattern(name: string, message: string): RestrictedPattern {
+    return { group: [`**/${name}`, `**/${name}/**`], message };
+}
+
 // API は src/api/ の中に置く決まり。pages 以外がそこを読み込むと止まる。
 const API_PATTERN: RestrictedPattern = {
-    group: ['**/api/**'],
+    group: ['**/api', '**/api/**'],
     message: 'API を呼んでよいのは pages だけです。データは pages から props で受け取ってください。',
 };
 // 直接通信する関数（global）も、pages 以外では使えない。['a', 'b'].map((name) => ({ ... })) の ({ }) は、オブジェクトを返す書き方。
-const API_GLOBALS = ['fetch', 'XMLHttpRequest', 'EventSource', 'WebSocket'].map((name) => ({
-    name,
-    message: 'API を呼んでよいのは pages だけです。データは pages から props で受け取ってください。',
-}));
+const API_NAMES = ['fetch', 'XMLHttpRequest', 'EventSource', 'WebSocket'];
+const API_GLOBALS = API_NAMES.map((name) => ({ name, message: API_PATTERN.message }));
+// window.fetch のようなメンバーの書き方も止める。
+const API_PROPERTIES = ['window', 'globalThis', 'self'].flatMap((object) =>
+    API_NAMES.map((property) => ({ object, property, message: API_PATTERN.message })),
+);
 
 // function は関数の定義。(layer: Layer) は引数と型、): string は戻り値の型。
 // 条 ? A : B は、条件が真なら A、偽なら B。`...${値}...` は、値を埋め込んだ文字（テンプレート文字列）。
@@ -82,19 +89,28 @@ function layerGlob(layer: Layer): string {
     return layer === 'pages' ? '**/pages/**' : `**/components/${layer}/**`;
 }
 
-// 自分と、自分より上の段を読み込めなくする。使えるのは、自分より下の段だけ。
+// 自分より上の段を読み込めなくする。同じ段どうしは、./X でも ../atoms/X でも止めない（パターンでは見分けられないので、そろえた）。
 function upperPatterns(layer: Layer): RestrictedPattern[] {
-    const uppers = LAYERS.slice(LAYERS.indexOf(layer));
-    return uppers.map((upper) => ({
-        group: [`**/${upper}/**`],
-        message: `${layer} は ${upper} を読み込めません。使えるのは自分より下の段（atoms < molecules < organisms < templates < pages）だけです。必要なものは上の段から props で受け取ってください。`,
-    }));
+    const uppers = LAYERS.slice(LAYERS.indexOf(layer) + 1);
+    return uppers.map((upper) =>
+        folderPattern(
+            upper,
+            `${layer} は ${upper} を読み込めません。使えるのは自分より下の段（atoms < molecules < organisms < templates < pages）だけです。必要なものは上の段から props で受け取ってください。`,
+        ),
+    );
 }
 
 // DummyRuleMap は、Oxlint の「規則の名前: 設定」の表の型。
 // ['error', { ... }] は、[重さ, 設定] の組。ここで一覧（RESTRICTED_PATHS）を必ず入れる。
+// import('...') は、no-restricted-imports が、名前を指定しない path と patterns なら止めてくれる。
+// 止めてくれないのは、importNames つきの path（import('react') は、どの名前を使うか分からない）と、require('...')。
+// その 2 つを paint/no-dynamic-import で止める。
 function importRule(patterns: RestrictedPattern[]): DummyRuleMap {
-    return { 'no-restricted-imports': ['error', { paths: RESTRICTED_PATHS, patterns }] };
+    const modules = [...new Set(REACT_PATHS.filter((path) => path.importNames).map((path) => path.name))];
+    return {
+        'no-restricted-imports': ['error', { paths: RESTRICTED_PATHS, patterns }],
+        'paint/no-dynamic-import': ['error', { modules }],
+    };
 }
 
 // pages 以外の段。API の読み込みと、API を呼ぶ global も止める。
@@ -106,6 +122,7 @@ const layerOverrides: OxlintOverride[] = LAYERS.filter((layer) => layer !== 'pag
         // ...配列 は、配列を並べて展開する。オブジェクトの中の ...表 は、その表の項目を取り込む。
         ...importRule([...upperPatterns(layer), API_PATTERN]),
         'no-restricted-globals': ['error', ...API_GLOBALS],
+        'no-restricted-properties': ['error', ...API_PROPERTIES],
     },
 }));
 
@@ -114,10 +131,12 @@ const layerOverrides: OxlintOverride[] = LAYERS.filter((layer) => layer !== 'pag
 const hooksOverride: OxlintOverride = {
     files: ['**/hooks/**'],
     rules: importRule(
-        LAYERS.map((layer) => ({
-            group: [`**/${layer}/**`],
-            message: `hooks は ${layer} を読み込めません。hooks は共通なので、部品は hooks から読み込まず、部品が hooks を読み込んでください。`,
-        })),
+        LAYERS.map((layer) =>
+            folderPattern(
+                layer,
+                `hooks は ${layer} を読み込めません。hooks は共通なので、部品は hooks から読み込まず、部品が hooks を読み込んでください。`,
+            ),
+        ),
     ),
 };
 
@@ -132,7 +151,8 @@ export const LINT_RULES: DummyRuleMap = {
     'react/no-clone-element': 'error',
     'paint/no-context-element': 'error',
     'typescript/no-explicit-any': 'error',
-    'typescript/ban-ts-comment': 'error',
+    // 説明つきの @ts-expect-error も止める（true は、説明があっても禁止）。
+    'typescript/ban-ts-comment': ['error', { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true }],
     'no-console': 'error',
     // ['error', { max: 60 }] は、重さと設定の組。1つの関数は 60 行まで。
     'max-lines-per-function': ['error', { max: 60 }],

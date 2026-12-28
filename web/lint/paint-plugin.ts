@@ -30,4 +30,30 @@ const noContextElement = defineRule({
 });
 
 // export default は、このファイルが渡す部品。meta.name は、規則の名前の頭（paint/...）になる。
-export default definePlugin({ meta: { name: 'paint' }, rules: { 'no-context-element': noContextElement } });
+// import('react') と require('...') を止める。no-restricted-imports は、importNames つきの path の動的な読み込みと、require を見ない。
+// options は { modules: 止める読み込み先 }。ほかの動的な読み込み（段・API）は、no-restricted-imports が止める。
+const noDynamicImport = defineRule({
+    meta: { messages: { banned: '{{ message }}' }, schema: [{ type: 'object' }] },
+    create(context) {
+        const options = (context.options[0] ?? { modules: [] }) as { modules: string[] };
+        return {
+            ImportExpression(node) {
+                const source = node.source;
+                if (source.type !== 'Literal' || typeof source.value !== 'string') return;
+                if (!options.modules.includes(source.value)) return;
+                const message = `${source.value} は動的な読み込みでも使えません。名前を指定した import { ... } from で読み込んでください。`;
+                context.report({ node, messageId: 'banned', data: { message } });
+            },
+            CallExpression(node) {
+                if (node.callee.type !== 'Identifier' || node.callee.name !== 'require') return;
+                const message = 'require は使えません。import で読み込んでください。';
+                context.report({ node, messageId: 'banned', data: { message } });
+            },
+        };
+    },
+});
+
+export default definePlugin({
+    meta: { name: 'paint' },
+    rules: { 'no-context-element': noContextElement, 'no-dynamic-import': noDynamicImport },
+});
