@@ -25,6 +25,8 @@
 
 18. **（U1: 画面の埋め込み）web/check.sh の `build` の段と web/tests/pipeline.test.ts の足した部分:** `web/check.sh build` が `npx vp build` を流して `web/dist` を作る（`case` の 1 つの場合）。ルートの `check.sh` が、`cargo clippy` より前にこれを流し、Rust 側の `build.rs` が `dist` を読んで埋め込む。テストは、`script.indexOf(文)` で、文が出る位置の順番を比べる（`indexOf` は最初の位置、無ければ `-1`）。`(text: string) => …` は、文字を受け取るアロー関数。
 
+19. **（U2: 閲覧の部品）web/src/hooks/viewer.ts、web/src/samples/sample.ts、web/src/components/molecules/HistoryItem.tsx、organisms/History.tsx・Canvas.tsx と、それぞれの .stories.tsx、web/tests/viewer.test.ts、styles.css の暗い配色:** `type` で形に名前を付ける（`readonly`、`string | null`、ユニオン `A | B`）、reducer（`(state, action) => 次の state`。同じ値なら同じ state を返す）、`unknown` と型の述語 `value is Record<string, unknown>`、`try / catch`、`.map / .filter / .at(-1)`、`[...配列].reverse()`（コピーして逆順）、テンプレート文字列。部品は props の分割代入、`aria-pressed`・`aria-label`、`<figure>` と `<img>`。Tailwind は `flex-col`・`gap-*`・`min-h-0`・`flex-1`・`object-contain`・`shadow-black/60`・`bg-accent/15`（色の濃さ）・`hover:`・`border-transparent`。ストーリーは `getAllByRole`・`toHaveAttribute`・`toHaveBeenLastCalledWith`・`getBoundingClientRect`、`decorators` で外側の箱を足す。Vitest は `test.each`・`toBe` と `toEqual` の違い。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |

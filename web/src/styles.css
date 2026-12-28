@@ -10,6 +10,7 @@
 }
 
 /* 画面（閲覧）の暗い配色。絵が主役なので、背景は暗く、色の付いた面は少なくする。 */
+/* stage は絵を置く舞台の背景、panel は上の帯と右の履歴の面、edge は区切りの線、fg は文字、mute は控えめな文字の色。上の @theme と同じ書き方で、bg-stage・text-fg・border-edge などのクラスが使えるようになる。 */
 @theme {
     --color-stage: #0e1014;
     --color-panel: #171a20;

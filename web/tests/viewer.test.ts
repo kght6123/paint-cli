@@ -1,4 +1,6 @@
+// describe はテストをまとめる箱、test は 1 つのテスト、expect は「こうなるはず」と確かめる道具（lint-violations.test.ts で説明済み）。
 import { describe, expect, test } from 'vitest';
+// ../src/hooks/viewer.ts の関数と定数を読む。reducer は React に頼らない関数なので、画面を出さずにテストできる。
 import { CURRENT, imageUrl, latestRevision, parseRevision, viewerReducer } from '../src/hooks/viewer.ts';
 
 describe('viewerReducer（どの絵を見るか）', () => {
@@ -8,12 +10,14 @@ describe('viewerReducer（どの絵を見るか）', () => {
         expect(state.selected).toBe(CURRENT);
     });
 
+    // toBe は「同じ値」（オブジェクトは同じ物か）を、toEqual は「中身が等しい」を確かめる。
     test('履歴を選ぶと、そのチェックポイントの絵に替わる', () => {
         const state = viewerReducer({ selected: CURRENT }, { type: 'select', id: 'cp-0002' });
 
         expect(state.selected).toBe('cp-0002');
     });
 
+    // 同じ履歴を選び直したら、新しいオブジェクトを作らず、元の物（before）をそのまま返す。toBe は同一かを見る。
     test('同じ履歴をもう一度選んでも、同じ値のまま', () => {
         const before = { selected: 'cp-0002' };
 
@@ -38,6 +42,7 @@ describe('parseRevision（SSE の data から版を読む）', () => {
         expect(parseRevision('{"project_revision":7}')).toBe(7);
     });
 
+    // test.each([...])('名前 %s', (値) => ...) は、並べた値ごとに同じテストを動かす。%s は、値が名前に入る。toBeUndefined は、undefined か。
     test.each([
         '',
         'x',
@@ -53,6 +58,7 @@ describe('parseRevision（SSE の data から版を読む）', () => {
 });
 
 describe('latestRevision（出来事の並びから、いちばん新しい版）', () => {
+    // { id, data } のオブジェクトの配列。3 つめの data は JSON として読めないので飛ばされ、5 が答えになる。
     test('後ろから読んで、読める最初の版を返す', () => {
         const items = [
             { id: '1', data: '{"project_revision":4}' },
