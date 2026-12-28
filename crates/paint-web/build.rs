@@ -34,6 +34,11 @@ fn main() -> io::Result<()> {
         .collect();
 
     // println! で cargo: から始まる行を出すと、cargo への指示になる。rerun-if-changed は、このファイルかフォルダが新しくなったときだけ、build.rs をもう一度動かす指示。
+    if names.is_empty() {
+        println!(
+            "cargo:warning=web/dist が空か、ありません。画面は埋め込まれません（web/ で vp build してから cargo build をやり直してください）"
+        );
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", dist.display());
     // fs::write は、ファイルに書く。最後の式（; が無い）の結果が、そのまま main の戻り値になる。生成した表は、assets.rs が include! で読む。
