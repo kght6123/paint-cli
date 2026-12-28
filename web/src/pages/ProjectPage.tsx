@@ -1,7 +1,11 @@
 // use は、Promise を読むフック（届くまで Suspense の fallback が出る。EventLog.tsx で説明済み）。useDeferredValue は、値が変わったあとも、新しい値の用意（読み込み）ができるまで、古い値を使い続けるフック。useReducer は EventLog.tsx で説明済み。
 import { Suspense, use, useDeferredValue, useReducer, useSyncExternalStore } from 'react';
+// Dispatch<操作の型> は、useReducer が返す dispatch 関数の型。
+import type { Dispatch } from 'react';
 // pages は、下の段（organisms・templates）を全部読める。
+import { Button } from '../components/atoms/Button.tsx';
 import { Canvas } from '../components/organisms/Canvas.tsx';
+import { ComparePanel } from '../components/organisms/ComparePanel.tsx';
 import { History } from '../components/organisms/History.tsx';
 import { ViewerLayout } from '../components/templates/ViewerLayout.tsx';
 import type { EventStatus } from '../hooks/eventLog.ts';
@@ -9,6 +13,9 @@ import type { ProjectLoader } from '../hooks/projectLoader.ts';
 import { useEventSource } from '../hooks/useEventSource.ts';
 import type { EventSourceStore } from '../hooks/useEventSource.ts';
 import { CURRENT, imageUrl, latestRevision, viewerReducer } from '../hooks/viewer.ts';
+import type { ProjectInfo, ViewerAction, ViewerState } from '../hooks/viewer.ts';
+import { INITIAL_WIPE, chooseCompare, compareOptions, pictureSize, wipeReducer } from '../hooks/wipe.ts';
+import type { WipeAction, WipeState } from '../hooks/wipe.ts';
 
 // 接続の状態の名前を、画面に出す文字に直す表（EventLog.tsx と同じ形。Record<キー, 値> は、キーごとの値のオブジェクト）。
 const STATUS_LABELS: Record<EventStatus, string> = { connecting: '接続中', open: '接続済み', closed: '切断' };
@@ -20,12 +27,49 @@ type Props = {
     resolveImage?: (selected: string, revision: number) => string;
 };
 
+// 下の WipeView が受け取る値。ProjectBody が持つ状態（wipe）と dispatch を、子の部品へ props で渡す。
+type WipeViewProps = {
+    project: ProjectInfo;
+    wipe: WipeState;
+    dispatch: Dispatch<WipeAction>;
+    resolveImage: (selected: string, revision: number) => string;
+};
+
+// ワイプで比べる画面。前を選んでいなければ、いちばん新しいチェックポイント（無ければ現在）。選んだ id から、絵の道・名前・大きさを作って ComparePanel に渡す。
+function WipeView({ project, wipe, dispatch, resolveImage }: WipeViewProps) {
+    // chooseCompare は、選んだ id が履歴にあるか確かめ、消えていたら外して、前は最新のチェックポイント、後ろは現在に戻す。
+    const { before, after } = chooseCompare(wipe, project.checkpoints);
+    const options = compareOptions(project.checkpoints);
+    // pictureSize は、id の絵の大きさ（チェックポイントか、現在ならプロジェクト）。title は、id から画面に出す名前を引く小さな関数（find で探し、?. で無ければ undefined、?? id で見つからなければ id）。
+    const title = (id: string) => options.find((option) => option.id === id)?.title ?? id;
+
+    return (
+        <ComparePanel
+            options={options}
+            before={before}
+            after={after}
+            beforeSrc={resolveImage(before, project.project_revision)}
+            afterSrc={resolveImage(after, project.project_revision)}
+            beforeLabel={`前: ${title(before)}`}
+            afterLabel={`後: ${title(after)}`}
+            beforeSize={pictureSize(project, before)}
+            afterSize={pictureSize(project, after)}
+            ratio={wipe.ratio}
+            // onBefore などの () => dispatch(...) は、選んだ・動かしたとき、reducer に操作を送る、その場で書いた関数。
+            onBefore={(id) => dispatch({ type: 'before', id })}
+            onAfter={(id) => dispatch({ type: 'after', id })}
+            onRatio={(ratio) => dispatch({ type: 'ratio', ratio })}
+        />
+    );
+}
+
 // { store, loader, resolveImage = imageUrl } は、props を名前に分けて受ける。= imageUrl は、渡されなかったときの既定値。部品の中は、フック → 計算した値 → イベントの関数 → JSX の順。
 function ProjectBody({ store, loader, resolveImage = imageUrl }: Props) {
     // useEventSource は、SSE の最新の状態を読む（useSyncExternalStore。hooks/useEventSource.ts）。
     const live = useEventSource(store);
     // useReducer(reducer, 最初の状態) は [状態, dispatch] の組。dispatch({ type: 'select', id }) で、見る絵を替える。最初はいまの絵（CURRENT）。
     const [view, dispatch] = useReducer(viewerReducer, { selected: CURRENT });
+    const [wipe, wipeDispatch] = useReducer(wipeReducer, INITIAL_WIPE);
     // latestRevision(live.items) は、SSE で届いた、いちばん新しい版（まだ無ければ undefined）。useDeferredValue で包むと、新しい版が届いても、読み込みが終わるまで古い画面が残り、読み込み中の表示に戻らない。
     const revision = useDeferredValue(latestRevision(live.items));
     // useSyncExternalStore(subscribe, getSnapshot) は、外の値を読む（EventLog.tsx で説明済み）。ここでは、loader が失敗を捨てて「読み直してよい」と知らせたとき、この部品を描き直すために使う（useEffect は使えない）。返す値（版の番号）は使わない。呼ぶのは、描き直しのきっかけを受け取るためだけで、読み直すかどうかは、次の描き直しで loader.load が決める（捨てた失敗は、新しい Promise で読み直す）。
@@ -48,11 +92,48 @@ function ProjectBody({ store, loader, resolveImage = imageUrl }: Props) {
         );
     }
 
+    return (
+        <ProjectView
+            project={result.project}
+            status={status}
+            view={view}
+            dispatch={dispatch}
+            wipe={wipe}
+            wipeDispatch={wipeDispatch}
+            resolveImage={resolveImage}
+        />
+    );
+}
+
+type ViewProps = {
+    project: ProjectInfo;
+    status: string;
+    view: ViewerState;
+    dispatch: Dispatch<ViewerAction>;
+    wipe: WipeState;
+    wipeDispatch: Dispatch<WipeAction>;
+    resolveImage: (selected: string, revision: number) => string;
+};
+
+// 読み込めたプロジェクトの画面。見る絵と、ワイプの状態は、読み込みの失敗をまたいで覚えておくため、ProjectBody が持ち、ここへ渡す。
+function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, resolveImage }: ViewProps) {
     // find((entry) => 条件) は、条件に合う最初のチェックポイント（無ければ undefined）。undefined なら、いまの絵を見ている。
-    const project = result.project;
     const checkpoint = project.checkpoints.find((entry) => entry.id === view.selected);
     // `${a || b}...` の || は、a が空の文字なら b。名前が空なら id を出す。
     const label = checkpoint === undefined ? '現在の絵' : `${checkpoint.name || checkpoint.id} の絵`;
+    // <Button> は atom（Button.tsx）。aria-pressed は押された状態、disabled は、押せない（チェックポイントが 1 つも無いとき）。onClick で、開閉の操作を reducer に送る。variant は、開いているとき目立つ色。
+    const toggle = (
+        <Button
+            variant={wipe.open ? 'primary' : 'secondary'}
+            aria-pressed={wipe.open}
+            disabled={project.checkpoints.length === 0}
+            onClick={() => wipeDispatch({ type: 'toggle' })}
+        >
+            ワイプで比べる
+        </Button>
+    );
+    // 開いているときは、絵の代わりにワイプの画面を canvas の場所に置く（下の canvas={wipe.open ? wipeView : canvas}）。actions={toggle} は、上の帯にボタンを置く。
+    const wipeView = <WipeView project={project} wipe={wipe} dispatch={wipeDispatch} resolveImage={resolveImage} />;
     // JSX は変数に入れて、あとで渡せる。checkpoint?.width ?? project.width は、「チェックポイントがあればその幅、無ければ（いまの絵なら）プロジェクトの幅」（?. は、無ければ undefined、?? は、undefined のときの代わり）。絵の道は resolveImage(見る絵, 版) で作る。
     const canvas = (
         <Canvas
@@ -71,7 +152,15 @@ function ProjectBody({ store, loader, resolveImage = imageUrl }: Props) {
         />
     );
 
-    return <ViewerLayout title="Paint" status={status} canvas={canvas} history={history} />;
+    return (
+        <ViewerLayout
+            title="Paint"
+            status={status}
+            actions={toggle}
+            canvas={wipe.open ? wipeView : canvas}
+            history={history}
+        />
+    );
 }
 
 /** プロジェクトを読んで絵と履歴を出す。project.json が変わった知らせ（SSE）が来たら、読み直して現在の絵を更新する */

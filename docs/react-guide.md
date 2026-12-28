@@ -39,6 +39,12 @@
 
 25. **（V1 修正 1 回目: 大きさが違う 2 枚）web/src/hooks/stage.ts の `Size`・`canvasOf`・`layerStyle` と `fitStyle` の 0 の扱い、hooks/wipe.ts の `PageUp` / `PageDown` と `wipeText`、components/organisms/WipeStage.tsx、そのストーリーとテスト:** 2 枚の大きさが違うときは、引き伸ばさず、DESIGN §5 の diff と同じ決まりで重ねる（台紙 = 幅も高さも大きいほう、左上を合わせ、足りない所は透明）。台紙の大きさは `Math.max`、絵は `left: 0; top: 0` と、台紙に対する割合の `width` と `height`（`style`）で置く。前の絵を切り取る `clipPath` は、台紙いっぱいの覆いに掛ける（絵が小さくても、境目は台紙の割合）。`Number.isFinite(割り算の結果)` は、0 で割った `Infinity` と `NaN` を見分ける（`Infinity * 100cqh` は無効な CSS）。`aria-valuetext` は、スライダーが読み上げる文。`PageUp` と `PageDown` は、矢印の 2 倍（10%）動かす。ストーリーは、`Demo` の props を `args` で替える（`Sizes`）、`el.style.width`、`toBeCloseTo(値, 0)`。
 
+26. **（V1: ワイプで比べる画面）web/src/hooks/wipe.ts の `compareOptions`、web/src/components/molecules/CheckpointSelect.tsx、organisms/ComparePanel.tsx、templates/ViewerLayout.tsx の `actions`、web/src/pages/ProjectPage.tsx の `WipeView` と `ProjectView`、それぞれのストーリーとテスト:** `<select>` と `<option>`（`value` と `onChange`、`event.target.value`）、分割代入の rest（`{ a, b, ...rest }` と `{...rest}` で残りを渡す）、`a ?? b ?? c`、`.at(-1)?.id`、`({ ... })`（オブジェクトを返すアロー関数）、`[{ ... }, ...配列]`、`Dispatch<操作の型>`、`actions = null`（書かなかったときの既定値）、`aria-pressed` と `disabled`。見る絵と、ワイプの状態は、読み込みの失敗をまたいで覚えておくため `ProjectBody` が持ち、`ProjectView`（読み込めたときの画面）へ渡す。ストーリーは `userEvent.selectOptions`、`toHaveValue`、`toBeDisabled`、`toHaveBeenCalledWith`。
+
+27. **（V1b 修正 1 回目: 消えたチェックポイントが選ばれたまま）web/src/hooks/wipe.ts の `chooseCompare` と `pictureSize`、web/src/pages/ProjectPage.tsx の `WipeView`、components/organisms/ComparePanel.tsx の `beforeSize` と `afterSize`:** 選んでいる id が履歴に残っているかを `some` で確かめ、消えていたら選択を外して初めの状態（前は最新のチェックポイント、後ろは現在）に戻す。`wipe` の状態そのものは書き換えない（描くときだけ読み替える）ので、履歴が戻ってくれば、選び直しなしで続けられる。`const { before, after } = 関数()` は、返ってきたオブジェクトから 2 つの項目を取り出す。絵の大きさは、`pictureSize(project, id)` で 1 枚ずつ求め、`WipeStage` に `beforeSize` と `afterSize` として渡す（大きさが違っても、引き伸ばさない）。
+
+28. **（V1b 修正 2 回目: 下に出す大きさ）web/src/components/organisms/ComparePanel.tsx、web/src/components/molecules/CheckpointSelect.tsx:** 下に出す大きさは、2 枚を重ねる台紙の大きさ（`canvasOf` = 幅も高さも大きいほう）。後ろの絵の大きさだけを出すと、前のほうが大きいとき、舞台の大きさと合わない。`import { canvasOf, type Size } from '...'` は、値の `canvasOf` と、型だけの `Size` を、1 行で読む書き方（`type` を付けた名前は、実行時には消える）。ストーリーは、前を 640×100、後ろを 320×200 にして、下に 640×200 が出ることを確かめる。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
