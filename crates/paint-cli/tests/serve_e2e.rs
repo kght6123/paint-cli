@@ -789,6 +789,49 @@ fn api_diff_は既存の_diff_の_json_を返し_パスは含めない() {
 }
 
 #[test]
+fn api_diff_は_current_を受け_paint_fill_の直後の絵と比べて版も新しくなる() {
+    let served = Served::start_with_history("api-diff-current");
+    run_paint(
+        &served.dir,
+        &["fill", "--region", "r1", "--color", "#0000ff"],
+    );
+    let revision = json_body(&served.get("/api/project"))["project_revision"].clone();
+
+    let value = json_body(&served.get("/api/diff?from=cp-0002&to=current"));
+    let after = served.get("/api/diff-image?from=cp-0002&to=current&kind=after");
+
+    assert_eq!(value["from"]["checkpoint_id"], "cp-0002");
+    assert_eq!(value["to"]["checkpoint_id"], "current");
+    assert_eq!(value["to"]["project_revision"], revision);
+    assert_eq!(value["project_revision"], revision);
+    assert_eq!(value["changed_pixels"], 4);
+    assert_eq!(
+        value["bbox"],
+        serde_json::json!({ "x": 0, "y": 0, "w": 2, "h": 2 })
+    );
+    assert_eq!(png_pixels(&after.body), [0, 0, 255, 255].repeat(4));
+    run_paint(
+        &served.dir,
+        &["fill", "--region", "r1", "--color", "#ff00ff"],
+    );
+    let next = json_body(&served.get("/api/diff?from=cp-0002&to=current"));
+    assert_ne!(next["to"]["project_revision"], revision);
+    assert_ne!(next["to"]["blob"], value["to"]["blob"]);
+}
+
+#[test]
+fn 現在どうしの比較は差が無く_存在しない_id_は_404のまま() {
+    let served = Served::start_with_history("api-diff-current-same");
+
+    let same = json_body(&served.get("/api/diff?from=current&to=current"));
+    let missing = served.get("/api/diff?from=current&to=cp-9999");
+
+    assert_eq!(same["changed_pixels"], 0);
+    assert_eq!(same["bbox"], serde_json::Value::Null);
+    assert_eq!(missing.status, 404);
+}
+
+#[test]
 fn api_diff_image_は比較画像を_png_で返す() {
     let served = Served::start_with_history("api-diff-image");
 
@@ -861,6 +904,8 @@ fn api_を何度呼んでも_フォルダの中は変わらず_diffs_も作ら�
         "/api/image?cp=cp-0001",
         "/api/diff?from=cp-0001&to=cp-0002",
         "/api/diff-image?from=cp-0001&to=cp-0002&kind=bbox",
+        "/api/diff?from=cp-0001&to=current",
+        "/api/diff-image?from=cp-0001&to=current&kind=bbox",
     ] {
         assert_eq!(served.get(path).status, 200, "{path}");
     }

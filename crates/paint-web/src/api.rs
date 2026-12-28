@@ -306,6 +306,45 @@ mod tests {
     }
 
     #[test]
+    fn diff_は_current_を比べる側に使え_現在の版と絵と範囲を返す() {
+        let response = handle(
+            &get("/api/diff", "from=cp-0001&to=current"),
+            &open,
+            &FakeCodec,
+            &events(),
+        );
+        let value = body(&response);
+
+        assert_eq!(response.status, 200);
+        assert_eq!(value["from"]["checkpoint_id"], "cp-0001");
+        assert_eq!(value["to"]["checkpoint_id"], "current");
+        assert_eq!(value["to"]["project_revision"], 4);
+        assert_eq!(value["changed_pixels"], 2);
+        assert_eq!(value["regions"]["added"], serde_json::json!(["r1"]));
+        assert!(value.get("images").is_none());
+    }
+
+    #[test]
+    fn diff_image_も_current_を受け_現在の絵を後ろの画像にする() {
+        let after = handle(
+            &get("/api/diff-image", "from=cp-0001&to=current&kind=after"),
+            &open,
+            &FakeCodec,
+            &events(),
+        );
+        let before = handle(
+            &get("/api/diff-image", "from=current&to=cp-0001&kind=before"),
+            &open,
+            &FakeCodec,
+            &events(),
+        );
+
+        assert_eq!(after.status, 200);
+        assert_eq!(after.body[2..], [0, 255, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(before.body[2..], [0, 255, 0, 255, 0, 255, 0, 255]);
+    }
+
+    #[test]
     fn diff_image_は種類ごとの比較画像を返し_おかしな種類は_400() {
         for kind in ["before", "after", "absdiff", "bbox"] {
             let response = handle(
