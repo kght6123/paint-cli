@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { CURRENT } from '../src/hooks/viewer.ts';
-import { INITIAL_WIPE, keyRatio, pointerRatio, wipeReducer } from '../src/hooks/wipe.ts';
+import { INITIAL_WIPE, keyRatio, pointerRatio, wipeReducer, wipeText } from '../src/hooks/wipe.ts';
 
 // describe はテストをまとめる箱、test は 1 つのテスト、expect は「こうなるはず」と確かめる道具（lint-violations.test.ts と viewer.test.ts で説明済み）。toEqual は中身が等しいか、toBe は同じ値か、toBeCloseTo は小数の誤差を許して近いか、toBeUndefined は undefined か。reducer は React に頼らない関数なので、画面を出さずにテストできる。
 describe('wipeReducer（ワイプ比較の状態）', () => {
@@ -72,7 +72,18 @@ describe('keyRatio（キーで境目を動かす）', () => {
         expect(keyRatio('End', 0.5)).toBe(1);
     });
 
+    test('PageUp と PageDown は、10% ずつ大きく動く', () => {
+        expect(keyRatio('PageUp', 0.5)).toBeCloseTo(0.6);
+        expect(keyRatio('PageDown', 0.5)).toBeCloseTo(0.4);
+    });
+
     test('ほかのキーは何もしない', () => {
         expect(keyRatio('a', 0.5)).toBeUndefined();
+    });
+});
+
+describe('wipeText（境目の読み上げる文）', () => {
+    test('前の絵と後ろの絵が、それぞれ何%見えているか', () => {
+        expect(wipeText(0.25)).toBe('前の絵 25%、後ろの絵 75%');
     });
 });

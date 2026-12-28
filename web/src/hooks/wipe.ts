@@ -16,8 +16,9 @@ export type WipeAction =
     | { readonly type: 'after'; readonly id: string }
     | { readonly type: 'ratio'; readonly ratio: number };
 
-// 矢印キー 1 回で動く割合（5%）。
+// 矢印キー 1 回で動く割合（5%）と、PageUp / PageDown 1 回で動く割合（10%）。
 const KEY_STEP = 0.05;
+const PAGE_STEP = 0.1;
 
 // 最初の状態。閉じていて、前は未選択、後ろは現在、境目は真ん中。
 export const INITIAL_WIPE: WipeState = { open: false, before: undefined, after: CURRENT, ratio: 0.5 };
@@ -59,9 +60,17 @@ export function keyRatio(key: string, ratio: number): number | undefined {
     const moves: Record<string, number> = {
         ArrowLeft: ratio - KEY_STEP,
         ArrowRight: ratio + KEY_STEP,
+        PageUp: ratio + PAGE_STEP,
+        PageDown: ratio - PAGE_STEP,
         Home: 0,
         End: 1,
     };
 
     return moves[key];
+}
+
+export function wipeText(ratio: number): string {
+    const before = Math.round(ratio * 100);
+
+    return `前の絵 ${before}%、後ろの絵 ${100 - before}%`;
 }
