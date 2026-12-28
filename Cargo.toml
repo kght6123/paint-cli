@@ -20,6 +20,9 @@ version = "0.1.0"
 blake3 = "1"
 # features は、そのクレートの追加機能のスイッチ。derive は #[derive(Parser)] を使うために要る。
 clap = { version = "4", features = ["derive"] }
+# httparse は、HTTP のリクエストの文字（1 行目と見出し）を読んで、メソッド・道・見出しに分けるクレート。読むだけで、通信はしない（通信は std の TcpListener）。
+# 推移的な依存は無い（httparse だけ）。paint serve の paint-web だけが使う。tiny_http や axum を使わない理由は、PR の本文に書いた。
+httparse = "1"
 # libm は、sin や pow などの数学の関数を、どの環境でも同じ結果になるように自前で計算するクレート。計算だけでファイルに触れないので、paint-domain で使う。
 libm = "0.2"
 # path は、自分のリポジトリの中のクレートを指す。

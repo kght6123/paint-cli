@@ -30,7 +30,10 @@ external = []
 
 [paint-web]
 internal = ["paint-usecase"]
-external = []
+# httparse は、paint serve が受け取る HTTP のリクエストを読むために入れた（読むだけで、通信はしない）。
+# httparse につられて入る推移的な依存: 無し（httparse だけ。cargo tree で確認）。人が確認してから足す。
+# serde_json は、エラーの JSON（paint-cli と同じ形）を作るために入れた（すでに workspace にあり、つられて入る依存は増えない）。
+external = ["httparse", "serde_json"]
 
 # tools/paint-check は別枠。syn と proc-macro2 は Rust のコードを読むため、serde_json はテストで cargo metadata の出力を読むため。
 # toml は Cargo.toml を表として読んで比べるため（行ごとの文字の判定だと書き方を変えるだけで抜けられる）。
