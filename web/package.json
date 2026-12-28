@@ -11,7 +11,8 @@
         "test": "vp test run",
         "storybook": "storybook dev -p 6006",
         "build-storybook": "storybook build",
-        "test-storybook": "vitest run --config .storybook/vitest.config.ts"
+        "test-storybook": "vitest run --config .storybook/vitest.config.ts",
+        "e2e": "vitest run --config e2e/vitest.config.ts"
     },
     "dependencies": {
         "react": "^19.3.0",

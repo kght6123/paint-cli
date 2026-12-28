@@ -74,3 +74,54 @@ jobs:
       - name: 操作テスト（test-storybook）
         working-directory: web
         run: npm run test-storybook -- --reporter=verbose
+
+  # ジョブ3: 本物の paint serve を Chromium で開く E2E（web/e2e）。手元の check.sh には入れず、CI だけで流す。
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Rust を入れる
+        run: |
+          version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$version" ] || { echo "rust-toolchain.toml の channel を読めません" >&2; exit 1; }
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          rustup default "$version"
+      # setup-node の cache: npm は、npm のダウンロードの置き場（~/.npm）を、package-lock.json が同じなら使い回す。
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # actions/cache は、SHA で固定している（v6.1.0。gh api で確かめた）。key が同じなら、前回の中身を戻す。cargo は、取り込んだ crate（registry・git）と、ビルドの結果（target）を使い回す。target は、実行のたびに中身が変わるので、key の最後に github.sha（コミットの SHA）を付けて、毎回新しく保存し、restore-keys（key の前の部分が同じ、いちばん新しいもの）で、前回の分を戻す（SHA を付けないと、最初に保存した古い target が、ずっと戻ってしまう）。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: e2e-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: e2e-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: web のライブラリを入れる
+        working-directory: web
+        run: npm ci --ignore-scripts
+      # Chromium は、package-lock.json（playwright の版）が同じなら、前回の置き場（~/.cache/ms-playwright）を戻す。戻したときも playwright install は動くが、取り込み済みなら何もしない（OS の部品の --with-deps だけ入れ直す）。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: e2e-chromium-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+      - name: Chromium を入れる
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      # 画面を web/dist に作ってから paint を作る（build.rs が dist を読んで、バイナリに埋め込む）。
+      - name: 画面を作る
+        working-directory: web
+        run: npm run build
+      - name: paint を作る
+        run: cargo build -p paint-cli
+      # PAINT_BIN を決めないと、e2e は target/debug/paint を使う。
+      - name: E2E
+        working-directory: web
+        run: npm run e2e
