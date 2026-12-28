@@ -4,23 +4,18 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 // 名前を付けずに './styles.css' だけ読み込む。CSS は、読み込むだけで効く。
 import './styles.css';
+// 画面の入口は、pages と hooks を読んで組み立てる場所（段の外なので、どれも読める）。createEventSourceStore は SSE の入れ物、createProjectLoader は版ごとの読み込み、fetchProject は本物の API の呼び出し、ProjectPage は画面。
+import { createProjectLoader } from './hooks/projectLoader.ts';
+import { createEventSourceStore } from './hooks/useEventSource.ts';
+import { fetchProject } from './pages/api.ts';
+import { ProjectPage } from './pages/ProjectPage.tsx';
 
 // document.getElementById は、HTML の中から id が一致する要素を探す。見つからなければ null。
 const container = document.getElementById('root');
 
-// function 名前() は関数の部品。React では、名前が大文字で始まり JSX を返す関数が「部品」になる。
-function App() {
-    // return ( ... ) の中が JSX。HTML に似た書き方で、画面の形を書く。
-    return (
-        // className は、HTML の class と同じ（JS の class と区別するための名前）。値のクラスは Tailwind。
-        // min-h-screen は、高さを画面いっぱい以上に。bg-paper は、背景色（styles.css の --color-paper）。
-        // p-6 は、内側の余白（6 ×0.25rem）。text-ink は、文字の色。
-        // 中の h1 は、text-2xl が大きめの文字、font-bold が太字、text-accent が強調色（JSX の中には // を書けないので、ここにまとめる）。
-        <main className="min-h-screen bg-paper p-6 text-ink">
-            <h1 className="text-2xl font-bold text-accent">Paint</h1>
-        </main>
-    );
-}
+// store は SSE（/api/events）の入れ物、loader は版ごとのプロジェクトの読み込み。部品の外（モジュールの一番上）で 1 回だけ作る。部品の中で作ると、描き直すたびに作り直して、接続も読み込みもやり直しになる。'/api/events' は paint serve の SSE の道。
+const store = createEventSourceStore('/api/events');
+const loader = createProjectLoader(fetchProject);
 
 // 箱が無ければ、ここで止める（throw は、エラーを投げて処理を中断する）。この後ろでは container が null ではない。
 if (container === null) {
@@ -28,9 +23,9 @@ if (container === null) {
 }
 
 // createRoot(箱).render(画面) で、箱の中に画面を描く。<StrictMode>...</StrictMode> は、中を包む部品。
-// <App /> は、上の App 部品を置く（中身の無い要素は `/>` で閉じる）。
+// <ProjectPage store={store} loader={loader} /> は、画面の部品に、上で作った入れ物と読み込みを props で渡して置く（中身の無い要素は `/>` で閉じる）。
 createRoot(container).render(
     <StrictMode>
-        <App />
+        <ProjectPage store={store} loader={loader} />
     </StrictMode>,
 );

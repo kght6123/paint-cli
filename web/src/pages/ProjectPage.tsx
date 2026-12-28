@@ -1,0 +1,85 @@
+// use は、Promise を読むフック（届くまで Suspense の fallback が出る。EventLog.tsx で説明済み）。useDeferredValue は、値が変わったあとも、新しい値の用意（読み込み）ができるまで、古い値を使い続けるフック。useReducer は EventLog.tsx で説明済み。
+import { Suspense, use, useDeferredValue, useReducer, useSyncExternalStore } from 'react';
+// pages は、下の段（organisms・templates）を全部読める。
+import { Canvas } from '../components/organisms/Canvas.tsx';
+import { History } from '../components/organisms/History.tsx';
+import { ViewerLayout } from '../components/templates/ViewerLayout.tsx';
+import type { EventStatus } from '../hooks/eventLog.ts';
+import type { ProjectLoader } from '../hooks/projectLoader.ts';
+import { useEventSource } from '../hooks/useEventSource.ts';
+import type { EventSourceStore } from '../hooks/useEventSource.ts';
+import { CURRENT, imageUrl, latestRevision, viewerReducer } from '../hooks/viewer.ts';
+
+// 接続の状態の名前を、画面に出す文字に直す表（EventLog.tsx と同じ形。Record<キー, 値> は、キーごとの値のオブジェクト）。
+const STATUS_LABELS: Record<EventStatus, string> = { connecting: '接続中', open: '接続済み', closed: '切断' };
+
+// store は SSE の入れ物、loader は版ごとの読み込み（どちらも main.tsx で作る）。resolveImage? の ? は、書かなくてもよい。絵の道を作る関数で、書かなければ本物の道（imageUrl）。ストーリーでは、見本の絵を返す関数を渡す。
+type Props = {
+    store: EventSourceStore;
+    loader: ProjectLoader;
+    resolveImage?: (selected: string, revision: number) => string;
+};
+
+// { store, loader, resolveImage = imageUrl } は、props を名前に分けて受ける。= imageUrl は、渡されなかったときの既定値。部品の中は、フック → 計算した値 → イベントの関数 → JSX の順。
+function ProjectBody({ store, loader, resolveImage = imageUrl }: Props) {
+    // useEventSource は、SSE の最新の状態を読む（useSyncExternalStore。hooks/useEventSource.ts）。
+    const live = useEventSource(store);
+    // useReducer(reducer, 最初の状態) は [状態, dispatch] の組。dispatch({ type: 'select', id }) で、見る絵を替える。最初はいまの絵（CURRENT）。
+    const [view, dispatch] = useReducer(viewerReducer, { selected: CURRENT });
+    // latestRevision(live.items) は、SSE で届いた、いちばん新しい版（まだ無ければ undefined）。useDeferredValue で包むと、新しい版が届いても、読み込みが終わるまで古い画面が残り、読み込み中の表示に戻らない。
+    const revision = useDeferredValue(latestRevision(live.items));
+    // useSyncExternalStore(subscribe, getSnapshot) は、外の値を読む（EventLog.tsx で説明済み）。ここでは、loader が失敗を捨てて「読み直してよい」と知らせたとき、この部品を描き直すために使う（useEffect は使えない）。返す値（版の番号）は使わない。呼ぶのは、描き直しのきっかけを受け取るためだけで、読み直すかどうかは、次の描き直しで loader.load が決める（捨てた失敗は、新しい Promise で読み直す）。
+    useSyncExternalStore(loader.subscribe, loader.getVersion);
+    // use(loader.load(revision)) は、その版のプロジェクトが届くまで待つ（最初は、Suspense の fallback が出る）。同じ版なら同じ Promise なので、描き直しても読み込み直さない。版が変わると、新しい読み込みが始まる（現在の絵を更新する仕組み）。
+    const result = use(loader.load(revision));
+    const status = STATUS_LABELS[live.status];
+
+    // result.kind を調べると、この中では result.message が使え、外では result.project が使える（判別つきユニオン。projectLoader.ts で説明済み）。早めに return して、失敗のときの画面を返す。history={null} は、履歴の場所を空にする。
+    if (result.kind === 'error') {
+        const message = `${result.message}（次の更新で読み直します）`;
+
+        return (
+            <ViewerLayout
+                title="Paint"
+                status={status}
+                canvas={<p className="p-6 text-mute">{message}</p>}
+                history={null}
+            />
+        );
+    }
+
+    // find((entry) => 条件) は、条件に合う最初のチェックポイント（無ければ undefined）。undefined なら、いまの絵を見ている。
+    const project = result.project;
+    const checkpoint = project.checkpoints.find((entry) => entry.id === view.selected);
+    // `${a || b}...` の || は、a が空の文字なら b。名前が空なら id を出す。
+    const label = checkpoint === undefined ? '現在の絵' : `${checkpoint.name || checkpoint.id} の絵`;
+    // JSX は変数に入れて、あとで渡せる。checkpoint?.width ?? project.width は、「チェックポイントがあればその幅、無ければ（いまの絵なら）プロジェクトの幅」（?. は、無ければ undefined、?? は、undefined のときの代わり）。絵の道は resolveImage(見る絵, 版) で作る。
+    const canvas = (
+        <Canvas
+            src={resolveImage(view.selected, project.project_revision)}
+            width={checkpoint?.width ?? project.width}
+            height={checkpoint?.height ?? project.height}
+            label={label}
+        />
+    );
+    // onSelect={(id) => dispatch({ type: 'select', id })} は、履歴の行を選んだとき、見る絵を替える操作を reducer に送る、その場で書いた関数。
+    const history = (
+        <History
+            checkpoints={project.checkpoints}
+            selected={view.selected}
+            onSelect={(id) => dispatch({ type: 'select', id })}
+        />
+    );
+
+    return <ViewerLayout title="Paint" status={status} canvas={canvas} history={history} />;
+}
+
+/** プロジェクトを読んで絵と履歴を出す。project.json が変わった知らせ（SSE）が来たら、読み直して現在の絵を更新する */
+// <Suspense fallback={...}> は、中の部品が待っている間、fallback を出す。{...props} は、受け取った props を全部、中の ProjectBody に渡す。className の h-screen は高さを画面いっぱい、bg-stage は暗い背景、p-6 は余白、text-mute は控えめな文字色。
+export function ProjectPage(props: Props) {
+    return (
+        <Suspense fallback={<p className="h-screen bg-stage p-6 text-mute">読み込み中</p>}>
+            <ProjectBody {...props} />
+        </Suspense>
+    );
+}
