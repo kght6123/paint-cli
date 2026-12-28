@@ -1,0 +1,8 @@
+@import 'tailwindcss';
+
+/* 独自の色や余白は、ここにまとめる（ハーネス設計 §2 CSS）。 */
+@theme {
+    --color-paper: #f7f5f0;
+    --color-ink: #1f2328;
+    --color-accent: #2f6fed;
+}
