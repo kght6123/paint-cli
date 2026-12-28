@@ -48,6 +48,7 @@ fn header_line(line: Option<&&[u8]>) -> Result<String, String> {
             "ログの形式 {format} には対応していません（対応は {FORMAT_VERSION}）"
         ));
     }
+    // 値は使わず、文字であることだけ確かめる。? は失敗のときだけその場で抜け、成功の値は捨てる（let _ = は使わない）。
     text(fields, "app_version")?;
 
     text(fields, "input_blake3")
@@ -197,6 +198,7 @@ mod tests {
 
     #[test]
     fn ヘッダの_app_version_は文字でなければ_1_行目の引数エラーになる() {
+        // replace を 4 回使い、app_version を「欠けている・数値・null・配列」に変えた 4 つのヘッダを作る。
         let broken = [
             HEADER.replace(r#""app_version":"0.1.0","#, ""),
             HEADER.replace(r#""0.1.0""#, "1"),
@@ -216,6 +218,7 @@ mod tests {
 
     #[test]
     fn ヘッダの_app_version_が文字なら空でも読める() {
+        // 文字（空でもよい）の app_version を順に試す。
         for version in ["0.1.0", ""] {
             let header = HEADER.replace("0.1.0", version);
             let text = format!("{header}\n{INIT}\n");
