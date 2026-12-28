@@ -68,12 +68,13 @@ function orderProblems(body: Body, lineOf: (node: ts.Node) => number): string[] 
 type Named = { name: string; fn: ts.Node | undefined };
 
 // memo(...)・forwardRef(...)・React.memo(...) の、包んでいる中の関数を取り出す（包みの無い式は、そのまま返す）。
-// 呼び出しの最初の引数（arguments[0]）が関数のときだけ。
+// 呼び出しの最初の引数（arguments[0]）が、また包みなら、もう一度同じことを繰り返す（memo(forwardRef(...)) のような二重の包み）。
 function unwrap(node: ts.Node | undefined): ts.Node | undefined {
     if (node === undefined || !ts.isCallExpression(node)) return node;
     const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
     const wrapped = ts.isIdentifier(callee) && WRAPPERS.has(callee.text) ? node.arguments[0] : undefined;
-    return wrapped ?? node;
+    // wrapped が無ければ（包みではない呼び出しなら）、呼び出しそのもの。あれば、その中を再帰で読む。
+    return wrapped === undefined ? node : unwrap(wrapped);
 }
 
 // 文が「function 名前() {}」「const 名前 = 関数」「export default 関数」なら、名前と関数を返す。
