@@ -1,53 +1,71 @@
 // 入口の検査。DNS リバインディング対策の Host の検証と、閲覧専用を守るメソッドの制限。どちらも、道を調べる前に通す。
+// crate は、このクレート（paint-web）の一番上。crate::http は、同じクレートの http.rs。
 use crate::http::{Request, Response};
 
 // 通すメソッド。これ以外（POST・PUT・DELETE・PATCH・OPTIONS など）は 405。
+// [&str; 2] は、借りた文字が 2 つの配列の型。
 const ALLOWED_METHODS: [&str; 2] = ["GET", "HEAD"];
 
 // 許可する Host の一覧（小文字にそろえて持つ）。
+// フィールドに pub が無いので、外からは直接作れない（new を通す）。
 pub struct Guard {
     allowed: Vec<String>,
 }
 
+// Guard のメソッドを足す。
 impl Guard {
     // port は、待ち受けているポート。127.0.0.1:port と localhost:port に、--allow-host の名前を足す。
     #[must_use]
+    // u16 はポート番号の型。&[String] は、String の並びを借りたもの（スライス）。
     pub fn new(port: u16, allow_hosts: &[String]) -> Self {
+        // vec![...] は、値を並べて Vec を作るマクロ。format!("...{port}") は、変数 port を文字に入れる。
         let mut allowed = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+        // extend は、並びの後ろに、別の並びの値を足していく。iter().map(...) で 1 つずつ小文字にした文字を作る。
         allowed.extend(allow_hosts.iter().map(|host| host.to_ascii_lowercase()));
 
+        // フィールドと同じ名前の変数は、名前だけで書ける（allowed: allowed の省略）。
         Self { allowed }
     }
 
     // 通さないときは、その返事を返す。順番は Host → メソッド（許可されていない Host には、メソッドの結果も教えない）。
     #[must_use]
+    // &self は、自分を借りる（読むだけ）。Option<Response> は、断るなら Some(返事)、通すなら None。
     pub fn check(&self, request: &Request) -> Option<Response> {
+        // ! は否定。self.メソッド(...) は、同じ型の別のメソッドを呼ぶ。
         if !self.host_allowed(request) {
+            // return は、関数をここで終える。Some(...) で包んで「断る」を返す。
             return Some(Response::error(
                 403,
                 "forbidden_host",
                 "この Host では使えません（--allow-host で許可してください）",
             ));
         }
+        // contains は、並びの中に同じ値があるか。as_str() は、String を &str として借りる。&request.method.as_str() の & は、contains が借りた値を欲しがるため。
         if ALLOWED_METHODS.contains(&request.method.as_str()) {
             return None;
         }
 
+        // let mut は、あとで中身を変える変数。405 の返事に、Allow の見出しを足すために変える。
         let mut response = Response::error(
             405,
             "method_not_allowed",
             "閲覧専用です（GET と HEAD だけ使えます）",
         );
+        // push は、並びの最後に 1 つ足す。("Allow", "GET, HEAD") は、2 つの文字の組（タプル）。
         response.extra.push(("Allow", "GET, HEAD"));
+        // 最後の式。; が無いので、これが戻り値になる。
         Some(response)
     }
 
     // Host は、ちょうど 1 つで、一覧のどれかと（大文字小文字を区別せず）同じときだけ通す。
+    // pub が無いので、このファイルの中だけで使える。bool を返す。
     fn host_allowed(&self, request: &Request) -> bool {
+        // as_slice() は、Vec を借りた範囲（スライス）にする。[host] は、「ちょうど 1 つの並び」の形で、その 1 つを host という名前で取り出す。0 個や 2 個以上なら、else に進んで false を返す（Host の見出しがちょうど 1 つでなければ通さない）。
         let [host] = request.hosts.as_slice() else {
             return false;
         };
 
+        // to_ascii_lowercase() は、英字を小文字にした新しい文字を作る。大文字小文字を区別せずに比べるため。
         self.allowed.contains(&host.to_ascii_lowercase())
     }
 }
@@ -55,32 +73,41 @@ impl Guard {
 /// --allow-host の値を確かめて、小文字にして返す。ホスト名（英数字・`.`・`-`）に、あれば `:ポート` だけを許す。空・空白・`/` などは断る。
 /// # Errors
 /// 使えない文字が入っているとき、空のとき。
+// /// の説明の下に足した説明。&str は借りた文字。Result<String, String> は、成功なら小文字にした名前、失敗ならエラーの文。clap の value_parser に渡すので、失敗は引数エラー（終了コード2）になる。
 pub fn parse_allow_host(text: &str) -> Result<String, String> {
+    // split_once(':') は、最初の : で 2 つに分ける。match の結果を、(名前, ポート) のタプルにまとめる。ポートが無ければ None。Option<&str> は、値があるか無いか。
     let (name, port) = match text.split_once(':') {
         Some((name, port)) => (name, Some(port)),
         None => (text, None),
     };
+    // bytes() は、文字を 1 バイトずつ見る。all(|byte| 条件) は、全部が条件を満たすか。b'.' は、1 バイトの文字（バイトリテラル）。is_ascii_alphanumeric() は、英字か数字か。
     let name_ok = !name.is_empty()
         && name.len() <= 253
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-');
+    // is_none_or(|port| 条件) は、None なら true、Some のときは条件を調べる。ポートが無いのは正しく、あるなら空でなく数字だけ。
     let port_ok =
         port.is_none_or(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()));
+    // || は「または」。どちらかが正しくなければ Err を返す。
     if !name_ok || !port_ok {
+        // {text:?} は、Debug の形（引用符つき）で文字を入れる。空白や改行が見えるようになる。
         return Err(format!(
             "ホスト名（英数字・.・-）か、ホスト名:ポート にしてください: {text:?}"
         ));
     }
 
+    // 成功。小文字にした文字を返す。
     Ok(text.to_ascii_lowercase())
 }
 
 #[cfg(test)]
 mod tests {
+    // テストでは、同じファイルの上の部分を super から使う。
     use super::{Guard, parse_allow_host};
     use crate::http::Request;
 
+    // テスト用の補助関数。hosts.iter().map(ToString::to_string) は、ToString の to_string を関数として渡す書き方（|h| h.to_string() と同じ）。
     fn request(method: &str, hosts: &[&str]) -> Request {
         Request {
             hosts: hosts.iter().map(ToString::to_string).collect(),
@@ -90,11 +117,13 @@ mod tests {
         }
     }
 
+    // Option の map(|response| response.status) は、Some のときだけ中の値を変える。
     fn status(guard: &Guard, request: &Request) -> Option<u16> {
         guard.check(request).map(|response| response.status)
     }
 
     #[test]
+    // for host in [ ... ] は、配列の値を順に取り出して繰り返す。assert_eq!(左, 右, "{host}") の最後の文は、落ちたときに出す説明。None と比べるのは「通った」の意味。
     fn 許可された_host_の_get_と_head_は通る() {
         let guard = Guard::new(8787, &["paint.example.ts.net".to_string()]);
 
@@ -116,6 +145,7 @@ mod tests {
     }
 
     #[test]
+    // Some(403) と比べるのは「403 で断った」の意味。
     fn 一覧に無い_host_は_403() {
         let guard = Guard::new(8787, &[]);
         let hosts = [
@@ -156,6 +186,7 @@ mod tests {
     }
 
     #[test]
+    // Some((405, vec![...])) は、状態と追加の見出しの組。map(|response| (response.status, response.extra)) で、組にして取り出す。
     fn get_と_head_以外は_405_で_allow_を返す() {
         let guard = Guard::new(8787, &[]);
 
@@ -185,6 +216,7 @@ mod tests {
     }
 
     #[test]
+    // assert!(式, "説明") は、式が true でなければテストを落とす。is_err() は、Result が Err なら true。
     fn allow_host_は_ホスト名かホスト名とポートだけを受け付ける() {
         assert_eq!(
             parse_allow_host("Paint.Example.ts.net"),
