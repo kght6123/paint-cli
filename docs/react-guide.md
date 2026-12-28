@@ -53,6 +53,8 @@
 
 32. **（V3 修正 1 回目: 小さい絵の拡大とホイール）web/src/hooks/zoom.ts の `zoomReducer` の下限と `wheelFactor`、web/src/hooks/useZoomGestures.ts の `wheel`、web/src/components/templates/ViewerLayout.tsx、web/src/pages/ProjectPage.tsx の `wipeProps`:** 倍率の下限は `Math.min(fit, 1)`（画面に合わせた倍率と、等倍の小さいほう）。小さい絵は、画面に合わせた倍率が 1 より大きいので、等倍から拡大・縮小しても、画面に合わせた状態に戻らない。`[1, 16, 400][deltaMode] ?? 1` は、配列を番号で引き、範囲外（`undefined`）なら 1（ホイールの単位が、画素・行・ページのどれでも、画素に換算する）。React の `onWheel` は passive で `preventDefault` が呼べないので、外側の `ViewerLayout` を `overflow-hidden`（はみ出しを隠し、スクロールさせない）にして、ホイールでページが動かないようにした。`{...wipeProps}` は、まとめた値のオブジェクトを props として全部渡す書き方（`dispatch: wipeDispatch` は項目名の付け替え）。
 
+33. **（V3 修正 2 回目: 小さい絵を縮めたとき）web/src/hooks/zoom.ts の `zoomReducer` と、そのテスト:** 倍率の下限は `Math.min(fit, 1)`（画面に合わせた倍率と 1 の小さいほう）で、`Math.max(下限, ...)` で、下限より小さくしない。大きい絵（`fit` が 1 以下）は、下限まで縮めたら画面に合わせた状態（`FIT`）に戻る。小さい絵（`fit` が 1 より大きい）は、`FIT` に戻すと、縮めたのに大きくなって跳ぶので、下限の等倍（1）で止める（下限のままなら、同じ `state` を返す）。テストは、`for` で縮め続け、縮めるたびに、見える大きさが元以下なことを `every` で確かめる。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
