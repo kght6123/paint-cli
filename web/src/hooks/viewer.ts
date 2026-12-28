@@ -76,6 +76,42 @@ export function latestRevision(items: readonly EventItem[]): number | undefined 
     return revisions.at(-1);
 }
 
+/** API の答え（GET /api/project の JSON）の形を確かめて、必要な項目だけを取り出す。合わなければ undefined */
+// API の答えは unknown（何が入っているか分からない）として受け取り、形を 1 つずつ確かめてから使う。確かめずに as で型を言い張らない。
+export function parseProject(value: unknown): ProjectInfo | undefined {
+    // const { a, b: c } = 式 は、オブジェクトから項目を取り出す（分割代入）。project_revision: revision は、項目 project_revision を revision という名前で受ける。isRecord(value) ? value : ({} as Record<string, unknown>) は、オブジェクトでなければ空のオブジェクトで代用する（そのあとの確かめで、undefined になり落ちる）。as は、型を言い換える書き方。
+    const {
+        width,
+        height,
+        project_revision: revision,
+        checkpoints,
+    } = isRecord(value) ? value : ({} as Record<string, unknown>);
+    // valid は真偽。&& でつないだ条件が全部真のときだけ true。Array.isArray(x) は、配列か。checkpoints.every(isCheckpoint) は、全部の要素が isCheckpoint を満たすか。一度 valid に入れたあとも、TypeScript は、width が数、checkpoints が CheckpointInfo の配列だと分かった状態で使わせてくれる。
+    const valid =
+        typeof width === 'number' &&
+        typeof height === 'number' &&
+        typeof revision === 'number' &&
+        Array.isArray(checkpoints) &&
+        checkpoints.every(isCheckpoint);
+
+    // { width, height, ... } は、名前と値が同じ項目の省略。余計な項目（regions など）は捨てる。
+    return valid ? { width, height, project_revision: revision, checkpoints } : undefined;
+}
+
+// value is CheckpointInfo は型の述語（isRecord で説明済み）。(a === null || typeof a === 'string') の || は「または」。restored_from は null か文字。
+function isCheckpoint(value: unknown): value is CheckpointInfo {
+    return (
+        isRecord(value) &&
+        typeof value.id === 'string' &&
+        typeof value.name === 'string' &&
+        typeof value.seq === 'number' &&
+        typeof value.project_revision === 'number' &&
+        (value.restored_from === null || typeof value.restored_from === 'string') &&
+        typeof value.width === 'number' &&
+        typeof value.height === 'number'
+    );
+}
+
 // try { } catch { } は、中で失敗（例外）が起きたら、catch の中へ進む。JSON.parse は、文字を JSON として読んで値にする。壊れた文字だと例外になるので、undefined にする。
 function parseJson(text: string): unknown {
     try {

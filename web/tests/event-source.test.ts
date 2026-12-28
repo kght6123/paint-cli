@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'vitest';
 import { appendItem, viewReducer } from '../src/hooks/eventLog.ts';
 import type { EventItem } from '../src/hooks/eventLog.ts';
-import { createEventSourceStore } from '../src/hooks/useEventSource.ts';
+import { createEventSourceStore, openEventSource } from '../src/hooks/useEventSource.ts';
 import type { EventHandlers, OpenEventSource } from '../src/hooks/useEventSource.ts';
 
 // 本物の EventSource の代わりに、開いた回数・閉じた回数・渡された handlers を覚える偽物を作る。
@@ -170,5 +170,43 @@ describe('createEventSourceStore（状態の読み方）', () => {
         expect(log.opened).toBe(2);
         // 最後の購読が外れても、ためた項目は残る。
         expect(store.getSnapshot()).toEqual({ status: 'connecting', items: [item('1')] });
+    });
+});
+
+// 偽の EventSource（SourceLike と同じ形）を作る。new Map<string, (event: Event) => void>() は、出来事の名前から受け口を引く表。null as (() => void) | null は、最初は null で、型は「関数か null」だと言い張る書き方。
+describe('openEventSource（名前つきの出来事も受ける）', () => {
+    // 本物の EventSource の代わりの偽物。addEventListener で付けた受け口を、名前ごとに覚える。
+    function fakeSource() {
+        const listeners = new Map<string, (event: Event) => void>();
+        const source = {
+            readyState: 1,
+            closed: false,
+            onopen: null as (() => void) | null,
+            onmessage: null as ((event: MessageEvent) => void) | null,
+            onerror: null as (() => void) | null,
+            addEventListener: (name: string, listener: (event: Event) => void) => listeners.set(name, listener),
+            close: () => {
+                source.closed = true;
+            },
+        };
+
+        return { source, listeners };
+    }
+
+    // listeners.get('project')?.(...) は、表から project の受け口を取り出し（無ければ何もしない）、呼ぶ。new MessageEvent('project', { data, lastEventId }) は、サーバーから届いたときと同じ形の出来事を作る。lastEventId が空なのは、paint serve が id: を送らないため（入れ物が local-連番に替える）。
+    test('event: project の出来事を、項目として受け取る', () => {
+        const { source, listeners } = fakeSource();
+        const items: EventItem[] = [];
+        const stop = openEventSource(
+            '/api/events',
+            { onOpen: () => {}, onItem: (entry) => items.push(entry), onError: () => {} },
+            () => source,
+        );
+
+        listeners.get('project')?.(new MessageEvent('project', { data: '{"project_revision":4}', lastEventId: '' }));
+
+        expect(items).toEqual([{ id: '', data: '{"project_revision":4}' }]);
+        stop();
+        expect(source.closed).toBe(true);
     });
 });
