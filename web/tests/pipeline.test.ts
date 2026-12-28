@@ -65,6 +65,12 @@ describe('web/check.sh は、Node の準備が無ければ飛ばさず失敗', (
         expect(run.stderr).toContain('PAINT_LINT_VIOLATIONS');
     });
 
+    test('build の段も、node_modules が無ければ失敗', () => {
+        const run = runScript(['build'], {});
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain('npm ci');
+    });
+
     test('知らない段の名前は失敗', () => {
         const run = runScript(['unknown'], {});
         expect(run.status).toBe(1);
@@ -77,11 +83,12 @@ describe('check.sh と CI の組み込み', () => {
     const script = readFileSync(join(REPO, 'check.sh'), 'utf8');
     const stages = [...script.matchAll(/^step "(.*)"$/gm)].map((match) => match[1] ?? '');
 
-    test('順番は 書式 → 静的解析 → 自作チェック → ユニット で、web の段が入っている', () => {
+    test('順番は 書式 → 画面のビルド → 静的解析 → 自作チェック → ユニット で、web の段が入っている', () => {
         const heads = stages.map((stage) => stage.slice(0, stage.indexOf('（')));
         expect(heads).toEqual([
             '書式',
             '書式',
+            '画面のビルド',
             '静的解析',
             '静的解析',
             '自作チェック',
@@ -89,7 +96,14 @@ describe('check.sh と CI の組み込み', () => {
             'ユニットテスト',
             'ユニットテスト',
         ]);
-        expect(stages.filter((stage) => stage.includes('web'))).toHaveLength(4);
+        expect(stages.filter((stage) => stage.includes('web'))).toHaveLength(5);
+    });
+
+    test('画面のビルド（vp build）は、paint-web を作る cargo の段より前に流す', () => {
+        const at = (text: string) => script.indexOf(text);
+        expect(at('bash web/check.sh build')).toBeGreaterThan(0);
+        expect(at('bash web/check.sh build')).toBeLessThan(at('cargo clippy'));
+        expect(at('bash web/check.sh build')).toBeLessThan(at('cargo test'));
     });
 
     test('PAINT_LINT_VIOLATIONS は、check.sh にも CI にも書かない', () => {

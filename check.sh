@@ -36,6 +36,11 @@ cargo fmt --check
 step "書式（web: vp fmt --check）"
 bash web/check.sh fmt
 
+# vp build は、web/ の画面を web/dist に作る。paint-web の build.rs が、これを読んでバイナリに埋め込む（dist はコミットしない）。
+# cargo が paint-web をコンパイルするより前に流す（順番は vp build → cargo）。dist が無くても cargo build は通るが、空の画面になる。
+step "画面のビルド（web: vp build）"
+bash web/check.sh build
+
 # clippy は、書き方の検査。-D warnings は、警告もエラーにする。
 step "静的解析（cargo clippy）"
 cargo clippy --all-targets -- -D warnings
