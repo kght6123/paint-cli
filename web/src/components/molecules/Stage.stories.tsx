@@ -103,6 +103,7 @@ export const SmallFit: Story = {
     },
 };
 
+// ResizeObserver を、作られた回数を数える物に差し替える（loaders は、描く前に動く。戻り値が loaded に入る）。拡大ボタンを 3 回押して描き直しても、絵の大きさ（width と height）が同じなら、作り直さない（描き直すたびに作り直すと、測り直しが無駄に走る）。class A extends B は、B を土台に、constructor の中で数を足す。最後に、元に戻す。
 export const Observer: Story = {
     name: '描き直しても、絵の大きさが同じなら、表示領域を測る仕組みは作り直さない',
     render: () => <ZoomDemo start={FIT} />,
