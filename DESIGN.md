@@ -1,7 +1,7 @@
 # DESIGN.md — Paint CLI / Web Preview（Pure Rust / ComfyUI非依存）
 
-- ステータス: Phase 1（PoC）確定設計（レビュー2回目＋追加確定事項＋リプレイの `--blobs`＋5クレートとReact＋監視の置き場所の反映）
-- 最終更新: 2026-12-26
+- ステータス: Phase 1（PoC）確定設計（レビュー2回目＋追加確定事項＋リプレイの `--blobs`＋5クレートとReact＋監視の置き場所の反映）。5 章のコマンドは全部実装済み
+- 最終更新: 2026-12-29（`paint serve` の動きを 2・3・5・7 章に反映）
 - 言語・基盤: Pure Rust（シングルバイナリ配布、ImageMagick / 外部Cライブラリ / ComfyUI 依存なし）。Web プレビューの画面だけ React + TypeScript + Tailwind CSS で書き、ビルド済みのファイルを埋め込む（Node は開発とビルドのときだけ）
 - 基本方針:
   - 既定のワンバイナリは AI推論非依存・ComfyUI完全排除。
@@ -46,13 +46,15 @@
   - 必要な blob が見つからなければ終了コード 3、中身がハッシュと合わなければ終了コード 5 とし、何も反映しない。
   - リプレイはログだけを読み、`last_seq` を知らない。ログを足したあと `project.json` を書く前に落ちた場合、改行まで書けた未確定の行も再生される。
 - 排他制御: ファイルの有無で判定せず、標準ライブラリの `File::try_lock`（プロセス終了・強制終了で自動解放）で書き込みを直列化する。
-- CLI と serve の疎結合: `paint serve` は `project.json` の変更のみを監視して SSE を送る。監視の trait は `paint-usecase` に、実装は `paint-infra` に置き、`paint-cli` が `paint-web` へ渡す。`view` は読むだけとし、`project_revision` は上げない。
+  - 読むだけのコマンド（`view` / `pick` / `diff` / `export`）は共有ロックを取る。書き込み中なら終了コード 4。
+  - `paint serve` の閲覧はロックを取らず、何も書かない。`project.json` は rename で置き換わり、blob はその前に書かれて消えないので、書き込みの途中でも、そろった状態だけが見える。
+- CLI と serve の疎結合: `paint serve` は `project.json` の変更のみを監視して（更新時刻と大きさを 50 ミリ秒ごとに見る）SSE を送る。監視の trait は `paint-usecase` に、実装は `paint-infra` に置き、`paint-cli` が `paint-web` へ渡す。`view` は読むだけとし、`project_revision` は上げない。
 
 ## 3. ワークスペース構成
 - `crates/paint-domain`: f64 座標、被覆率マスク生成（f64 の面積計算の自作）、f32 リニア合成、OKLab、タイル（256×256）＆ BLAKE3、操作（Op）とチェックポイント／Diff の計算。ファイル・時刻・環境に触れない。自作のほかのクレートには依存せず、外部のクレートは計算だけのものに限る。
 - `crates/paint-usecase`: 1 コマンド 1 ファイル。`apply` とリプレイもここ。保存・時計・変更の監視は trait で宣言する。
 - `crates/paint-infra`: `project.json` / `log.ndjson` / `blobs` の読み書き、`File::try_lock` 排他、`project.json` の変更の監視、PNG/JPG の入出力、時計。
-- `crates/paint-web`: ビルド済みの画面をバイナリ埋め込みし、閲覧専用・SSE 配信・Host 許可リスト検証を行う。
+- `crates/paint-web`: ビルド済みの画面をバイナリ埋め込みし、閲覧専用・SSE 配信・Host と Origin の許可リスト検証を行う。
 - `crates/paint-cli`: `paint` 単一バイナリのエントリポイント。NDJSON 出力、`--dry-run`。全体を組み立てる。
 - `web/`: 画面のソース（React + TypeScript + Tailwind CSS、Atomic Design）。
 - 将来の任意拡張: `ai-inpaint` 等の feature 枠のみ予約し、既定ビルド（`default = []`）には含めない。
@@ -69,7 +71,7 @@
 | 拡大縮小の計算 | リニア・premultiplied（`--place` / `view` 共通） | 結果を [0.0, 1.0] に収めて（clamp）から straight に戻す |
 | 描画マスク生成 | f64 の面積計算の自作（被覆率のみ） | 8bit の被覆率では 50% の境目が決められないため。8bit RGBA Pixmap を直接の最終色バッファにしない |
 | 演算と確定の丸め | 合成は f32 リニア、結果確定は sRGB 8bit | 各操作の結果は straight alpha の sRGB 8bit RGBA に丸めて確定する。`apply` の中でも 1 操作ごとに丸める。次の操作は確定した 8bit のみを入力にする |
-| 色調整・スポイト | OKLab（`pick` で取得） | 非 sRGB（Display P3 等）の入力は警告を出す |
+| 色調整・スポイト | OKLab（`pick` で取得） | 非 sRGB（Display P3 等）の入力は警告を出す（未実装） |
 | 数学・乱数 | libm 固定、乱数は ChaCha8 | 入力画像・外部PNGは `.paint/blobs/` へ複製し、再生はパスではなく BLAKE3 ハッシュで参照（空のディレクトリでは `--blobs` の場所から取り込む） |
 | リプレイ合格基準 | 同環境: 完全一致 / 別環境: ゴールデンテストの操作列で各ch ±1 以内 | `--region` 外（+半径 `ceil(3σ)` 外）のピクセル差分は 8bit 出力後 0 |
 
@@ -95,14 +97,14 @@
 | `paint apply ops.ndjson` | 複数操作を 1 プロセスで一括実行（1 操作ごとに 8bit 丸め確定、全部成功か全部なし） |
 | `paint apply log.ndjson --blobs <元>/.paint/blobs` | 空のディレクトリでのリプレイ（必要な画像を `--blobs` からハッシュ検証して複製。丸めと原子性は上と同じ） |
 | `paint export out.png` | 最終画像を sRGB 8bit PNG で書き出し |
-| `paint serve [--allow-host ...]` | 閲覧専用 Web プレビュー起動（127.0.0.1 固定） |
+| `paint serve [--port 8787] [--allow-host <ホスト[:ポート]>]...` | 閲覧専用 Web プレビュー起動（127.0.0.1 固定。7 章） |
 
 ### 共通契約・終了コード
 
 | コード | 意味 |
 |---|---|
 | 0 | 成功 |
-| 1 | 内部エラー（`diff` で `.paint/diffs` がリンクの場合を含む） |
+| 1 | 内部エラー（`diff` で `.paint/diffs` がリンクの場合、`serve` でポートを開けない場合を含む） |
 | 2 | 引数エラー（clap 既定と同じ） |
 | 3 | 対象なし（リプレイに必要な blob がない場合を含む） |
 | 4 | 競合（ロック取得失敗 / 任意の `--expected-revision` 不一致） |
@@ -118,6 +120,7 @@
 - 比較画像 `before.png` / `after.png` / `absdiff.png` / `bbox.png` を `.paint/diffs/<from>_<to>/` に出し、JSON にはパスを返す。同じ組を比べ直すと、同じ場所に同じ中身を書く。
 - JSON の項目: 現在の `project_revision`、両側（`from` / `to`）の `checkpoint_id`・`project_revision`・`width`・`height`・`blob`、`size_changed`、`canvas`、`changed_pixels`、`bbox`（差が無ければ null）、`tiles`、`max_channel_diff`（r/g/b/a）、`regions`（added / removed / changed。ID で比べ、changed は多角形かぼかしが違うもの）、`images`。
 - 大きさが違うときは、幅も高さも大きいほうの台紙に左上を合わせ、画像の外は透明 (0,0,0,0) として比べる。台紙が 512MiB を超えるときは終了コード 2。
+- `--from` / `--to` に書けるのはチェックポイントの ID だけ。今の絵（`current`）との比較は、`paint serve` の画面と API だけで使える。
 
 ## 6. 拡大・認識（paint view）
 - 拡大上限（`--max-side`）: 既定 1092（Claude の画像縮小上限による座標ズレを防止）。上限を超える場合は自動的に倍率を下げる。
@@ -128,11 +131,30 @@
 
 ## 7. Web プレビューとセキュリティ（paint serve）
 - バインドアドレス固定: 127.0.0.1 固定（`--host` は Phase 1 では設けない。LAN 公開事故を防ぎ、Tailscale Serve は 127.0.0.1 へ中継する）。
-- 閲覧専用: PoC では書き込み API を持たない。
-- DNS リバインディング対策: Host ヘッダを検証し許可リスト以外は拒否する。Tailscale Serve 用に `--allow-host` を用意。
+- ポート: `--port` で決める（既定 8787）。0 なら、空いているポートを OS が選ぶ。
+- 起動: 待ち受けを始めると、`command` / `host` / `port` / `url` / `allow_hosts` を 1 行の JSON で標準出力に出す。プロジェクトが無ければ終了コード 3、ポートを開けなければ 1。
+- 閲覧専用: 書き込み API を持たない。受け付けるのは GET と HEAD だけで、ほかは 405。`.paint/` には何も書かず、ロックも取らない（2 章）。
+- DNS リバインディング対策: Host ヘッダを検証し許可リスト以外は 403 で拒否する。許可するのは `127.0.0.1:<ポート>`、`localhost:<ポート>` と、`--allow-host` の値だけ（大文字と小文字は区別しない）。
+- `--allow-host`: Tailscale Serve 用。`<ホスト>` か `<ホスト>:<ポート>` を書き、何回でも付けられる。形が違えば終了コード 2。
+- ほかのサイトからの読み取り対策: `Origin` が付いていれば、上と同じ許可リストのものだけを通す。`Sec-Fetch-Site` は `same-origin` と `none` だけを通し、`same-site` は許可リストの `Origin` があるときだけ通す。違えば 403。
 - CORS: 許可ヘッダを付与しない。
-- 画面の作り: `web/` の React をビルドし、できたファイルをバイナリへ埋め込む。外部の CDN からは何も読み込まない。
-- UI 機能: 通常表示、before/after ワイプ比較、変更 BBox 表示、拡大確認。
+- 返事に必ず付けるヘッダ: `Content-Security-Policy`（`default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`）、`Cache-Control: no-store`、`Cross-Origin-Resource-Policy: same-origin`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`。
+- 上限: 同時の接続は 64、そのうち SSE は 8 まで（超えたら 503）。リクエストの先頭（ヘッダ）は 16 KiB・64 個・10 秒まで。
+- 画面の作り: `web/` の React をビルドし、できたファイルをバイナリへ埋め込む。外部の CDN からは何も読み込まない。`web/dist` が無いときもビルドは通り（警告を出す）、画面の代わりに作り方の案内を出す。
+- UI 機能: 通常表示（履歴を選んでその時点の絵を見る）、before/after ワイプ比較、変更 BBox の枠と変わった画素数の表示、拡大確認（64 倍まで。4 倍からは画素をそのまま見せる）。ワイプ比較は「現在」も選べ、後の既定は「現在」。開いたまま `paint` で書き換えると、SSE を受けて絵・枠・数が新しくなる。
+
+### 読み取り API
+
+| 道 | 返すもの |
+|---|---|
+| `/api/project` | 幅・高さ・`project_revision`・チェックポイントと範囲の一覧（JSON） |
+| `/api/image?cp=<ID か current>` | その時点の絵（PNG） |
+| `/api/diff?from=<ID か current>&to=<ID か current>` | `paint diff` と同じ比較の JSON（`command` と `images` は無い） |
+| `/api/diff-image?from=...&to=...&kind=<before / after / absdiff / bbox>` | 比較画像 1 枚（PNG） |
+| `/api/events` | SSE。`event: project` と `{"project_revision": N}` を、つないだ直後と、変わるたびに流す |
+
+- 無い ID は 404、引数の抜け・重なり・形の違いは 400。エラーは JSON で返す。
+- 比較は `.paint/diffs/` に何も残さない。
 
 ## 8. 検証・テスト設計
 

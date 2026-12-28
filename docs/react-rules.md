@@ -1,6 +1,6 @@
 # Reactで使う関数・使わない関数
 
-最終更新: 2026-12-26（React 19.3の公式ドキュメントで確認）
+最終更新: 2026-12-29（React 19.3の公式ドキュメントで確認。Oxlintの設定は、mainで動いている形に合わせた）
 
 **使わない関数を並べて、Oxlintで止める。** 一覧に無いものは自由に使えるので、Reactに新しい関数が出たらすぐ使える。
 
@@ -38,8 +38,8 @@
 | `flushSync` | 公式が、遅くなるので最後の手段としている |
 | `dangerouslySetInnerHTML` | 画像の名前などを表示する画面なので、文字をHTMLとして入れない |
 
-## Oxlintの設定（案）
-`vp check` の中身はOxlintなので、`web/vite.config.ts` の `lint` に書く。別のリンターは足さない。`importNames` に書いたものだけが止まる。
+## Oxlintの設定
+`vp check` の中身はOxlintなので、`web/vite.config.ts` の `lint` から読み込む。一覧の正本は `web/lint/rules.ts`、自作のルールは `web/lint/paint-plugin.ts`。別のリンターは足さない。`importNames` に書いたものだけが止まる。下は要点（段ごとの制限と、エラー文の一部は省いた）。
 
 ```ts
 rules: {
@@ -68,32 +68,35 @@ rules: {
     }],
     'react/no-danger': 'error',
     'react/no-clone-element': 'error',
-    'react/forbid-elements': ['error', { forbid: [/* Context.Provider と Context.Consumer。部品名で指定する */] }],
+    'paint/no-context-element': 'error', // <Context.Provider> と <Context.Consumer>
+    'paint/no-dynamic-import': ['error', { modules: ['react', 'react-dom'] }], // import() と require
     'typescript/no-explicit-any': 'error',
-    'typescript/ban-ts-comment': 'error',
+    'typescript/ban-ts-comment': ['error', { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true }],
     'no-console': 'error',
     'max-lines-per-function': ['error', { max: 60 }],
     'vitest/no-focused-tests': 'error',
     'vitest/no-disabled-tests': 'error',
+    'vitest/valid-title': ['error', { mustMatch: { /* describe / test / it の名前に日本語を含める */ } }],
 }
 ```
 
-- Atomic Designの段ごとの制限も、同じ `no-restricted-imports` を使う。段ごとの設定が上の一覧を消してしまわないよう、一覧はTypeScriptの定数にして、すべての段の設定に入れる
-- `oxlint-disable` のコメントを無効にする設定は、公式の一覧に見当たらない。`check.sh` で文字を探して止める
-- `Context.Provider` は名前がコンテキストごとに違うので、`forbid-elements` で足りなければ、自作のチェックに入れる
-- `import * as React from 'react'` は、`importNames` の指定だけで止まる見込み。[Oxlint本体のテスト結果](https://github.com/oxc-project/oxc/blob/main/crates/oxc_linter/src/snapshots/eslint_no_restricted_imports.snap)に、同じ書き方がエラーになる例がある。自作のチェックは足さない
+- Atomic Designの段ごとの制限も、同じ `no-restricted-imports` を使う。段ごとの設定が上の一覧を消してしまわないよう、一覧はTypeScriptの定数にして、すべての段の設定に入れる。型だけの読み込み（`import type`）は通す（`allowTypeImports: true`）
+- `pages` より下の段では、`fetch` / `XMLHttpRequest` / `EventSource` / `WebSocket` と、`window.fetch` のような呼び方も止める（`paint/no-global-api`）。`hooks/` は、SSEを購読するので止めない
+- `oxlint-disable` のコメントを無効にする設定は、公式の一覧に見当たらない。`web/checks/no-suppress.mts` で文字を探して止める（`check.sh` で流れる）
+- `Context.Provider` は名前がコンテキストごとに違うので、`forbid-elements` ではなく、自作のルール `paint/no-context-element` で止める
+- `import * as React from 'react'` は、`importNames` の指定だけで止まる。[Oxlint本体のテスト結果](https://github.com/oxc-project/oxc/blob/main/crates/oxc_linter/src/snapshots/eslint_no_restricted_imports.snap)に、同じ書き方がエラーになる例がある。動的な読み込み（`import()`）と `require` は止まらないので、自作のルールを足した
 
-**まだ動かしていない。** 土台（フロント）のPRで、一覧の関数をわざと書いたファイルを用意し、全部エラーになることを確かめる。特に次の3つを見る。
+**動いている。** 禁止の書き方をわざと書いたファイルを `web/tests/violations/` に置き、`web/tests/lint-violations.test.ts` が、全部エラーになることを毎回確かめる。次の3つも、このテストで見ている。
 
-1. `import React from 'react'` と `import * as React from 'react'` が、この設定でも止まるか
-2. 同じ `react` を何行かに分けた書き方と、段ごとの設定が、全部効くか
-3. `use` や `useReducer`、`import type` は通るか
+1. `import React from 'react'` と `import * as React from 'react'` は、この設定で止まる
+2. 同じ `react` を何行かに分けた書き方も、段ごとの設定も、全部効く
+3. `use` や `useReducer`、`import type` は通る
 
 ## 一覧の見直し
 禁止の一覧は、古くなると漏れる。DependabotがReactの版を上げるPRを出したときに、公式の [Legacy React APIs](https://react.dev/reference/react/legacy) を見て、増えたものを足す。
 
 ## 例外: エラーの受け止め
-エラーを受け止める部品（Error Boundary）だけは、今もクラスでしか書けない。自分でクラスを書かず、公式も勧めている `react-error-boundary` を使い、`pages` の外側に1か所だけ置く。
+エラーを受け止める部品（Error Boundary）だけは、今もクラスでしか書けない。自分でクラスを書かず、公式も勧めている `react-error-boundary` を使い、`pages` の外側に1か所だけ置く。今はまだ入れていない。読み込みの失敗は、例外ではなく結果の値として受け取って表示している。
 
 ## 参考
 - [Legacy React APIs](https://react.dev/reference/react/legacy)
