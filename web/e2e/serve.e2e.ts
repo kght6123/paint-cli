@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import type { Browser, Locator, Page } from 'playwright';
 // vitest の beforeAll / afterAll は、全テストの前・後に 1 回、afterEach は、各テストのあとに動く。test は 1 つのテスト（名前は日本語）、expect は「こうなるはず」の確かめ。
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+import { contrastRatio } from '../src/hooks/contrast.ts';
 import { startServe } from './harness.ts';
 import type { Served } from './harness.ts';
 
@@ -188,6 +189,44 @@ test('現在との比較: paint fill の直後に枠が出て、開いたまま�
 });
 
 // 止めたあと、paint serve が終わっていて（fetch が、つながらず失敗する）、一時フォルダも消えている。existsSync は、道があるか。rejects.toThrow('fetch failed') は、約束が失敗することを確かめる。
+// 本物のマウスを載せた（page.hover は、Playwright が本物のポインターを動かすので、本物の :hover が付く）ボタンの、文字の色と背景の色を読む。ブラウザの中で、1 画素の <canvas> に、祖先の背景を外から順に塗り重ね、そこに文字の色を塗って、重なった色を取る（半透明の背景も、下の暗い面に重ねた色になる）。
+async function hoveredColors(button: Locator): Promise<{ text: number[]; background: number[] }> {
+    return button.evaluate((element: HTMLElement) => {
+        const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        if (context === null) throw new Error('canvas を使えません');
+        const paint = (color: string) => {
+            context.fillStyle = color;
+            context.fillRect(0, 0, 1, 1);
+        };
+        const read = () => Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+        const chain: HTMLElement[] = [];
+        for (let node: HTMLElement | null = element; node !== null; node = node.parentElement) chain.unshift(node);
+        paint('#ffffff');
+        chain.forEach((node) => paint(getComputedStyle(node).backgroundColor));
+        const background = read();
+        paint(getComputedStyle(element).color);
+
+        return { text: read(), background };
+    });
+}
+
+// 拡大の操作の 4 つのボタンに、本物のマウスを載せる。暗い舞台の上でも、文字と背景の明るさの比が 4.5 以上（以前は、hover の背景が暗い色の 10% で、文字が読めなかった）。
+test('ボタンの hover: 本物のマウスを載せても、拡大の操作のボタンの文字が読める', async () => {
+    const { page } = await open();
+    await page.getByRole('img', { name: '現在の絵' }).waitFor();
+
+    const unreadable: string[] = [];
+    for (const name of ['縮小', '拡大', '等倍', '画面に合わせる']) {
+        const button = page.getByRole('button', { name });
+        await button.hover();
+        const { text, background } = await hoveredColors(button);
+        const ratio = contrastRatio(text as [number, number, number], background as [number, number, number]);
+        if (ratio < 4.5) unreadable.push(`${name}: ${ratio.toFixed(2)}`);
+    }
+
+    expect(unreadable).toEqual([]);
+});
+
 test('後片付け: 止めると、paint serve が終わり、一時フォルダも消える', async () => {
     const running = await startServe();
 

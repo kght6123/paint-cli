@@ -7,6 +7,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 //   within(要素) は、その要素の中だけを探す道具の組を返す。
 import { expect, fn, userEvent, within } from 'storybook/test';
 // './Button.tsx' は、このファイルと同じフォルダの Button.tsx。ファイル名は拡張子まで書く（tsconfig の allowImportingTsExtensions）。
+import { readability, readabilityIn } from '../../samples/readability.ts';
 import { Button } from './Button.tsx';
 
 // *.stories.tsx は「Storybook に見せる見本（ストーリー）」を書くファイル。部品のすぐ隣に置く。
@@ -64,5 +65,36 @@ export const Disabled: Story = {
         await userEvent.click(button);
         // not は「〜ではない」と逆にする。.not.toHaveBeenCalled() は「1 回も呼ばれていない」。
         await expect(args.onClick).not.toHaveBeenCalled();
+    },
+};
+
+// 暗い舞台（bg-stage）の上に、全部の種類のボタンを並べる。マウスを載せたとき（hover）とキーボードで選んだとき（focus-visible）は、文字と背景の明るさの比が 4.5 以上（WCAG の AA）。
+// 押せないボタンは、意図して薄くしている（opacity-50）。WCAG は押せない部品に比を求めないので、消えてしまわない下限として 2 を確かめる。
+export const Readable: Story = {
+    name: '全部の種類のボタンは、hover と focus-visible で、暗い舞台の上でも文字が読める',
+    render: () => (
+        <div className="flex gap-2 bg-stage p-4">
+            <Button variant="primary">主</Button>
+            <Button variant="secondary">副</Button>
+            <Button variant="primary" disabled>
+                主（押せない）
+            </Button>
+            <Button variant="secondary" disabled>
+                副（押せない）
+            </Button>
+        </div>
+    ),
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+
+        for (const name of ['主', '副']) {
+            const button = canvas.getByRole('button', { name });
+            for (const state of ['hover', 'focus-visible'] as const) {
+                await expect(readabilityIn(button, state).ratio, `${name} ${state}`).toBeGreaterThanOrEqual(4.5);
+            }
+        }
+        for (const name of ['主（押せない）', '副（押せない）']) {
+            await expect(readability(canvas.getByRole('button', { name })).ratio, name).toBeGreaterThanOrEqual(2);
+        }
     },
 };
