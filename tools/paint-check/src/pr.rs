@@ -1,6 +1,6 @@
 use crate::names::is_test_fn;
 // BTreeSet は、重複しない値を、並べ替えて持つ集まり。2つの集まりの差（difference）を取れる。
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 // Command は、外のプログラム（ここでは git）を動かす。paint-check は検査ツールなので、git を呼んでよい（domain ではない）。
@@ -32,6 +32,33 @@ const WEB_CONFIG_DIRS: [&str; 4] = [
 // &str は、文字の借り（直接書いた文字は、プログラムの最後まで生きる）。
 // web/package.json の道。scripts の変更は設定、dependencies と devDependencies の増加は新しい依存として見る。
 const WEB_PACKAGE_JSON: &str = "web/package.json";
+// web/package.json で、変えると設定として数える項目（scripts のほか、動かし方や入口を決めるもの）。
+const PACKAGE_CONFIG_FIELDS: [&str; 8] = [
+    "scripts",
+    "workspaces",
+    "packageManager",
+    "engines",
+    "type",
+    "exports",
+    "main",
+    "bin",
+];
+// web/package.json で、パッケージの名前を書く項目（dependencies と devDependencies は、名前だけで出す）。値の表は peer・optional・overrides、名前の並びは bundle の 2 つの綴り。
+const PACKAGE_DEPENDENCY_TABLES: [&str; 3] =
+    ["peerDependencies", "optionalDependencies", "overrides"];
+const PACKAGE_BUNDLE_LISTS: [&str; 2] = ["bundleDependencies", "bundledDependencies"];
+// 版の書き方が、semver の範囲ではなく、別のパッケージ・git・ファイル・URL を指すものの始まり。/ を含むもの（owner/repo、./x）も同じ。
+const NON_SEMVER_PREFIXES: [&str; 9] = [
+    "npm:",
+    "git",
+    "file:",
+    "link:",
+    "http:",
+    "https:",
+    "workspace:",
+    "bitbucket:",
+    "gist:",
+];
 const WEB_VIOLATIONS_TEST: &str = "web/tests/lint-violations.test.ts";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
 // 検査を緩められる Cargo.toml の表の名前。lints は lint の強さ、patch と replace は依存の差し替え、profile はビルドの設定。workspace.lints は別に見る。
@@ -286,20 +313,16 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
             (
                 guarded_part(&manifest(git, &git.base, path)?)
                     != guarded_part(&manifest(git, "HEAD", path)?),
-                "[lints]・[patch]・[replace]・[profile]",
+                "[lints]・[patch]・[replace]・[profile]".to_string(),
             )
         } else if path == WEB_PACKAGE_JSON {
-            // package_json(...)?.get("scripts") は、scripts の項目（JSON の値の借り。無ければ None）。!= で、base と HEAD の scripts の中身を比べる（書式や並び順は、読んだ時点でそろう）。
-            (
-                package_json(git, &git.base)?.get("scripts")
-                    != package_json(git, "HEAD")?.get("scripts"),
-                "scripts",
-            )
+            let fields = package_config_changes(git)?;
+            (!fields.is_empty(), fields.join("、"))
         } else if path == "acceptance.json" {
             (
                 criteria_lines(&git.show(&git.base, path)?)
                     != criteria_lines(&git.show("HEAD", path)?),
-                "passes 以外",
+                "passes 以外".to_string(),
             )
         } else {
             continue;
@@ -360,26 +383,106 @@ fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Findin
     }))
 }
 
-// web/package.json に、base に無かった依存（dependencies と devDependencies の名前）が増えたか。増えた名前を「web/package.json の 名前」の形で返す。
-fn npm_added(git: &Git) -> io::Result<Vec<String>> {
-    let before = npm_names(&package_json(git, &git.base)?);
-    let after = npm_names(&package_json(git, "HEAD")?);
+// web/package.json で、設定として数える項目（PACKAGE_CONFIG_FIELDS）のうち、base と HEAD で中身が違うもの。
+fn package_config_changes(git: &Git) -> io::Result<Vec<&'static str>> {
+    let before = package_json(git, &git.base)?;
+    let after = package_json(git, "HEAD")?;
 
-    // format!("{WEB_PACKAGE_JSON} の {name}") は、文の中に変数を { } で埋め込む（定数もそのまま書ける）。map は 1 つずつ変え、collect は Vec にまとめる（戻り値の型から決まる）。
-    Ok(after
-        .difference(&before)
-        .map(|name| format!("{WEB_PACKAGE_JSON} の {name}"))
+    Ok(PACKAGE_CONFIG_FIELDS
+        .into_iter()
+        .filter(|field| before.get(field) != after.get(field))
         .collect())
 }
 
-// package.json（JSON の値）の dependencies と devDependencies の、キー（パッケージの名前）の集まり。どちらも無ければ空。
-fn npm_names(package: &Json) -> BTreeSet<String> {
-    // .iter() で表の名前を 1 つずつ見る。filter_map は、Some のものだけ残して中身を取り出す。package.get(table) は JSON の項目（無ければ None）、and_then(Json::as_object) は、オブジェクト（{ }）ならそれを借りる。flat_map は、各オブジェクトのキー（パッケージ名）を並べ、全部を 1 本につなぐ。
-    ["dependencies", "devDependencies"]
+// web/package.json に、新しい依存が増えたか。増えたものを「web/package.json の 名前」の形で返す。新しい依存は、base に無かった名前（dependencies・devDependencies・peerDependencies・optionalDependencies・overrides・bundleDependencies）と、すでにある名前の版を、semver の範囲でないもの（別のパッケージ・git・ファイル・URL）に替えたもの。
+fn npm_added(git: &Git) -> io::Result<Vec<String>> {
+    let before = npm_entries(&package_json(git, &git.base)?);
+    let after = npm_entries(&package_json(git, "HEAD")?);
+
+    Ok(after
         .iter()
-        .filter_map(|table| package.get(table).and_then(Json::as_object))
-        .flat_map(|object| object.keys().cloned())
-        .collect()
+        .filter_map(|(name, spec)| match before.get(name) {
+            None => Some(format!("{WEB_PACKAGE_JSON} の {name}")),
+            Some(old) if old != spec && !is_semver_range(spec) => {
+                Some(format!("{WEB_PACKAGE_JSON} の {name}（{spec}）"))
+            }
+            Some(_) => None,
+        })
+        .collect())
+}
+
+// 版の書き方が、semver の範囲（^1.2.3、~1.2、>=1 <2、*、latest など）か。別のパッケージ・git・ファイル・URL・owner/repo は、範囲ではない。
+fn is_semver_range(spec: &str) -> bool {
+    let lower = spec.to_lowercase();
+
+    !spec.contains('/')
+        && !NON_SEMVER_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+}
+
+// package.json（JSON の値）の依存の表を、（表示する名前, 版の書き方）の表にする。dependencies と devDependencies は名前だけ、ほかは「表の名前 の 名前」。bundle の並びは、版が無いので空の文字。
+fn npm_entries(package: &Json) -> BTreeMap<String, String> {
+    let mut entries = BTreeMap::new();
+
+    for table in ["dependencies", "devDependencies"] {
+        add_entries(&mut entries, "", "", package.get(table));
+    }
+    for table in PACKAGE_DEPENDENCY_TABLES {
+        add_entries(&mut entries, table, "", package.get(table));
+    }
+    for list in PACKAGE_BUNDLE_LISTS {
+        let names = package
+            .get(list)
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str);
+        for name in names {
+            entries.insert(entry_name(list, name), String::new());
+        }
+    }
+
+    entries
+}
+
+// 表（JSON のオブジェクト）の項目を、entries に足す。値が入れ子のオブジェクト（overrides の入れ子）なら、「親 > 子」の名前で、中も足す（子の名前が . なら、親の名前のまま）。
+fn add_entries(
+    entries: &mut BTreeMap<String, String>,
+    table: &str,
+    parent: &str,
+    value: Option<&Json>,
+) {
+    for (key, spec) in value.and_then(Json::as_object).into_iter().flatten() {
+        let name = if parent.is_empty() || key == "." {
+            if parent.is_empty() {
+                key.clone()
+            } else {
+                parent.to_string()
+            }
+        } else {
+            format!("{parent} > {key}")
+        };
+
+        match spec {
+            Json::Object(_) => add_entries(entries, table, &name, Some(spec)),
+            Json::String(text) => {
+                entries.insert(entry_name(table, &name), text.clone());
+            }
+            other => {
+                entries.insert(entry_name(table, &name), other.to_string());
+            }
+        }
+    }
+}
+
+// 表示する名前。表の名前が空（dependencies と devDependencies）なら名前だけ。
+fn entry_name(table: &str, name: &str) -> String {
+    if table.is_empty() {
+        name.to_string()
+    } else {
+        format!("{table} の {name}")
+    }
 }
 
 // ある commit の web/package.json を JSON の値に読む。ファイルが無ければ null（何も無い）。JSON として読めなければ、通さず Err にする（manifest と同じ）。

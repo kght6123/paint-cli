@@ -1183,3 +1183,152 @@ fn json_として読めない_package_json_は検査の失敗() {
 
     assert!(result.is_err());
 }
+
+// PACKAGE_JSON の name の行のあとに、項目を 1 つ足した文字を作る。value は JSON の値（文字なら "..." つき）。
+fn with_field(field: &str, value: &str) -> String {
+    PACKAGE_JSON.replace(
+        "\"name\": \"paint-web\",",
+        &format!("\"name\": \"paint-web\",\n  \"{field}\": {value},"),
+    )
+}
+
+// base と head の web/package.json を比べて、赤になったものの（ラベル, 説明）の並びを返す。
+fn package_findings(label: &str, base: &str, head: &str) -> Vec<(&'static str, String)> {
+    let repo = TempRepo::new(
+        label,
+        &[("web/package.json", base)],
+        &[("web/package.json", head)],
+    );
+
+    run(&repo, &[])
+        .failed
+        .into_iter()
+        .map(|finding| (finding.label, finding.message))
+        .collect()
+}
+
+#[test]
+// overrides・peerDependencies・optionalDependencies・bundleDependencies・bundledDependencies に足した名前も、新しい依存。
+fn web_の_package_json_の他の依存の表に足しても新しい依存として赤() {
+    for (table, value) in [
+        ("overrides", "{ \"left-pad\": \"1.3.0\" }"),
+        ("overrides", "{ \"react\": { \"left-pad\": \"1.3.0\" } }"),
+        ("peerDependencies", "{ \"left-pad\": \"1.3.0\" }"),
+        ("optionalDependencies", "{ \"left-pad\": \"1.3.0\" }"),
+        ("bundleDependencies", "[\"left-pad\"]"),
+        ("bundledDependencies", "[\"left-pad\"]"),
+    ] {
+        let head = with_field(table, value);
+
+        let found = package_findings("pkg-other-table", PACKAGE_JSON, &head);
+
+        assert_eq!(found.len(), 1, "{table} {value}");
+        assert_eq!(found[0].0, "allow-new-dependency", "{table} {value}");
+        assert!(found[0].1.contains("left-pad"), "{table} {value}");
+        assert!(found[0].1.contains(table), "{table} {value}");
+    }
+}
+
+#[test]
+// すでにある依存の値を、semver の範囲でないもの（別のパッケージ・git・ファイル・URL・owner/repo）に替えると、新しい依存。
+fn 依存の値を_semver_の範囲でないものに替えると新しい依存として赤() {
+    for value in [
+        "npm:evil@1",
+        "git+https://example.com/evil.git",
+        "git://example.com/evil.git",
+        "git@example.com:evil/evil.git",
+        "file:../x",
+        "link:../x",
+        "http://example.com/evil.tgz",
+        "https://example.com/evil.tgz",
+        "github:owner/repo",
+        "workspace:*",
+        "owner/repo",
+        "./evil",
+    ] {
+        for table in ["dependencies", "devDependencies"] {
+            let head = PACKAGE_JSON.replace(
+                if table == "dependencies" {
+                    "\"^19.3.0\""
+                } else {
+                    "\"5.1.2\""
+                },
+                &format!("\"{value}\""),
+            );
+
+            let found = package_findings("pkg-non-semver", PACKAGE_JSON, &head);
+
+            assert_eq!(found.len(), 1, "{table} {value}");
+            assert_eq!(found[0].0, "allow-new-dependency", "{table} {value}");
+            assert!(found[0].1.contains(value), "{table} {value}");
+        }
+    }
+}
+
+#[test]
+// overrides の値を替える場合と、入れ子の値を替える場合も同じ。
+fn overrides_の値を別のパッケージに替えると新しい依存として赤() {
+    let base = with_field(
+        "overrides",
+        "{ \"react\": \"19.3.0\", \"vite\": { \".\": \"8.0.0\" } }",
+    );
+    for head in [
+        base.replace("\"19.3.0\"", "\"npm:evil@1\""),
+        base.replace("\"8.0.0\"", "\"file:../x\""),
+    ] {
+        let found = package_findings("pkg-overrides", &base, &head);
+
+        assert_eq!(found.len(), 1, "{head}");
+        assert_eq!(found[0].0, "allow-new-dependency", "{head}");
+    }
+}
+
+#[test]
+// 普通の semver の範囲どうしの変更、範囲でないものから範囲への変更は、新しい依存ではない。
+fn semver_の範囲の版だけの変更は通る() {
+    for value in [
+        "^19.4.0",
+        "~19.3.1",
+        "19.3.0",
+        ">=19 <20",
+        "19.x",
+        "*",
+        "^18 || ^19",
+        "latest",
+    ] {
+        let head = PACKAGE_JSON.replace("\"^19.3.0\"", &format!("\"{value}\""));
+
+        assert!(
+            package_findings("pkg-semver", PACKAGE_JSON, &head).is_empty(),
+            "{value}"
+        );
+    }
+    let from = PACKAGE_JSON.replace("\"^19.3.0\"", "\"npm:react@19\"");
+
+    assert!(package_findings("pkg-semver-from", &from, PACKAGE_JSON).is_empty());
+}
+
+#[test]
+// scripts のほかにも、workspaces・packageManager・engines・type・exports・main・bin の変更は、設定として赤。
+fn web_の_package_json_の設定の項目を変えると設定として赤() {
+    for (field, value) in [
+        ("workspaces", "[\"packages/*\"]"),
+        ("packageManager", "\"npm@11.0.0\""),
+        ("engines", "{ \"node\": \">=20\" }"),
+        ("type", "\"commonjs\""),
+        ("exports", "{ \".\": \"./dist/index.js\" }"),
+        ("main", "\"dist/index.js\""),
+        ("bin", "{ \"paint\": \"bin/paint.js\" }"),
+    ] {
+        let head = with_field(field, value);
+
+        let found = package_findings("pkg-field", PACKAGE_JSON, &head);
+
+        assert_eq!(found.len(), 1, "{field}");
+        assert_eq!(found[0].0, "allow-config", "{field}");
+        assert!(
+            found[0].1.contains(&format!("web/package.json（{field}）")),
+            "{field}"
+        );
+    }
+}
