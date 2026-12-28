@@ -235,3 +235,60 @@ describe('createDiffLoader（遅れて届く古い応答）', () => {
         expect(loader.peek('cp-0001', 'current', 7)).toEqual({ kind: 'ok', diff: fresh });
     });
 });
+
+// 結果の表（results・latest・gaveUp）は、古いものから捨てて、上限（20 組）を超えて増えない。いま見ている組（直前に peek した組）は、捨てない。
+// for (let revision = 1; revision <= 100; revision += 1) は、1 から 100 までくり返す。await vi.waitFor(...) は、結果が届くまで待つ。
+describe('createDiffLoader（覚える数の上限）', () => {
+    test('版を 100 回進めても、古い結果は捨てられ、いま見ている組は残る', async () => {
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
+        const loader = createDiffLoader(fetchDiff);
+        for (let revision = 1; revision <= 100; revision += 1) {
+            loader.peek('cp-0001', 'current', revision);
+            await vi.waitFor(() => expect(loader.peek('cp-0001', 'current', revision)).toEqual({ kind: 'ok', diff }));
+        }
+        const before = fetchDiff.mock.calls.length;
+
+        expect(loader.peek('cp-0001', 'current', 100)).toEqual({ kind: 'ok', diff });
+        expect(fetchDiff).toHaveBeenCalledTimes(before);
+        loader.peek('cp-0001', 'current', 1);
+        expect(fetchDiff).toHaveBeenCalledTimes(before + 1);
+    });
+
+    test('最近の 20 組は捨てない', async () => {
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
+        const loader = createDiffLoader(fetchDiff);
+        for (let revision = 1; revision <= 100; revision += 1) {
+            loader.peek('cp-0001', 'current', revision);
+            await vi.waitFor(() => expect(loader.peek('cp-0001', 'current', revision)).toEqual({ kind: 'ok', diff }));
+        }
+        const before = fetchDiff.mock.calls.length;
+
+        for (let revision = 81; revision <= 100; revision += 1) {
+            loader.peek('cp-0001', 'current', revision);
+        }
+
+        expect(fetchDiff).toHaveBeenCalledTimes(before);
+    });
+
+    test('捨てた組の読み直しは続けず、捨てた組の結果で表を増やさない', async () => {
+        vi.useFakeTimers();
+        const fetchDiff = vi.fn<(from: string, to: string) => Promise<DiffInfo>>(async (from) => {
+            if (from === 'cp-0001') throw httpError('つながりません', 503);
+
+            return diff;
+        });
+        const loader = createDiffLoader(fetchDiff, 100);
+        loader.peek('cp-0001', 'cp-0002', 1);
+        await vi.advanceTimersByTimeAsync(0);
+        for (let index = 2; index <= 30; index += 1) {
+            loader.peek(`cp-${String(index).padStart(4, '0')}`, 'cp-0002', 1);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        const before = fetchDiff.mock.calls.filter(([from]) => from === 'cp-0001').length;
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(fetchDiff.mock.calls.filter(([from]) => from === 'cp-0001')).toHaveLength(before);
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toBeUndefined();
+    });
+});
