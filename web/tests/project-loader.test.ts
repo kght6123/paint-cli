@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createProjectLoader } from '../src/hooks/projectLoader.ts';
 import type { ProjectInfo } from '../src/hooks/viewer.ts';
 
@@ -26,7 +26,7 @@ describe('createProjectLoader（版ごとにプロジェクトを読み込む）
     // toBe は同じ物か（Promise が同じ物＝取得は 1 回）。toEqual は中身が等しいか。await first は、約束が果たされるのを待って結果を受け取る。
     test('同じ版は 1 回しか読み込まず、同じ Promise を返す', async () => {
         const { fetchProject, log } = fakeFetch([3]);
-        const loader = createProjectLoader(fetchProject);
+        const loader = createProjectLoader(fetchProject, { intervalMs: 0 });
 
         const first = loader.load(3);
 
@@ -37,7 +37,7 @@ describe('createProjectLoader（版ごとにプロジェクトを読み込む）
 
     test('版が変わると、読み直す', async () => {
         const { fetchProject, log } = fakeFetch([3, 4]);
-        const loader = createProjectLoader(fetchProject);
+        const loader = createProjectLoader(fetchProject, { intervalMs: 0 });
 
         await loader.load(3);
         const next = await loader.load(4);
@@ -49,7 +49,7 @@ describe('createProjectLoader（版ごとにプロジェクトを読み込む）
     // load(undefined) は、版が分からない最初の読み込み。結果の版（5）を覚えるので、load(5) は読み直さない。
     test('版が分からない最初の読み込みの結果は、その版の答えとして覚える', async () => {
         const { fetchProject, log } = fakeFetch([5]);
-        const loader = createProjectLoader(fetchProject);
+        const loader = createProjectLoader(fetchProject, { intervalMs: 0 });
 
         await loader.load(undefined);
         const again = await loader.load(5);
@@ -60,25 +60,10 @@ describe('createProjectLoader（版ごとにプロジェクトを読み込む）
 });
 
 describe('createProjectLoader（失敗と覚える数）', () => {
-    // async () => { throw new Error('...') } は、失敗する約束を返す関数。loader は、それを投げずに { kind: 'error', message } にする。
-    test('読み込みに失敗しても投げず、error の結果にする（同じ版では読み直さない）', async () => {
-        const log = { calls: 0 };
-        const loader = createProjectLoader(async () => {
-            log.calls += 1;
-            throw new Error('書き込み中です');
-        });
-
-        const result = await loader.load(1);
-        await loader.load(1);
-
-        expect(result).toEqual({ kind: 'error', message: '書き込み中です' });
-        expect(log.calls).toBe(1);
-    });
-
     // Array.from({ length: 30 }, (_, index) => index) は、0 から 29 までの数の配列を作る。for (let revision = 0; revision < 25; revision += 1) は、25 回くり返す。上限 20 を超えて、最初の 0 が捨てられるので、load(0) でもう一度読み込む（26 回目）。
     test('古い版の答えは、20 件を超えたら捨てる', async () => {
         const { fetchProject, log } = fakeFetch(Array.from({ length: 30 }, (_, index) => index));
-        const loader = createProjectLoader(fetchProject);
+        const loader = createProjectLoader(fetchProject, { intervalMs: 0 });
 
         for (let revision = 0; revision < 25; revision += 1) {
             await loader.load(revision);
@@ -86,5 +71,100 @@ describe('createProjectLoader（失敗と覚える数）', () => {
         await loader.load(0);
 
         expect(log.calls).toBe(26);
+    });
+});
+
+describe('createProjectLoader（失敗は覚えず、少し待って読み直す）', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    test('失敗は error の結果で返し、待つ間は同じ結果で、待ったあとは読み直す', async () => {
+        const log = { calls: 0 };
+        const fetchProject = async () => {
+            log.calls += 1;
+            if (log.calls === 1) throw new Error('書き込み中です');
+
+            return project(1);
+        };
+        const loader = createProjectLoader(fetchProject, { intervalMs: 0, retryMs: 1000 });
+        const notified = vi.fn<() => void>();
+        loader.subscribe(notified);
+
+        const first = loader.load(1);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(await first).toEqual({ kind: 'error', message: '書き込み中です' });
+        expect(loader.load(1)).toBe(first);
+        expect(log.calls).toBe(1);
+        expect(notified).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(notified).toHaveBeenCalledTimes(1);
+        expect(loader.getVersion()).toBe(1);
+        const retried = loader.load(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await retried).toEqual({ kind: 'ok', project: project(1) });
+        expect(log.calls).toBe(2);
+    });
+
+    test('成功した結果は、待っても捨てず、通知もしない', async () => {
+        const { fetchProject, log } = fakeFetch([1]);
+        const loader = createProjectLoader(fetchProject, { intervalMs: 0, retryMs: 1000 });
+        const notified = vi.fn<() => void>();
+        loader.subscribe(notified);
+
+        const ok = loader.load(1);
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(loader.load(1)).toBe(ok);
+        expect(notified).not.toHaveBeenCalled();
+        expect(log.calls).toBe(1);
+    });
+});
+
+describe('createProjectLoader（連続の知らせは間引く）', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    test('同じ間隔の中で続いた読み込みは、1 回の取得にまとめて、全部に同じ結果を返す', async () => {
+        const { fetchProject, log } = fakeFetch([3, 9]);
+        const loader = createProjectLoader(fetchProject, { intervalMs: 100 });
+
+        const first = loader.load(1);
+        const second = loader.load(2);
+        const third = loader.load(3);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(log.calls).toBe(1);
+        expect(await Promise.all([first, second, third])).toEqual(Array(3).fill({ kind: 'ok', project: project(3) }));
+    });
+
+    test('取得の間は、少なくとも間隔だけあけて、そのあいだの読み込みは最後の 1 回にまとまる', async () => {
+        const { fetchProject, log } = fakeFetch([1, 9]);
+        const loader = createProjectLoader(fetchProject, { intervalMs: 100 });
+        void loader.load(1);
+        await vi.advanceTimersByTimeAsync(0);
+
+        void loader.load(2);
+        await vi.advanceTimersByTimeAsync(30);
+        void loader.load(3);
+        await vi.advanceTimersByTimeAsync(30);
+        expect(log.calls).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(40);
+
+        expect(log.calls).toBe(2);
+        expect(await loader.load(9)).toEqual({ kind: 'ok', project: project(9) });
     });
 });
