@@ -2360,6 +2360,83 @@ fn fill_のぼかしの外の画素も変わらない() {
 }
 
 #[test]
+// ぼかし σ = 1.5 の半径は ceil(4.5) = 5。3σ が整数でないときも、bbox は範囲（10..20 × 8..16）を 5 だけ広げた (5, 3, 20, 18) で、その外の画素は 8bit で 1 つも変わらない。
+fn fill_のぼかしの半径は3シグマの切り上げでその外の画素は変わらない() {
+    let dir = Workdir::new("fill_ceil_radius");
+    let before = init_opaque_with_region(&dir, "1.5");
+
+    let output = dir.paint(&["fill", "--region", "r1", "--color", "#fa0a0a"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let bbox = stdout_json(&output)["bbox"].clone();
+    assert_eq!((bbox["x"].clone(), bbox["y"].clone()), (5.into(), 3.into()));
+    assert_eq!(
+        (bbox["w"].clone(), bbox["h"].clone()),
+        (20.into(), 18.into())
+    );
+    let after = exported_pixels(&dir);
+    let mut changed = 0;
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside = (5..25).contains(&x) && (3..21).contains(&y);
+            let same = pixel_at(&after, 40, x, y) == pixel_at(&before, 40, x, y);
+            if !inside {
+                assert!(same, "半径 5 の外が変わった: ({x}, {y})");
+            } else if !same {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 100, "半径の中は塗られている: {changed}");
+}
+
+#[test]
+// 何も無い（透明な）絵に、ぼかしのある範囲を塗る。縁の半透明の画素も、書き出した PNG では色が塗った色のまま（黒く沈まない）。透明度が 0 の画素は、元の色（0, 0, 0）のまま。
+fn 透明な絵に塗ったぼかしの縁は黒縁にならず塗った色のまま書き出される() {
+    let dir = Workdir::new("fill_fringe");
+    write_png_sized(&dir.file("in.png"), 40, 30, &[0; 40 * 30 * 4]);
+    assert_eq!(
+        dir.paint(&["init", "--from", "in.png"]).status.code(),
+        Some(0)
+    );
+    let region = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        "10,8 20,8 20,16 10,16",
+        "--feather",
+        "2",
+    ]);
+    assert_eq!(region.status.code(), Some(0));
+    assert_eq!(
+        dir.paint(&["fill", "--region", "r1", "--color", "#fa0a0a"])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let pixels = exported_pixels(&dir);
+
+    let mut edge = 0;
+    for pixel in pixels.chunks(4) {
+        match pixel[3] {
+            0 => assert_eq!(pixel, [0, 0, 0, 0]),
+            255 => assert_eq!(pixel, [250, 10, 10, 255]),
+            alpha => {
+                edge += 1;
+                for (channel, expected) in pixel[..3].iter().zip([250_u8, 10, 10]) {
+                    assert!(
+                        channel.abs_diff(expected) <= 1,
+                        "縁の色が沈んだ: {pixel:?}（透明度 {alpha}）"
+                    );
+                }
+            }
+        }
+    }
+    assert!(edge > 100, "縁の半透明の画素がある: {edge}");
+}
+
+#[test]
 // 同じ範囲を続けて塗ると、2 回目は 1 回目の結果の上に塗る。blob は 1 つずつ増え、版も 1 ずつ上がる。
 fn fill_を重ねると2回目は1回目の結果に塗る() {
     let dir = Workdir::new("fill_twice");

@@ -736,6 +736,36 @@ mod tests {
     }
 
     #[test]
+    fn キャンバス座標から出力座標へ変換して戻した誤差も1e_9以下で横と縦の倍率は違う() {
+        let skewed = Bbox {
+            h: 334,
+            w: 777,
+            x: 41,
+            y: 59,
+        };
+        let enlarged = Bbox {
+            h: 7,
+            w: 10,
+            x: 3,
+            y: 5,
+        };
+
+        for (bbox, scale) in [(skewed, 0.37), (enlarged, 3.3)] {
+            let plan = plan_view(bbox, scale, 1092).unwrap_or_else(|e| panic!("{e:?}"));
+            // 出力を整数 px に丸めるので、横と縦の倍率はぴったりは同じにならない。
+            assert!((plan.scale_x - plan.scale_y).abs() > 1e-6);
+            let (left, top) = (f64::from(bbox.x), f64::from(bbox.y));
+
+            for (x, y) in [(left, top), (left + 12.345, top + 6.789), (1e4, 1e4)] {
+                let (vx, vy) = plan.canvas_to_viewport(x, y);
+                let (cx, cy) = plan.viewport_to_canvas(vx, vy);
+
+                assert!((cx - x).abs() <= 1e-9 && (cy - y).abs() <= 1e-9);
+            }
+        }
+    }
+
+    #[test]
     fn 範囲が画像からはみ出す計画は変換できない() {
         let image = make(4, 4, |_, _| [1, 2, 3, 255]);
         let bbox = Bbox {
