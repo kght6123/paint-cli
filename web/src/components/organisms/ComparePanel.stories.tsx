@@ -1,0 +1,61 @@
+import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect, fn, userEvent, within } from 'storybook/test';
+import { compareOptions } from '../../hooks/wipe.ts';
+import { SAMPLE_CHECKPOINTS, sampleImage } from '../../samples/sample.ts';
+import { ComparePanel } from './ComparePanel.tsx';
+
+const meta = {
+    title: 'organisms/ComparePanel',
+    component: ComparePanel,
+    args: {
+        options: compareOptions(SAMPLE_CHECKPOINTS),
+        before: 'cp-0001',
+        after: 'current',
+        beforeSrc: sampleImage('#3b6fd8', '#101216'),
+        afterSrc: sampleImage('#e0a23a', '#101216'),
+        beforeLabel: '前: 下描き',
+        afterLabel: '後: 現在',
+        width: 320,
+        height: 200,
+        ratio: 0.5,
+        onBefore: fn(),
+        onAfter: fn(),
+        onRatio: fn(),
+    },
+    decorators: [
+        (Story) => (
+            <div className="h-[28rem] bg-stage">
+                <Story />
+            </div>
+        ),
+    ],
+} satisfies Meta<typeof ComparePanel>;
+
+export default meta;
+
+type Story = StoryObj<typeof meta>;
+
+export const Default: Story = {
+    name: '前と後ろを選ぶ欄と、重ねた絵と、大きさを出す',
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+
+        await expect(canvas.getByRole('combobox', { name: '前' })).toHaveValue('cp-0001');
+        await expect(canvas.getByRole('combobox', { name: '後ろ' })).toHaveValue('current');
+        await expect(canvas.getByRole('slider', { name: '前後の境目' })).toBeVisible();
+        await expect(canvas.getByText(/320×200/)).toBeVisible();
+    },
+};
+
+export const Pick: Story = {
+    name: '選び直すと、前と後ろの id を渡す',
+    play: async ({ args, canvasElement }) => {
+        const canvas = within(canvasElement);
+
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '前' }), 'cp-0002');
+        await expect(args.onBefore).toHaveBeenCalledWith('cp-0002');
+
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '後ろ' }), 'cp-0003');
+        await expect(args.onAfter).toHaveBeenCalledWith('cp-0003');
+    },
+};

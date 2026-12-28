@@ -258,3 +258,56 @@ export const Throttled: Story = {
         await expect(fixture.log.calls - before).toBeLessThan(5);
     },
 };
+
+export const Wipe: Story = {
+    name: 'ワイプで比べるを押すと前と後ろを重ねて見せ、選び直すと絵が替わり、もう一度押すと戻る',
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.open();
+        fixture.notify(5);
+        await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
+        await expect(await canvas.findByRole('img', { name: '前: cp-0003' })).toHaveAttribute(
+            'src',
+            resolveImage('cp-0003', 5),
+        );
+        await expect(canvas.getByRole('img', { name: '後: 現在' })).toHaveAttribute('src', resolveImage(CURRENT, 5));
+
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '前' }), 'cp-0001');
+        await expect(await canvas.findByRole('img', { name: '前: 下描き' })).toHaveAttribute(
+            'src',
+            resolveImage('cp-0001', 5),
+        );
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '後ろ' }), 'cp-0002');
+        await expect(await canvas.findByRole('img', { name: '後: 色を足した' })).toHaveAttribute(
+            'src',
+            resolveImage('cp-0002', 5),
+        );
+
+        await userEvent.click(canvas.getByRole('button', { name: 'ワイプで比べる' }));
+        await expect(await canvas.findByRole('img', { name: '現在の絵' })).toBeVisible();
+    },
+};
+
+export const WipeUnavailable: Story = {
+    name: 'チェックポイントが無いときは、ワイプで比べるを押せない',
+    loaders: [
+        () => {
+            const fixture: Fixture = createFixture(async () => fixture.server.project);
+            fixture.server.project = { width: 320, height: 200, project_revision: 1, checkpoints: [] };
+
+            return fixture;
+        },
+    ],
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.open();
+        fixture.notify(1);
+        await canvas.findByRole('img', { name: '現在の絵' });
+
+        await expect(canvas.getByRole('button', { name: 'ワイプで比べる' })).toBeDisabled();
+    },
+};

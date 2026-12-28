@@ -1,5 +1,6 @@
 // import { 名前 } from 'ファイル' は、そのファイルから名前を指定して読む（vite.config.ts で説明済み）。CURRENT は「いまの状態」を表す文字（viewer.ts）。
 import { CURRENT } from './viewer.ts';
+import type { CheckpointInfo } from './viewer.ts';
 
 // type 名前 = { ... } は、オブジェクトの形に名前を付ける（viewer.ts で説明済み）。ワイプ比較の状態。open は比べる画面を開いているか、before は前の絵（まだ選んでいなければ undefined = いちばん新しいチェックポイント）、after は後ろの絵、ratio は境目の位置（0 が左端、1 が右端）。
 export type WipeState = {
@@ -15,6 +16,8 @@ export type WipeAction =
     | { readonly type: 'before'; readonly id: string }
     | { readonly type: 'after'; readonly id: string }
     | { readonly type: 'ratio'; readonly ratio: number };
+
+export type CompareOption = { readonly id: string; readonly title: string };
 
 // 矢印キー 1 回で動く割合（5%）。
 const KEY_STEP = 0.05;
@@ -64,4 +67,13 @@ export function keyRatio(key: string, ratio: number): number | undefined {
     };
 
     return moves[key];
+}
+
+export function compareOptions(checkpoints: readonly CheckpointInfo[]): readonly CompareOption[] {
+    const newest = [...checkpoints].reverse().map((checkpoint) => ({
+        id: checkpoint.id,
+        title: checkpoint.name === '' ? checkpoint.id : checkpoint.name,
+    }));
+
+    return [{ id: CURRENT, title: '現在' }, ...newest];
 }

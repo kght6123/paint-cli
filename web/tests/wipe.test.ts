@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { CURRENT } from '../src/hooks/viewer.ts';
-import { INITIAL_WIPE, keyRatio, pointerRatio, wipeReducer } from '../src/hooks/wipe.ts';
+import type { CheckpointInfo } from '../src/hooks/viewer.ts';
+import { INITIAL_WIPE, compareOptions, keyRatio, pointerRatio, wipeReducer } from '../src/hooks/wipe.ts';
 
 // describe はテストをまとめる箱、test は 1 つのテスト、expect は「こうなるはず」と確かめる道具（lint-violations.test.ts と viewer.test.ts で説明済み）。toEqual は中身が等しいか、toBe は同じ値か、toBeCloseTo は小数の誤差を許して近いか、toBeUndefined は undefined か。reducer は React に頼らない関数なので、画面を出さずにテストできる。
 describe('wipeReducer（ワイプ比較の状態）', () => {
@@ -74,5 +75,27 @@ describe('keyRatio（キーで境目を動かす）', () => {
 
     test('ほかのキーは何もしない', () => {
         expect(keyRatio('a', 0.5)).toBeUndefined();
+    });
+});
+
+describe('compareOptions（比べる相手の選択肢）', () => {
+    const checkpoint = (id: string, name: string): CheckpointInfo => ({
+        id,
+        name,
+        seq: 1,
+        project_revision: 1,
+        restored_from: null,
+        width: 4,
+        height: 3,
+    });
+
+    test('現在を先頭に、チェックポイントを新しい順に並べる。名前が空なら id', () => {
+        const options = compareOptions([checkpoint('cp-0001', '下描き'), checkpoint('cp-0002', '')]);
+
+        expect(options).toEqual([
+            { id: CURRENT, title: '現在' },
+            { id: 'cp-0002', title: 'cp-0002' },
+            { id: 'cp-0001', title: '下描き' },
+        ]);
     });
 });
