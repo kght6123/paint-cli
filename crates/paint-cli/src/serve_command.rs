@@ -1,7 +1,7 @@
 // paint serve の組み立て。プロジェクトがあるかを確かめ、paint-web のサーバーを開き、起動の 1 行を出して、受け付けを続ける。
 use crate::failure::Failure;
-// paint-cli は paint-infra も使ってよい（組み立てる場所）。FsReader は、.paint を読むだけで開く部品。
-use paint_infra::fs_store::FsReader;
+// paint-cli は paint-infra も使ってよい（組み立てる場所）。FsViewer は、.paint を、ロックを取らずに読むだけで開く部品（paint serve の閲覧用）。
+use paint_infra::fs_store::FsViewer;
 use paint_infra::png_codec::PngCodec;
 // MtimeWatcher は、project.json の更新時刻を調べて変更を知る部品（paint-infra）。
 use paint_infra::watcher::MtimeWatcher;
@@ -25,9 +25,9 @@ pub fn run_serve(config: &Config) -> Result<(), Failure> {
     // プロジェクトが無いのに起動しないための確かめ。共有ロックは、確かめたらすぐ放す（リクエストのたびに短く取り直す）。
     // let () = は、値が () （何も無い）の結果を受ける書き方。? で失敗ならここで終える。確かめた結果の共有ロックは、ensure_project の中で放す。
     let () = ensure_project()?;
-    // 道ごとの返事を作る関数を、paint-web に組み立ててもらう。リクエストのたびに、.paint を読むだけで開き直す関数（FsReader::open）と、PNG の読み書き（PngCodec）を渡す。
+    // 道ごとの返事を作る関数を、paint-web に組み立ててもらう。リクエストのたびに、.paint を読むだけで開き直す関数（FsViewer::open。ロックを取らないので、paint の書き込みと閲覧が邪魔し合わない）と、PNG の読み書き（PngCodec）を渡す。
     let handler = handler(
-        || FsReader::open(Path::new(".")),
+        || FsViewer::open(Path::new(".")),
         PngCodec,
         // Arc::new(MtimeWatcher::new(...)) で、本物の監視を作り、paint-web には「ProjectWatcher の約束を満たす何か」として渡す（paint-web は paint-infra を知らない。つなぐのは paint-cli）。
         Events::new(Arc::new(MtimeWatcher::new(Path::new(".")))),
@@ -53,8 +53,8 @@ pub fn run_serve(config: &Config) -> Result<(), Failure> {
     Ok(())
 }
 
-// .paint を読むために開いて、すぐ閉じる。無ければ「対象なし」（3）、書く paint がロックを持っていれば「競合」（4）。
-// map(|_reader| ()) は、成功の値（FsReader）を使わずに () に変える。関数が終わると FsReader が捨てられ、共有ロックが外れる。
+// .paint があるかを確かめるだけ。無ければ「対象なし」（3）。ロックは取らないので、書く paint が動いている間も起動できる（閲覧は書き込みの排他に参加しない）。
+// map(|_viewer| ()) は、成功の値（FsViewer）を使わずに () に変える。
 fn ensure_project() -> Result<(), Error> {
-    FsReader::open(Path::new(".")).map(|_reader| ())
+    FsViewer::open(Path::new(".")).map(|_viewer| ())
 }
