@@ -48,6 +48,7 @@ fn header_line(line: Option<&&[u8]>) -> Result<String, String> {
             "ログの形式 {format} には対応していません（対応は {FORMAT_VERSION}）"
         ));
     }
+    text(fields, "app_version")?;
 
     text(fields, "input_blake3")
 }
@@ -191,6 +192,37 @@ mod tests {
                 matches!(failed.error, Error::InvalidInput(_)),
                 "{without_id}"
             );
+        }
+    }
+
+    #[test]
+    fn ヘッダの_app_version_は文字でなければ_1_行目の引数エラーになる() {
+        let broken = [
+            HEADER.replace(r#""app_version":"0.1.0","#, ""),
+            HEADER.replace(r#""0.1.0""#, "1"),
+            HEADER.replace(r#""0.1.0""#, "null"),
+            HEADER.replace(r#""0.1.0""#, r#"["0.1.0"]"#),
+        ];
+
+        for header in broken {
+            let text = format!("{header}\n{INIT}\n");
+
+            let failed = parse_log(text.as_bytes()).expect_err(&text);
+
+            assert_eq!(failed.line, Some(1), "{text}");
+            assert!(matches!(failed.error, Error::InvalidInput(_)), "{text}");
+        }
+    }
+
+    #[test]
+    fn ヘッダの_app_version_が文字なら空でも読める() {
+        for version in ["0.1.0", ""] {
+            let header = HEADER.replace("0.1.0", version);
+            let text = format!("{header}\n{INIT}\n");
+
+            let read = parse_log(text.as_bytes());
+
+            assert!(read.is_ok(), "{text}");
         }
     }
 
