@@ -1,4 +1,5 @@
 // CompareOption は選択肢の型（hooks/wipe.ts）。organisms は、molecules（CheckpointSelect）と、同じ段の WipeStage を読める。
+import type { ReactNode } from 'react';
 import type { CompareOption } from '../../hooks/wipe.ts';
 import { CheckpointSelect } from '../molecules/CheckpointSelect.tsx';
 import { WipeStage } from './WipeStage.tsx';
@@ -18,12 +19,14 @@ type Props = {
     onBefore: (id: string) => void;
     onAfter: (id: string) => void;
     onRatio: (ratio: number) => void;
+    overlay?: ReactNode;
+    note?: ReactNode;
 };
 
 /** 2 つのチェックポイントを選んで、ワイプで比べる画面 */
-// { options, before, after, onBefore, onAfter, ...stage } は、受け取った props から名前を取り出し、残り全部（...stage）を stage にまとめる（分割代入の rest）。残りは、そのまま WipeStage に {...stage} で渡す。
+// { options, before, after, onBefore, onAfter, note = null, ...stage } は、受け取った props から名前を取り出し、残り全部（...stage）を stage にまとめる（分割代入の rest）。残りは、そのまま WipeStage に {...stage} で渡す。
 // <section> は、まとまりを表す要素。h-full は高さいっぱい、gap-3 は子の隙間、p-6 は余白、flex gap-4 は選ぶ欄を横に並べる。text-center は文字を中央に。{stage.beforeLabel} ・ ... は、{ } の中の値が文字として出る。
-export function ComparePanel({ options, before, after, onBefore, onAfter, ...stage }: Props) {
+export function ComparePanel({ options, before, after, onBefore, onAfter, note = null, ...stage }: Props) {
     return (
         <section className="flex h-full min-h-0 flex-col gap-3 p-6">
             <div className="flex gap-4">
@@ -34,6 +37,7 @@ export function ComparePanel({ options, before, after, onBefore, onAfter, ...sta
             <p className="text-center text-sm text-mute">
                 {stage.beforeLabel} ・ {stage.afterLabel} ・ {stage.width}×{stage.height}
             </p>
+            {note}
         </section>
     );
 }

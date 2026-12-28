@@ -1,4 +1,5 @@
 // useWipeDrag は、つまみの操作（hooks/useWipeDrag.ts）。organisms は、下の段の molecules（Stage）と hooks を読める。
+import type { ReactNode } from 'react';
 import { useWipeDrag } from '../../hooks/useWipeDrag.ts';
 import { Stage } from '../molecules/Stage.tsx';
 
@@ -12,6 +13,7 @@ type Props = {
     height: number;
     ratio: number;
     onRatio: (ratio: number) => void;
+    overlay?: ReactNode;
 };
 
 // 2 枚の絵に共通のクラス。pointer-events-none は、マウスや指の操作を受けない（下のつまみが受ける）、absolute inset-0 は、舞台いっぱいに重ねる（inset-0 は上下左右 0）、h-full w-full は大きさを舞台いっぱい、select-none は、文字や絵を選択できなくする。
@@ -24,7 +26,17 @@ const HANDLE =
 // つまみは role="slider"（スライダーとして読み上げる）。aria-valuemin・aria-valuemax・aria-valuenow は、最小・最大・いまの値（0 から 100 の %）。Math.round は四捨五入。tabIndex={0} は、キーで選べるようにする。
 // {...drag} は、drag の中身（onPointerDown など）を全部、属性として渡す（スプレッド）。left は境目の位置（%）。中の <div> は、つまみの真ん中の細い線（mx-auto は左右の余白を自動 = 中央、w-0.5 は幅 2px、bg-white は白、shadow は影）。
 /** 前の絵（左）と後ろの絵（右）を境目で重ねる。境目は、つまみのドラッグか矢印キーで動かす */
-export function WipeStage({ beforeSrc, afterSrc, beforeLabel, afterLabel, width, height, ratio, onRatio }: Props) {
+export function WipeStage({
+    beforeSrc,
+    afterSrc,
+    beforeLabel,
+    afterLabel,
+    width,
+    height,
+    ratio,
+    onRatio,
+    overlay = null,
+}: Props) {
     const drag = useWipeDrag(ratio, onRatio);
 
     return (
@@ -36,6 +48,7 @@ export function WipeStage({ beforeSrc, afterSrc, beforeLabel, afterLabel, width,
                 className={IMAGE}
                 style={{ clipPath: `inset(0 ${(1 - ratio) * 100}% 0 0)` }}
             />
+            {overlay}
             <div
                 role="slider"
                 aria-label="前後の境目"

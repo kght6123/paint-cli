@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { createDiffLoader } from '../hooks/diffLoader.ts';
+import type { DiffInfo } from '../hooks/diff.ts';
 import { createProjectLoader } from '../hooks/projectLoader.ts';
 import type { LoaderOptions } from '../hooks/projectLoader.ts';
 import { createEventSourceStore } from '../hooks/useEventSource.ts';
@@ -25,6 +27,15 @@ function projectAt(revision: number, extra: ProjectInfo['checkpoints'] = []): Pr
     return { width: 320, height: 200, project_revision: revision, checkpoints: [...SAMPLE_CHECKPOINTS, ...extra] };
 }
 
+// 見本の比べた結果。80,50 から 160×100 の範囲が変わった（320×200 の絵の、左から 25%・上から 25%・幅と高さが 50%）。
+const CHANGED: DiffInfo = {
+    changed_pixels: 1200,
+    bbox: { x: 80, y: 50, w: 160, h: 100 },
+    size_changed: false,
+    canvas: { width: 320, height: 200 },
+    regions: { added: [], changed: ['r1'], removed: [] },
+};
+
 // 偽の SSE の入れ物と、偽の読み込みをまとめた見本の道具。接続を開く関数を差し替えて、handlers を覚え、テストの側から open・notify で出来事を流す（EventLog.stories.tsx と同じ作り）。server.project を書き換えてから notify すると、次の読み込みは新しいプロジェクトを返す。
 function createFixture(load: () => Promise<ProjectInfo>, options: LoaderOptions = {}) {
     const connection: { handlers: EventHandlers | undefined } = { handlers: undefined };
@@ -36,10 +47,13 @@ function createFixture(load: () => Promise<ProjectInfo>, options: LoaderOptions 
         };
     });
 
+    const server = { project: projectAt(5), diff: CHANGED };
+
     return {
         store,
         loader: createProjectLoader(load, options),
-        server: { project: projectAt(5) },
+        diffs: createDiffLoader(async () => server.diff),
+        server,
         open: () => connection.handlers?.onOpen(),
         notify: (revision: number) => connection.handlers?.onItem({ id: '', data: `{"project_revision":${revision}}` }),
     };
@@ -73,7 +87,14 @@ const meta = {
     render: (_args, { loaded }) => {
         const fixture = loaded as Fixture;
 
-        return <ProjectPage store={fixture.store} loader={fixture.loader} resolveImage={resolveImage} />;
+        return (
+            <ProjectPage
+                store={fixture.store}
+                loader={fixture.loader}
+                diffs={fixture.diffs}
+                resolveImage={resolveImage}
+            />
+        );
     },
 } satisfies Meta;
 
@@ -311,5 +332,60 @@ export const WipeUnavailable: Story = {
         await canvas.findByRole('img', { name: '現在の絵' });
 
         await expect(canvas.getByRole('button', { name: 'ワイプで比べる' })).toBeDisabled();
+    },
+};
+
+// 前と後ろにチェックポイントを選ぶと、/api/diff の bbox が、絵の上に枠で出る（80/320 = 25%）。差が無ければ「変更なし」、現在との比較は API が受けないので、その旨を出す。
+export const Bbox: Story = {
+    name: '2 つのチェックポイントを比べると、変更範囲を枠で重ね、変更の数を出す',
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.open();
+        fixture.notify(5);
+        await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '後ろ' }), 'cp-0002');
+
+        const frame = await canvas.findByRole('img', { name: '変更範囲' });
+        await expect([frame.style.left, frame.style.top, frame.style.width, frame.style.height]).toEqual([
+            '25%',
+            '25%',
+            '50%',
+            '50%',
+        ]);
+        await expect(canvas.getByText(/変更 1200 画素/)).toBeVisible();
+    },
+};
+
+export const NoChange: Story = {
+    name: '差が無いときは、枠を出さず、変更なしと出す',
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.server.diff = { ...CHANGED, changed_pixels: 0, bbox: null };
+        fixture.open();
+        fixture.notify(5);
+        await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '後ろ' }), 'cp-0002');
+
+        await expect(await canvas.findByText('変更なし', {}, { timeout: 4000 })).toBeVisible();
+        await expect(canvas.queryByRole('img', { name: '変更範囲' })).toBeNull();
+    },
+};
+
+export const WithCurrent: Story = {
+    name: '現在との比較では、変更範囲を出せないと伝える',
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.open();
+        fixture.notify(5);
+        await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
+
+        await expect(await canvas.findByText(/現在との比較では/)).toBeVisible();
+        await expect(canvas.queryByRole('img', { name: '変更範囲' })).toBeNull();
     },
 };
