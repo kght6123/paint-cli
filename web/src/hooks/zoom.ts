@@ -44,7 +44,7 @@ export function zoomLabel(zoom: ZoomState): string {
 }
 
 // reducer は、いまの状態と操作から、次の状態を返す関数（viewer.ts で説明済み）。switch と case は wipe.ts で説明済み。
-// zoomBy: 倍率の元（base）は、画面に合わせた状態なら action.fit、そうでなければいまの倍率。新しい倍率は、base × factor を上限に収めたもの。倍率の下限は、画面に合わせた倍率（action.fit）と 1 の小さいほう（Math.max で、下限より小さくしない）。大きい絵（fit が 1 以下）は、下限まで縮めたら、画面に合わせた状態（FIT）に戻す。小さい絵（fit が 1 より大きい）は、下限が等倍（1）で、そこで止める（FIT に戻すと、縮めたのに大きくなって、跳ぶため）。倍率が変わらなければ、同じ state を返す（描き直さない）。
+// zoomBy: 倍率の元（base）は、画面に合わせた状態なら action.fit、そうでなければいまの倍率。新しい倍率は、base × factor を上限に収めたもの。上限は、64 倍、いまの画面に合わせた倍率（action.fit）、いまの倍率（base）の最大（小さい絵は、最初から 64 倍より大きく見えるので、拡大して 64 倍に縮めない）。倍率の下限は、画面に合わせた倍率（action.fit）と 1 の小さいほう（Math.max で、下限より小さくしない）。大きい絵（fit が 1 以下）は、下限まで縮めたら、画面に合わせた状態（FIT）に戻す。小さい絵（fit が 1 より大きい）は、下限が等倍（1）で、そこで止める（FIT に戻すと、縮めたのに大きくなって、跳ぶため）。倍率が変わらなければ、同じ state を返す（描き直さない）。
 // 中心の点が動かないよう、移動量を x = px - (px - いまの x) × 新しい倍率 ÷ base と決める（カーソルの下の絵の点が、拡大しても同じ場所に残る）。
 export function zoomReducer(state: ZoomState, action: ZoomAction): ZoomState {
     switch (action.type) {
@@ -56,7 +56,10 @@ export function zoomReducer(state: ZoomState, action: ZoomAction): ZoomState {
             return state.fit ? state : { ...state, x: state.x + action.dx, y: state.y + action.dy };
         case 'zoomBy': {
             const base = state.fit ? action.fit : state.scale;
-            const scale = Math.max(Math.min(action.fit, 1), Math.min(MAX_SCALE, base * action.factor));
+            const scale = Math.max(
+                Math.min(action.fit, 1),
+                Math.min(Math.max(MAX_SCALE, action.fit, base), base * action.factor),
+            );
             if (scale <= action.fit && action.fit <= 1) return FIT;
             if (scale === base) return state;
             const from = state.fit ? FIT : state;
