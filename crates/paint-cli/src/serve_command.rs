@@ -1,7 +1,7 @@
 // paint serve の組み立て。プロジェクトがあるかを確かめ、paint-web のサーバーを開き、起動の 1 行を出して、受け付けを続ける。
 use crate::failure::Failure;
-// paint-cli は paint-infra も使ってよい（組み立てる場所）。FsReader は、.paint を読むだけで開く部品。
-use paint_infra::fs_store::FsReader;
+// paint-cli は paint-infra も使ってよい（組み立てる場所）。FsReader は、.paint を読むだけで開く部品（共有ロックを取る）。FsViewer は、ロックを取らずに読むだけで開く部品（paint serve の閲覧用）。
+use paint_infra::fs_store::{FsReader, FsViewer};
 use paint_infra::png_codec::PngCodec;
 use paint_usecase::error::Error;
 // handler は、道ごとの返事を作る関数を組み立てる、paint-web の関数。paint-cli から使う。
@@ -42,8 +42,8 @@ pub fn run_serve(config: &Config) -> Result<(), Failure> {
     Ok(())
 }
 
-// .paint を読むために開いて、すぐ閉じる。無ければ「対象なし」（3）、書く paint がロックを持っていれば「競合」（4）。
-// map(|_reader| ()) は、成功の値（FsReader）を使わずに () に変える。関数が終わると FsReader が捨てられ、共有ロックが外れる。
+// .paint があるかを確かめるだけ。無ければ「対象なし」（3）。ロックは取らないので、書く paint が動いている間も起動できる（閲覧は書き込みの排他に参加しない）。
+// map(|_viewer| ()) は、成功の値（FsViewer）を使わずに () に変える。
 fn ensure_project() -> Result<(), Error> {
-    FsReader::open(Path::new(".")).map(|_reader| ())
+    FsViewer::open(Path::new(".")).map(|_viewer| ())
 }
