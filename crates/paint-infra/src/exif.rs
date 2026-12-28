@@ -75,6 +75,8 @@ pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
 
     // usize::from(count) は、小さい整数を usize に広げる（情報は失われない）。
     for index in 0..usize::from(count) {
+        // checked_add / checked_mul は、足し算・掛け算があふれたら None を返す（普通の + と * は、あふれると debug で止まる）。
+        // .and_then(|start| ...) は Some のときだけ続け、クロージャの中の ? は None ならそのクロージャから None を返す。.ok_or_else で None を誤りにして、外側の ? で関数を抜ける。
         let entry = first
             .checked_add(2)
             .and_then(|start| start.checked_add(index.checked_mul(12)?))
@@ -110,6 +112,7 @@ fn entry_orientation(tiff: &Tiff, entry: usize) -> Result<Orientation, Error> {
 fn exif_body(jpeg: &[u8]) -> Option<&[u8]> {
     let mut rest = jpeg.get(2..)?;
     loop {
+        // 詰め物の 0xFF を除いた並びを、新しい変数 marked に入れる。以降は rest ではなく marked を読む。
         let marked = without_padding(rest);
         let [0xFF, marker, high, low, ..] = marked else {
             return None;
@@ -127,8 +130,11 @@ fn exif_body(jpeg: &[u8]) -> Option<&[u8]> {
 }
 
 // 区画の前の詰め物の 0xFF（FF FF E1 のように続く）を読み飛ばして、印の 0xFF から始まる並びにする。
+// 戻り値の &[u8] は、引数 bytes の一部を借りたスライス（ライフタイムは省略）。
 fn without_padding(bytes: &[u8]) -> &[u8] {
+    // .take_while(|&&byte| 条件) は、条件が true の間だけ取り出す。|&&byte| は、借りた値の借り（&&u8）から中身を取り出すパターン。.count() は個数。
     let fills = bytes.iter().take_while(|&&byte| byte == 0xFF).count();
+    // .saturating_sub(1) は、1 引いて、0 より小さくなるときは 0 にする。.unwrap_or_default() は、None のとき既定の値（空のスライス）にする。
     bytes.get(fills.saturating_sub(1)..).unwrap_or_default()
 }
 
@@ -192,6 +198,7 @@ mod tests {
     }
 
     #[test]
+    // 1..=3 は 1 から 3 を含む範囲。bytes.insert(2, 0xFF) は、2 番目の位置に 1 バイト差し込む。assert_eq! の最後の文字列は、失敗したときの説明。
     fn 区画の前に詰め物の_ff_があっても向きを読める() {
         for padding in 1..=3 {
             let mut bytes = with_exif(exif_body(6, false));
@@ -209,6 +216,7 @@ mod tests {
     }
 
     #[test]
+    // body[10..14] は 10 番目から 4 バイトのスライス。.copy_from_slice(&[0xFF; 4]) は、そこへ 0xFF を 4 個上書きする。
     fn 項目の場所が巨大でも落ちずに誤りにする() {
         // 項目の場所（印 6 + バイト順 2 + 42 の 2 = 10 バイト目から 4 バイト）を最大にする。
         let mut body = exif_body(6, false);
