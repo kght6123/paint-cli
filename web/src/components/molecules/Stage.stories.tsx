@@ -1,12 +1,23 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, within } from 'storybook/test';
+// useReducer は、画面に出る値を持つフック。fireEvent は、ホイールのような操作を、決めた値で起こす道具。fn() は、呼ばれた回数と引数を覚えるスパイの関数。
+import { useReducer } from 'react';
+import { expect, fireEvent, fn, userEvent, within } from 'storybook/test';
+import { FIT, zoomReducer } from '../../hooks/zoom.ts';
+import type { ZoomState } from '../../hooks/zoom.ts';
+import { sampleImage } from '../../samples/sample.ts';
 import { Stage } from './Stage.tsx';
 
 // meta・satisfies・args・decorators は、Canvas.stories.tsx で説明済み。args の children は、舞台の中身（見本の <p>）。w-[40rem] は、幅を 40rem にする書き方（[ ] の中が値）、h-72 は高さ 18rem。
 const meta = {
     title: 'molecules/Stage',
     component: Stage,
-    args: { width: 320, height: 200, children: <p className="h-full w-full bg-accent/40">中身</p> },
+    args: {
+        width: 320,
+        height: 200,
+        zoom: FIT,
+        onZoom: fn(),
+        children: <p className="h-full w-full bg-accent/40">中身</p>,
+    },
     decorators: [
         (Story) => (
             <div className="flex h-72 w-[40rem] flex-col bg-stage">
@@ -28,5 +39,54 @@ export const Default: Story = {
 
         await expect(box.width / box.height).toBeCloseTo(1.6, 1);
         await expect(box.height).toBeLessThanOrEqual(288);
+    },
+};
+
+// ZoomDemo は、拡大の状態を useReducer で持つ見本の部品（WipeStage.stories.tsx の Demo と同じ作り）。start は、最初の状態。<img> は、舞台いっぱいに置く見本の絵（absolute inset-0 h-full w-full）。
+function ZoomDemo({ start }: { start: ZoomState }) {
+    const [zoom, dispatch] = useReducer(zoomReducer, start);
+
+    return (
+        <div className="flex h-72 w-[40rem] flex-col bg-stage">
+            <Stage width={320} height={200} zoom={zoom} onZoom={dispatch}>
+                <img alt="見本" src={sampleImage('#3b6fd8', '#e0a23a')} className="absolute inset-0 h-full w-full" />
+            </Stage>
+        </div>
+    );
+}
+
+// fireEvent.wheel(要素, { deltaY: -1500 }) は、ホイールを上に大きく回す。getComputedStyle(要素).imageRendering は、描かれた結果の image-rendering。getByText(/%$/) は、% で終わる文字の要素。getByRole('group', { name: '絵の表示' }) は、表示領域。
+export const Wheel: Story = {
+    name: 'ホイールを上に回すと拡大し、4 倍を超えると画素が見える表示になる',
+    render: () => <ZoomDemo start={FIT} />,
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+        const image = canvas.getByRole('img', { name: '見本' });
+        await expect(getComputedStyle(image).imageRendering).not.toBe('pixelated');
+
+        await fireEvent.wheel(canvas.getByRole('group', { name: '絵の表示' }), { deltaY: -1500 });
+
+        await expect(canvas.getByText(/%$/)).toBeVisible();
+        await expect(getComputedStyle(image).imageRendering).toBe('pixelated');
+    },
+};
+
+// 拡大している状態（scale 2）から始める。userEvent.pointer で、40px 右へドラッグすると、絵の左端が 40px 動く（toBeCloseTo(40, 0) は、40 に近いか）。
+export const Drag: Story = {
+    name: '拡大しているとき、ドラッグした分だけ絵が動く',
+    render: () => <ZoomDemo start={{ fit: false, scale: 2, x: 0, y: 0 }} />,
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+        const image = canvas.getByRole('img', { name: '見本' });
+        const before = image.getBoundingClientRect().left;
+        const view = canvas.getByRole('group', { name: '絵の表示' });
+
+        await userEvent.pointer([
+            { keys: '[MouseLeft>]', target: view, coords: { clientX: 200, clientY: 100 } },
+            { coords: { clientX: 240, clientY: 100 } },
+            { keys: '[/MouseLeft]' },
+        ]);
+
+        await expect(image.getBoundingClientRect().left - before).toBeCloseTo(40, 0);
     },
 };

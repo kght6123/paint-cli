@@ -20,6 +20,9 @@ import type { EventSourceStore } from '../hooks/useEventSource.ts';
 import { CURRENT, imageUrl, latestRevision, viewerReducer } from '../hooks/viewer.ts';
 import type { ProjectInfo, ViewerAction, ViewerState } from '../hooks/viewer.ts';
 import { INITIAL_WIPE, chooseCompare, compareOptions, pictureSize, wipeReducer } from '../hooks/wipe.ts';
+// FIT は画面に合わせた状態、zoomReducer は拡大の reducer。ZoomAction と ZoomState は、その操作と状態の型（hooks/zoom.ts）。
+import { FIT, zoomReducer } from '../hooks/zoom.ts';
+import type { ZoomAction, ZoomState } from '../hooks/zoom.ts';
 import type { WipeAction, WipeState } from '../hooks/wipe.ts';
 
 // 接続の状態の名前を、画面に出す文字に直す表（EventLog.tsx と同じ形。Record<キー, 値> は、キーごとの値のオブジェクト）。
@@ -34,12 +37,16 @@ type Props = {
     resolveImage?: (selected: string, revision: number) => string;
 };
 
+// Zooming は、拡大の状態（zoom）と、操作を渡す関数（onZoom）をまとめた型。ProjectBody が持ち、Canvas と ComparePanel に {...zooming} と、項目ごとに props として渡す。絵の見かたを替えても、拡大は保たれる。
+type Zooming = { zoom: ZoomState; onZoom: Dispatch<ZoomAction> };
+
 // 下の WipeView が受け取る値。ProjectBody が持つ状態（wipe）と dispatch を、子の部品へ props で渡す。
 type WipeViewProps = {
     project: ProjectInfo;
     wipe: WipeState;
     dispatch: Dispatch<WipeAction>;
     diffs: DiffLoader;
+    zooming: Zooming;
     resolveImage: (selected: string, revision: number) => string;
 };
 
@@ -83,7 +90,7 @@ function diffParts({ diffs, from, to }: DiffProps) {
 }
 
 // ワイプで比べる画面。前を選んでいなければ、いちばん新しいチェックポイント（無ければ現在）。選んだ id から、絵の道・名前・大きさを作って ComparePanel に渡す。
-function WipeView({ project, wipe, dispatch, diffs, resolveImage }: WipeViewProps) {
+function WipeView({ project, wipe, dispatch, diffs, zooming, resolveImage }: WipeViewProps) {
     // chooseCompare は、選んだ id が履歴にあるか確かめ、消えていたら外して、前は最新のチェックポイント、後ろは現在に戻す。
     const { before, after } = chooseCompare(wipe, project.checkpoints);
     const options = compareOptions(project.checkpoints);
@@ -102,6 +109,7 @@ function WipeView({ project, wipe, dispatch, diffs, resolveImage }: WipeViewProp
             beforeSize={pictureSize(project, before)}
             afterSize={pictureSize(project, after)}
             ratio={wipe.ratio}
+            {...zooming}
             // {...式} は、オブジェクトの項目（overlay と note）を、props として全部渡す。
             {...diffParts({ diffs, from: before, to: after })}
             // onBefore などの () => dispatch(...) は、選んだ・動かしたとき、reducer に操作を送る、その場で書いた関数。
@@ -119,6 +127,8 @@ function ProjectBody({ store, loader, diffs, resolveImage = imageUrl }: Props) {
     // useReducer(reducer, 最初の状態) は [状態, dispatch] の組。dispatch({ type: 'select', id }) で、見る絵を替える。最初はいまの絵（CURRENT）。
     const [view, dispatch] = useReducer(viewerReducer, { selected: CURRENT });
     const [wipe, wipeDispatch] = useReducer(wipeReducer, INITIAL_WIPE);
+    // 拡大の状態も useReducer で持つ（見る絵や、ワイプの開閉をまたいで、倍率と位置を覚えておく）。
+    const [zoom, zoomDispatch] = useReducer(zoomReducer, FIT);
     // latestRevision(live.items) は、SSE で届いた、いちばん新しい版（まだ無ければ undefined）。useDeferredValue で包むと、新しい版が届いても、読み込みが終わるまで古い画面が残り、読み込み中の表示に戻らない。
     const revision = useDeferredValue(latestRevision(live.items));
     // useSyncExternalStore(subscribe, getSnapshot) は、外の値を読む（EventLog.tsx で説明済み）。ここでは、loader が失敗を捨てて「読み直してよい」と知らせたとき、この部品を描き直すために使う（useEffect は使えない）。返す値（版の番号）は使わない。呼ぶのは、描き直しのきっかけを受け取るためだけで、読み直すかどうかは、次の描き直しで loader.load が決める（捨てた失敗は、新しい Promise で読み直す）。
@@ -150,6 +160,7 @@ function ProjectBody({ store, loader, diffs, resolveImage = imageUrl }: Props) {
             wipe={wipe}
             wipeDispatch={wipeDispatch}
             diffs={diffs}
+            zooming={{ zoom, onZoom: zoomDispatch }}
             resolveImage={resolveImage}
         />
     );
@@ -163,11 +174,12 @@ type ViewProps = {
     wipe: WipeState;
     wipeDispatch: Dispatch<WipeAction>;
     diffs: DiffLoader;
+    zooming: Zooming;
     resolveImage: (selected: string, revision: number) => string;
 };
 
 // 読み込めたプロジェクトの画面。見る絵と、ワイプの状態は、読み込みの失敗をまたいで覚えておくため、ProjectBody が持ち、ここへ渡す。
-function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, diffs, resolveImage }: ViewProps) {
+function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, diffs, zooming, resolveImage }: ViewProps) {
     // find((entry) => 条件) は、条件に合う最初のチェックポイント（無ければ undefined）。undefined なら、いまの絵を見ている。
     const checkpoint = project.checkpoints.find((entry) => entry.id === view.selected);
     // `${a || b}...` の || は、a が空の文字なら b。名前が空なら id を出す。
@@ -184,9 +196,9 @@ function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, diff
         </Button>
     );
     // 開いているときは、絵の代わりにワイプの画面を canvas の場所に置く（下の canvas={wipe.open ? wipeView : canvas}）。actions={toggle} は、上の帯にボタンを置く。
-    const wipeView = (
-        <WipeView project={project} wipe={wipe} dispatch={wipeDispatch} diffs={diffs} resolveImage={resolveImage} />
-    );
+    // wipeProps は、WipeView に渡す値をまとめたオブジェクト。{...wipeProps} は、その項目を props として全部渡す。dispatch: wipeDispatch は、項目名を付け替えて入れる。
+    const wipeProps = { project, wipe, dispatch: wipeDispatch, diffs, zooming, resolveImage };
+    const wipeView = <WipeView {...wipeProps} />;
     // JSX は変数に入れて、あとで渡せる。checkpoint?.width ?? project.width は、「チェックポイントがあればその幅、無ければ（いまの絵なら）プロジェクトの幅」（?. は、無ければ undefined、?? は、undefined のときの代わり）。絵の道は resolveImage(見る絵, 版) で作る。
     const canvas = (
         <Canvas
@@ -194,6 +206,7 @@ function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, diff
             width={checkpoint?.width ?? project.width}
             height={checkpoint?.height ?? project.height}
             label={label}
+            {...zooming}
         />
     );
     // onSelect={(id) => dispatch({ type: 'select', id })} は、履歴の行を選んだとき、見る絵を替える操作を reducer に送る、その場で書いた関数。

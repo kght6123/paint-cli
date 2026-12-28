@@ -398,3 +398,21 @@ export const WithCurrent: Story = {
         await expect(canvas.queryByRole('img', { name: '変更範囲' })).toBeNull();
     },
 };
+
+// 等倍のボタンを押すと、倍率が 100% になる。ワイプで比べる画面に替えても、同じ 100% が出る（拡大の状態は ProjectBody が持つ）。
+export const Zoom: Story = {
+    name: '等倍にすると倍率を出し、ワイプで比べても拡大が保たれる',
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.open();
+        fixture.notify(5);
+        await userEvent.click(await canvas.findByRole('button', { name: '等倍' }));
+        await expect(canvas.getByText('100%')).toBeVisible();
+
+        await userEvent.click(canvas.getByRole('button', { name: 'ワイプで比べる' }));
+        await expect(await canvas.findByRole('img', { name: '後: 現在' })).toBeVisible();
+        await expect(canvas.getByText('100%')).toBeVisible();
+    },
+};

@@ -2,6 +2,8 @@
 // ReactNode は、JSX の中に置けるもの全部の型。
 import type { ReactNode } from 'react';
 import { canvasOf, type Size } from '../../hooks/stage.ts';
+// ZoomAction と ZoomState は、拡大の操作と状態の型（hooks/zoom.ts）。
+import type { ZoomAction, ZoomState } from '../../hooks/zoom.ts';
 import type { CompareOption } from '../../hooks/wipe.ts';
 import { CheckpointSelect } from '../molecules/CheckpointSelect.tsx';
 import { WipeStage } from './WipeStage.tsx';
@@ -22,6 +24,9 @@ type Props = {
     onAfter: (id: string) => void;
     onRatio: (ratio: number) => void;
     // overlay は絵の上に重ねる枠（WipeStage に渡す）、note は絵の下に出す説明。どちらも書かなくてもよい。
+    // zoom と onZoom は、拡大の状態と操作。そのまま WipeStage（と、その中の Stage）に渡す。
+    zoom: ZoomState;
+    onZoom: (action: ZoomAction) => void;
     overlay?: ReactNode;
     note?: ReactNode;
 };

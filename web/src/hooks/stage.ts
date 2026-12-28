@@ -1,5 +1,7 @@
 // CSSProperties は、style に渡せる CSS の項目の型。import type は、型だけを読む（実行時には消える）。
 import type { CSSProperties } from 'react';
+// ZoomState は拡大の状態（zoom.ts）。
+import type { ZoomState } from './zoom.ts';
 
 /** 絵の大きさ（画素） */
 export type Size = { readonly width: number; readonly height: number };
@@ -28,5 +30,16 @@ export function layerStyle(size: Size, canvas: Size): CSSProperties {
         top: 0,
         width: `${(size.width / canvas.width) * 100}%`,
         height: `${(size.height / canvas.height) * 100}%`,
+    };
+}
+
+// 舞台の大きさと位置を、拡大の状態から決める。画面に合わせているときは fitStyle。拡大しているときは、大きさを 絵の大きさ × 倍率（数だけ書くと px）にして、真ん中（left 50% と top 50%）から、自分の大きさの半分と、移動した分だけずらす（translate(calc(-50% + 10px), ...)。-50% は自分の幅・高さの半分だけ戻す）。
+export function stageStyle(width: number, height: number, zoom: ZoomState): CSSProperties {
+    if (zoom.fit) return fitStyle(width, height);
+
+    return {
+        width: width * zoom.scale,
+        height: height * zoom.scale,
+        transform: `translate(calc(-50% + ${zoom.x}px), calc(-50% + ${zoom.y}px))`,
     };
 }

@@ -1,6 +1,8 @@
 // useWipeDrag は、つまみの操作（hooks/useWipeDrag.ts）。organisms は、下の段の molecules（Stage）と hooks を読める。
 // ReactNode は、JSX の中に置けるもの全部の型（ViewerLayout.tsx で説明済み）。
 import type { ReactNode } from 'react';
+// ZoomAction と ZoomState は、拡大の操作と状態の型（hooks/zoom.ts）。
+import type { ZoomAction, ZoomState } from '../../hooks/zoom.ts';
 import type { Size } from '../../hooks/stage.ts';
 import { canvasOf, layerStyle } from '../../hooks/stage.ts';
 import { useWipeDrag } from '../../hooks/useWipeDrag.ts';
@@ -18,6 +20,9 @@ type Props = {
     ratio: number;
     onRatio: (ratio: number) => void;
     // overlay は、絵の上に重ねるもの（変更範囲の枠など）。書かなくてもよい（?）。
+    // zoom と onZoom は、拡大の状態と、操作を渡す関数（Stage に渡す）。拡大しても、境目は絵に対する割合（%）なので、同じ位置に残る。
+    zoom: ZoomState;
+    onZoom: (action: ZoomAction) => void;
     overlay?: ReactNode;
 };
 
@@ -42,13 +47,15 @@ export function WipeStage({
     afterSize,
     ratio,
     onRatio,
+    zoom,
+    onZoom,
     overlay = null,
 }: Props) {
     const drag = useWipeDrag(ratio, onRatio);
     const canvas = canvasOf(beforeSize, afterSize);
 
     return (
-        <Stage width={canvas.width} height={canvas.height}>
+        <Stage width={canvas.width} height={canvas.height} zoom={zoom} onZoom={onZoom}>
             <img src={afterSrc} alt={afterLabel} className={IMAGE} style={layerStyle(afterSize, canvas)} />
             <div
                 className="pointer-events-none absolute inset-0"

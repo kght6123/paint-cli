@@ -13,6 +13,8 @@ export function useWipeDrag(ratio: number, onRatio: (ratio: number) => void) {
     // 押したとき。event.currentTarget は、操作を受けた要素（つまみ）。getBoundingClientRect() は、画面上の位置と大きさ（left は左端、width は幅）。ずれ = ポインターの位置 - つまみの中心。
     // setPointerCapture(id) は、ポインターがつまみの外へ出ても、動きをつまみが受け続けるようにする。
     function begin(event: PointerEvent<HTMLDivElement>) {
+        // stopPropagation() は、この操作を外の箱（Stage のドラッグで移動）に伝えない。つまみをつかんだとき、絵まで動かないようにする。
+        event.stopPropagation();
         const box = event.currentTarget.getBoundingClientRect();
         grab.current = event.clientX - (box.left + box.width / 2);
         event.currentTarget.setPointerCapture(event.pointerId);

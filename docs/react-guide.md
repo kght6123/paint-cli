@@ -49,6 +49,12 @@
 
 30. **（V2 修正 2 回目: やり尽くしたあとの読み直し）web/src/hooks/diffLoader.ts の `gaveUp` と `peek`、そのテスト:** 3 回の読み直しをやり尽くした組は、`gaveUp`（`Map<キー, 時刻>`）に、`Date.now()` を入れて覚える。次に見た（`peek` した）とき、やり尽くしてから `retryMs` の 8 倍たっていれば、回数を 0 に戻して読み直す。見るたびには読み直さない（描き直しのたびに叩く無限ループにしない）。4xx と、形が違う答えは `gaveUp` に入れないので、読み直さない。`results.set(key, results.get(key))` は、あれば同じ値のまま、無ければ `undefined`（取得中）を入れる書き方。読み直す間も、失敗の結果は残る（ちらつかない）。テストは `vi.useFakeTimers()` で時間を進める（`advanceTimersByTimeAsync`）。
 
+31. **（V3: 拡大確認）web/src/hooks/zoom.ts、stage.ts の `stageStyle`、useZoomGestures.ts、web/src/components/molecules/ZoomControls.tsx と Stage.tsx、organisms/Canvas.tsx・WipeStage.tsx・ComparePanel.tsx、web/src/pages/ProjectPage.tsx の `zooming`、それぞれのストーリーとテスト:** 拡大の状態（`fit` と、`scale`・`x`・`y`）を reducer で持つ（`Math.min`・`Math.exp`、`switch` と `case`、倍率が変わらなければ同じ `state` を返す）。カーソルの下の点を動かさない計算（`x = px - (px - x) × 新倍率 ÷ 元の倍率`）。`useRef<HTMLDivElement>(null)` と `ref={view}`（要素を測る入れ物）、`useRef` に前回のポインター位置、`WheelEvent` と `PointerEvent`、`setPointerCapture`、`event.stopPropagation()`（外の操作に伝えない）、`a ?? b`。`style` は、拡大のようにドラッグ・ホイールで変わる値（大きさ・`transform: translate(calc(-50% + 10px), ...)`）。Tailwind は `overflow-hidden`・`touch-none`・`left-1/2 top-1/2`・`bg-panel/90`・`[image-rendering:pixelated]`（`image-rendering` は子の絵に受け継がれる）。ストーリーは `fireEvent.wheel`、`getComputedStyle(要素).imageRendering`、`getByRole('group', { name })`、`toBeCloseTo`。倍率ボタンの文字は記号（＋ と －）なので、`aria-label` で名前を付ける。
+
+32. **（V3 修正 1 回目: 小さい絵の拡大とホイール）web/src/hooks/zoom.ts の `zoomReducer` の下限と `wheelFactor`、web/src/hooks/useZoomGestures.ts の `wheel`、web/src/components/templates/ViewerLayout.tsx、web/src/pages/ProjectPage.tsx の `wipeProps`:** 倍率の下限は `Math.min(fit, 1)`（画面に合わせた倍率と、等倍の小さいほう）。小さい絵は、画面に合わせた倍率が 1 より大きいので、等倍から拡大・縮小しても、画面に合わせた状態に戻らない。`[1, 16, 400][deltaMode] ?? 1` は、配列を番号で引き、範囲外（`undefined`）なら 1（ホイールの単位が、画素・行・ページのどれでも、画素に換算する）。React の `onWheel` は passive で `preventDefault` が呼べないので、外側の `ViewerLayout` を `overflow-hidden`（はみ出しを隠し、スクロールさせない）にして、ホイールでページが動かないようにした。`{...wipeProps}` は、まとめた値のオブジェクトを props として全部渡す書き方（`dispatch: wipeDispatch` は項目名の付け替え）。
+
+33. **（V3 修正 2 回目: 小さい絵を縮めたとき）web/src/hooks/zoom.ts の `zoomReducer` と、そのテスト:** 倍率の下限は `Math.min(fit, 1)`（画面に合わせた倍率と 1 の小さいほう）で、`Math.max(下限, ...)` で、下限より小さくしない。大きい絵（`fit` が 1 以下）は、下限まで縮めたら画面に合わせた状態（`FIT`）に戻る。小さい絵（`fit` が 1 より大きい）は、`FIT` に戻すと、縮めたのに大きくなって跳ぶので、下限の等倍（1）で止める（下限のままなら、同じ `state` を返す）。テストは、`for` で縮め続け、縮めるたびに、見える大きさが元以下なことを `every` で確かめる。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
