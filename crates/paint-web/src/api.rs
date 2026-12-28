@@ -347,6 +347,35 @@ mod tests {
     }
 
     #[test]
+    fn 大文字の_current_は現在ではなく_存在しない_id_として_404() {
+        for (path, query) in [
+            ("/api/diff", "from=cp-0001&to=Current"),
+            ("/api/diff", "from=CURRENT&to=cp-0001"),
+            ("/api/diff-image", "from=cp-0001&to=Current&kind=after"),
+        ] {
+            let response = handle(&get(path, query), &open, &FakeCodec, &events());
+
+            assert_eq!(response.status, 404, "{path}?{query}");
+            assert_eq!(body(&response)["error"]["kind"], "not_found");
+        }
+    }
+
+    #[test]
+    fn 末尾に空白の付いた_current_は文字の検査で_400() {
+        for (path, query) in [
+            ("/api/diff", "from=cp-0001&to=current%20"),
+            ("/api/diff", "from=cp-0001&to=current+"),
+            ("/api/diff", "from=cp-0001&to=current "),
+            ("/api/diff-image", "from=current%20&to=cp-0001&kind=before"),
+        ] {
+            let response = handle(&get(path, query), &open, &FakeCodec, &events());
+
+            assert_eq!(response.status, 400, "{path}?{query}");
+            assert_eq!(body(&response)["error"]["kind"], "invalid_input");
+        }
+    }
+
+    #[test]
     fn diff_image_は種類ごとの比較画像を返し_おかしな種類は_400() {
         for kind in ["before", "after", "absdiff", "bbox"] {
             let response = handle(
