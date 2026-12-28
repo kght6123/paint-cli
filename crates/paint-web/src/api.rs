@@ -30,7 +30,7 @@ pub fn handle<R: ProjectReader>(
     // match は、値の形ごとに分ける。結果はどの腕も Result<Response, Error>。_ は、残り全部（知らない道は 404）。
     let answered = match request.path.as_str() {
         // /api/events は、イベントの流れ（SSE）の返事。Ok(...) は、成功の返事。流すのは、返事を書いたあと、接続ごとのスレッドの中（events.rs）。
-        "/api/events" => Ok(stream(events)),
+        "/api/events" => stream(events),
         "/api/project" => project(open),
         "/api/image" => image(request, open, codec),
         "/api/diff" => diff(request, open, codec),

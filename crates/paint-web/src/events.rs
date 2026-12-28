@@ -1,6 +1,7 @@
 // GET /api/events: SSE（Server-Sent Events）。project.json が変わるたびに、event: project と data: {"project_revision": N} を流す。
 // 変更の監視は、paint-usecase の約束（ProjectWatcher）で受け取る。実装（更新時刻のポーリング）は paint-infra にあり、paint-cli が渡す。
 use crate::http::{Response, Stream};
+use paint_usecase::error::Error;
 use paint_usecase::watch::{ProjectWatcher, Stamp};
 // json! は、JSON を書いた形のまま作るマクロ（http.rs で説明済み）。
 use serde_json::json;
@@ -47,11 +48,14 @@ impl Events {
 }
 
 impl Follower {
-    // 接続した時点の目印と版を覚えて、最初のイベント（いまの版）を送る。目印を先に取るので、間に起きた変更は、次の確認で見つかる。
+    // 受け取った目印と版を覚えて、最初のイベント（いまの版）を送る。目印を先に取るので、間に起きた変更は、次の確認で見つかる。
     // Option<Self> を返す。? は Option でも使える（None ならその場で None を返す）。.ok()? は、Result を Option にして、失敗ならそのまま None にする。
-    fn start(events: &Events, stream: &mut Stream<'_>) -> Option<Self> {
-        let stamp = events.watcher.stamp().ok()?;
-        let revision = events.watcher.revision().ok()?;
+    fn start(
+        events: &Events,
+        stamp: Stamp,
+        revision: u64,
+        stream: &mut Stream<'_>,
+    ) -> Option<Self> {
         // \n は改行。SSE は、空行（\n\n）がイベントの区切り。retry: 2000 は、切れたときに 2 秒後に再接続する、という知らせ。
         let first = format!("retry: 2000\n\n{}", project_event(revision));
         stream.send(&first).ok()?;
@@ -104,19 +108,26 @@ impl Follower {
     }
 }
 
-/// イベントの流れの返事を作る。流すのは、接続ごとのスレッドの中（返事を書いたあと）。
-#[must_use]
-// Response::events(Box::new(move |stream| { ... })) は、返事を作る。Box::new(...) は、クロージャを箱に入れる。move は、外の変数（events）の持ち主をクロージャの中に移す（スレッドの中で後から動かすので、借りたままにできない）。
-pub fn stream(events: &Events) -> Response {
+/// イベントの流れの返事を作る。最初の目印と版は、返事を書く前に読む（読めなければ、見出しを書かずに失敗を返す）。流すのは、接続ごとのスレッドの中（返事を書いたあと）。
+/// # Errors
+/// project.json が無い・読めない・壊れているとき（呼ぶ側が 404・500 などの JSON にする）。
+// Result<Response, Error> は、成功なら返事、失敗なら usecase の Error。
+pub fn stream(events: &Events) -> Result<Response, Error> {
+    // ? は、失敗ならその場で Err を返す。ここで失敗すれば、200 の見出しは書かれない。
+    let stamp = events.watcher.stamp()?;
+    let revision = events.watcher.revision()?;
     let events = events.clone();
 
-    Response::events(Box::new(move |stream: &mut Stream<'_>| {
-        let Some(mut follower) = Follower::start(&events, stream) else {
-            return;
-        };
-        // {} の中は空。条件（まだ開いている、かつ 1 回ぶん続けられた）が true の間、繰り返す。切断か、止める指示か、書き込みの失敗で抜ける。
-        while stream.is_open() && follower.step(stream) {}
-    }))
+    // Response::events(Box::new(move |stream| { ... })) は、返事を作る。Box::new(...) は、クロージャを箱に入れる。move は、外の変数（events・stamp・revision）の持ち主をクロージャの中に移す（スレッドの中で後から動かすので、借りたままにできない）。
+    Ok(Response::events(Box::new(
+        move |stream: &mut Stream<'_>| {
+            let Some(mut follower) = Follower::start(&events, stamp, revision, stream) else {
+                return;
+            };
+            // {} の中は空。条件（まだ開いている、かつ 1 回ぶん続けられた）が true の間、繰り返す。切断か、止める指示か、書き込みの失敗で抜ける。
+            while stream.is_open() && follower.step(stream) {}
+        },
+    )))
 }
 
 // イベント 1 つ分の文字。
@@ -132,10 +143,12 @@ fn project_event(revision: u64) -> String {
 mod tests {
     // テストでは、上の部分を super から使う。
     use super::Events;
+    use crate::api::handle;
     use crate::app::handler;
     use crate::server::{Config, MAX_STREAMS, Server, Stopper};
-    use crate::testing::{FakeCodec, FakeWatcher, MemorySource};
+    use crate::testing::{FakeCodec, FakeWatcher, MemorySource, get};
     use paint_usecase::error::Error;
+    use paint_usecase::watch::{ProjectWatcher, Stamp};
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::Arc;
@@ -204,6 +217,29 @@ mod tests {
             if let Some(join) = self.join.take() {
                 let _ = join.join();
             }
+        }
+    }
+
+    // 目印も版も読めない偽物の監視（project.json が壊れている、など）。
+    struct Broken;
+
+    impl ProjectWatcher for Broken {
+        fn revision(&self) -> Result<u64, Error> {
+            Err(Error::Internal(
+                "/secret/project.json が読めない".to_string(),
+            ))
+        }
+
+        fn stamp(&self) -> Result<Stamp, Error> {
+            Err(Error::Internal(
+                "/secret/project.json が読めない".to_string(),
+            ))
+        }
+
+        fn wait(&self, _since: Stamp, _timeout: Duration) -> Result<Stamp, Error> {
+            Err(Error::Internal(
+                "/secret/project.json が読めない".to_string(),
+            ))
         }
     }
 
@@ -341,5 +377,20 @@ mod tests {
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(text.contains("Content-Length: 0\r\n"));
         assert!(text.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    // 最初の目印と版を読めないときは、200 の見出しだけ送って黙るのではなく、見出しを書く前に 500 の JSON を返す（内部の事情は出さない）。
+    fn 最初の目印か版が読めなければ_500_の_json_で流れを始めない() {
+        let events = Events::new(Arc::new(Broken));
+        let open = || Ok::<MemorySource, Error>(MemorySource::sample());
+
+        let response = handle(&get("/api/events", ""), &open, &FakeCodec, &events);
+
+        let value: serde_json::Value = serde_json::from_slice(&response.body).expect("本文は JSON");
+        assert_eq!(response.status, 500);
+        assert_eq!(response.content_type, "application/json; charset=utf-8");
+        assert_eq!(value["error"]["kind"], "internal");
+        assert!(!String::from_utf8_lossy(&response.body).contains("secret"));
     }
 }
