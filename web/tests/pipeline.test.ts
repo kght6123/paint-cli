@@ -84,7 +84,7 @@ describe('check.sh と CI の組み込み', () => {
     const script = readFileSync(join(REPO, 'check.sh'), 'utf8');
     const stages = [...script.matchAll(/^step "(.*)"$/gm)].map((match) => match[1] ?? '');
 
-    test('順番は 書式 → 画面のビルド → 静的解析 → 自作チェック → ユニット で、web の段が入っている', () => {
+    test('順番は 書式 → 画面のビルド → 静的解析 → 自作チェック → ユニット → ゴールデン画像 で、web の段が入っている', () => {
         const heads = stages.map((stage) => stage.slice(0, stage.indexOf('（')));
         expect(heads).toEqual([
             '書式',
@@ -96,6 +96,7 @@ describe('check.sh と CI の組み込み', () => {
             '自作チェック',
             'ユニットテスト',
             'ユニットテスト',
+            'ゴールデン画像',
         ]);
         expect(stages.filter((stage) => stage.includes('web'))).toHaveLength(5);
     });
