@@ -51,7 +51,7 @@ pub fn region_add(
     // 新しい範囲。id は r の後ろに、いまの番号を付ける。
     let region = Region {
         feather: request.feather,
-        id: format!("r{}", project.next_region),
+        id: region_id(project.next_region),
         polygon: request.polygon.clone(),
     };
     // 結果に入れる id と、ログの行に渡す複製。クロージャが、それぞれ持ち去って使う。
@@ -94,6 +94,11 @@ pub fn region_preview(
 
     // 最後の式が、戻り値。
     plan(&project, request)
+}
+
+// 範囲の id の形（r の後ろに番号）。apply が、指定された id と比べるのにも使う。
+pub(crate) fn region_id(number: u64) -> String {
+    format!("r{number}")
 }
 
 // 版を確かめてから、bbox とタイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
