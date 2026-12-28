@@ -252,6 +252,30 @@ fn コメントと空行とテストとドキュメントは大きさに数え�
     assert!(report.failed.is_empty());
 }
 
+#[test]
+// web/ の TypeScript の // の行と、web/tests/ は、400行ずつ足しても数えない。コードの行は数える。
+fn ts_の_コメント行と_web_の_tests_は大きさに数えない() {
+    let ts_comments = lines(400, "// 説明");
+    let comment_repo = TempRepo::new(
+        "ts-comments",
+        &[("a.txt", "1\n")],
+        &[
+            ("web/src/a.ts", &ts_comments),
+            ("web/src/b.tsx", &ts_comments),
+            ("web/checks/c.mts", &ts_comments),
+            ("web/tests/big.test.ts", &lines(400, "const x = 1;")),
+        ],
+    );
+    let code_repo = TempRepo::new(
+        "ts-code",
+        &[("a.txt", "1\n")],
+        &[("web/src/a.ts", &lines(301, "const x = 1;"))],
+    );
+
+    assert!(run(&comment_repo, &[]).failed.is_empty());
+    assert_eq!(labels_of(&run(&code_repo, &[])), ["allow-large-pr"]);
+}
+
 // 追加の .rs の中身 head を、a.txt だけの base に足した PR を検査して、赤の印（ラベル）の並びを返す。
 fn size_labels(label: &str, head: &str) -> Vec<&'static str> {
     let repo = TempRepo::new(label, &[("a.txt", "1\n")], &[("src/a.rs", head)]);

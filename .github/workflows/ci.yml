@@ -37,5 +37,13 @@ jobs:
           [ -n "$version" ] || { echo "rust-toolchain.toml の channel を読めません" >&2; exit 1; }
           rustup toolchain install "$version" --profile minimal -c clippy,rustfmt --no-self-update
           rustup default "$version"
+      # Node は web/mise.toml の版（24）にそろえる。setup-node も、コミットの SHA で固定している（末尾の v4.4.0 は、その SHA のタグ。gh api で確かめた）。
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      # npm ci は、package-lock.json のとおりに入れる。--ignore-scripts は、ライブラリの install スクリプトを動かさない。
+      - name: web のライブラリを入れる
+        working-directory: web
+        run: npm ci --ignore-scripts
       - name: check.sh
         run: ./check.sh
