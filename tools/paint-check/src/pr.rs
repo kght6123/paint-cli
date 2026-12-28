@@ -1,9 +1,11 @@
 use crate::names::is_test_fn;
 // BTreeSet は、重複しない値を、並べ替えて持つ集まり。2つの集まりの差（difference）を取れる。
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 // Command は、外のプログラム（ここでは git）を動かす。paint-check は検査ツールなので、git を呼んでよい（domain ではない）。
+// use A as B は、読み込んだ名前を別の名前で呼ぶ書き方。toml の Value と同じ名前なので、serde_json の Value は Json と呼ぶ。
+use serde_json::Value as Json;
 use std::process::Command;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -28,6 +30,24 @@ const WEB_CONFIG_DIRS: [&str; 4] = [
     "web/tests/violations/",
 ];
 // &str は、文字の借り（直接書いた文字は、プログラムの最後まで生きる）。
+// web/package.json の道。scripts の変更は設定、dependencies と devDependencies の増加は新しい依存として見る。
+const WEB_PACKAGE_JSON: &str = "web/package.json";
+// web/package.json で、変えると設定として数える項目（scripts のほか、動かし方や入口を決めるもの）。
+// [&str; 8] は、文字の借りを 8 つ並べた配列の型。
+const PACKAGE_CONFIG_FIELDS: [&str; 8] = [
+    "scripts",
+    "workspaces",
+    "packageManager",
+    "engines",
+    "type",
+    "exports",
+    "main",
+    "bin",
+];
+// web/package.json で、パッケージの名前を書く項目（dependencies と devDependencies は、名前だけで出す）。値の表は peer・optional・overrides、名前の並びは bundle の 2 つの綴り。
+const PACKAGE_DEPENDENCY_TABLES: [&str; 3] =
+    ["peerDependencies", "optionalDependencies", "overrides"];
+const PACKAGE_BUNDLE_LISTS: [&str; 2] = ["bundleDependencies", "bundledDependencies"];
 // web/tests/ のうち、検査そのもの（見本の読み込み・自作の検査・check.sh の段）を確かめるテストと、その道具（tree.ts）も設定。弱めると検査が緩むため。ふつうのテスト（zoom.test.ts など）は設定ではない。
 const WEB_CHECK_TESTS: [&str; 5] = [
     "web/tests/lint-violations.test.ts",
@@ -289,13 +309,16 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
             (
                 guarded_part(&manifest(git, &git.base, path)?)
                     != guarded_part(&manifest(git, "HEAD", path)?),
-                "[lints]・[patch]・[replace]・[profile]",
+                "[lints]・[patch]・[replace]・[profile]".to_string(),
             )
+        } else if path == WEB_PACKAGE_JSON {
+            let fields = package_config_changes(git)?;
+            (!fields.is_empty(), fields.join("、"))
         } else if path == "acceptance.json" {
             (
                 criteria_lines(&git.show(&git.base, path)?)
                     != criteria_lines(&git.show("HEAD", path)?),
-                "passes 以外",
+                "passes 以外".to_string(),
             )
         } else {
             continue;
@@ -334,20 +357,161 @@ fn test_count_finding(git: &Git) -> io::Result<Option<Finding>> {
     }))
 }
 
-// 新しい依存を足していないか。Cargo.toml が変わっていなければ、調べずに None。
-// difference は、after にあって before に無い名前。
+// 新しい依存を足していないか。Cargo.toml と web/package.json が変わっていなければ、調べずに None。
+// difference は、after にあって before に無い名前。Cargo の依存の名前と npm の依存の名前は別の表で数える（同じ名前でも別のもの）。
 fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> {
-    if !changed.iter().any(|path| is_cargo_toml(path)) {
-        return Ok(None);
+    // Vec<String> は、文字の並び。added.extend(...) は、別の並びの要素を後ろに全部足す。.cloned() は、借りている要素を複製して持ち主のある値にする。
+    let mut added: Vec<String> = Vec::new();
+
+    if changed.iter().any(|path| is_cargo_toml(path)) {
+        let before = dependency_names(git, &git.base)?;
+        let after = dependency_names(git, "HEAD")?;
+        added.extend(after.difference(&before).cloned());
     }
-    let before = dependency_names(git, &git.base)?;
-    let after = dependency_names(git, "HEAD")?;
-    let added: Vec<&str> = after.difference(&before).map(String::as_str).collect();
+    if changed.iter().any(|path| path == WEB_PACKAGE_JSON) {
+        // ? は、失敗（JSON として読めない、git が失敗）ならここで関数を終えて、その Err を返す。
+        added.extend(npm_added(git)?);
+    }
 
     Ok((!added.is_empty()).then(|| Finding {
         message: format!("新しい依存を足しています: {}", added.join("、")),
         label: "allow-new-dependency",
     }))
+}
+
+// web/package.json で、設定として数える項目（PACKAGE_CONFIG_FIELDS）のうち、base と HEAD で中身が違うもの。
+// into_iter() は、配列の要素を 1 つずつ（持ち主ごと）取り出す。filter(|field| ...) は、条件が真のものだけ残す。before.get(field) は JSON の項目（無ければ None）で、!= は中身の比べ（書式や並び順は、読んだ時点でそろう）。collect() で Vec にまとめる。
+fn package_config_changes(git: &Git) -> io::Result<Vec<&'static str>> {
+    let before = package_json(git, &git.base)?;
+    let after = package_json(git, "HEAD")?;
+
+    Ok(PACKAGE_CONFIG_FIELDS
+        .into_iter()
+        .filter(|field| before.get(field) != after.get(field))
+        .collect())
+}
+
+// web/package.json に、新しい依存が増えたか。増えたものを「web/package.json の 名前」の形で返す。新しい依存は、base に無かった名前（dependencies・devDependencies・peerDependencies・optionalDependencies・overrides・bundleDependencies）と、すでにある名前に増えた版のうち、semver の範囲でないもの（別のパッケージ・git・ファイル・URL など）。同じ名前を dependencies と devDependencies の両方に書けるので、名前ごとに版を全部持って比べる（表の間で、同じ版のまま名前を移すだけなら、版の集まりは変わらない）。
+fn npm_added(git: &Git) -> io::Result<Vec<String>> {
+    let before = npm_entries(&package_json(git, &git.base)?);
+    let after = npm_entries(&package_json(git, "HEAD")?);
+
+    Ok(after
+        .iter()
+        .filter_map(|(name, specs)| {
+            // let Some(old) = 式 else { ... } は、Some のときだけ中身を old に取り出し、None（base に無い名前）なら else の中で抜ける（let-else）。return Some(...) は、このクロージャの結果が「新しい依存」。
+            let Some(old) = before.get(name) else {
+                return Some(format!("{WEB_PACKAGE_JSON} の {name}"));
+            };
+            // specs.difference(old) は、増えた版（HEAD にあって base に無い版）。.map(String::as_str) は、文字を借りに変える。.filter(|spec| !is_semver_range(spec)) は、semver の範囲でないものだけ残す。
+            let odd: Vec<&str> = specs
+                .difference(old)
+                .map(String::as_str)
+                .filter(|spec| !is_semver_range(spec))
+                .collect();
+
+            // (条件).then(|| 値) は、条件が真のときだけ Some(値)。odd.join("、") は、文字を「、」でつなぐ。
+            (!odd.is_empty()).then(|| format!("{WEB_PACKAGE_JSON} の {name}（{}）", odd.join("、")))
+        })
+        .collect())
+}
+
+// 版の書き方が、semver の範囲（^1.2.3、~1.2、>=1 <2、*、latest など）か。前後の空白は取り除いて見る。semver の範囲には : も / も出てこないので、どちらかを含めば、別のパッケージ・git・ファイル・URL・owner/repo など（npm:・jsr:・portal:・patch:・catalog:・git+・file:・http: など、知らない始まりも）で、範囲ではない。
+fn is_semver_range(spec: &str) -> bool {
+    // trim() は、前後の空白（タブや改行も）を除いた借り。contains(':') は、その文字を含むか。
+    let trimmed = spec.trim();
+
+    !trimmed.contains(':') && !trimmed.contains('/')
+}
+
+// package.json（JSON の値）の依存の表を、（表示する名前, 版の書き方の集まり）の表にする。dependencies と devDependencies は名前だけ、ほかは「表の名前 の 名前」。bundle の並びは、版が無いので空の文字。
+// （修正）値は、版の書き方の BTreeSet（同じ名前の版を全部持つ。dependencies と devDependencies の同じ名前が、あとの表で上書きされない）。BTreeMap<キー, 値> は、キーの順に並ぶ表。&mut entries は、書き換えてよい借り方で、関数に渡す。.and_then(Json::as_array) は、配列（[ ]）ならそれを借りる。.into_iter().flatten() は、Option（Some なら 1 つ、None なら 0 個）を並びとして扱う。
+fn npm_entries(package: &Json) -> BTreeMap<String, BTreeSet<String>> {
+    let mut entries = BTreeMap::new();
+
+    for table in ["dependencies", "devDependencies"] {
+        add_entries(&mut entries, "", "", package.get(table));
+    }
+    for table in PACKAGE_DEPENDENCY_TABLES {
+        add_entries(&mut entries, table, "", package.get(table));
+    }
+    for list in PACKAGE_BUNDLE_LISTS {
+        let names = package
+            .get(list)
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str);
+        for name in names {
+            // entries.entry(キー).or_default().insert(値) は、キーの項目（無ければ空の集まりを作って）に、値を足す。同じ値を 2 回足しても 1 つ。
+            entries
+                .entry(entry_name(list, name))
+                .or_default()
+                .insert(String::new());
+        }
+    }
+
+    entries
+}
+
+// 表（JSON のオブジェクト）の項目を、entries に足す。値が入れ子のオブジェクト（overrides の入れ子）なら、「親 > 子」の名前で、中も足す（子の名前が . なら、親の名前のまま）。
+// &mut BTreeMap は、書き換えてよい借り方。value.and_then(Json::as_object).into_iter().flatten() は、オブジェクトなら（キー, 値）の組を 1 つずつ。if ... { } else { } は、値を返す式で、name に入れる。spec.is_object() は、入れ子のオブジェクトか（自分を呼んで、中も足す。再帰）。as_str().map_or_else(|| 文字にする, str::to_string) は、文字ならそのまま、そうでなければ JSON の書き方の文字にする。
+fn add_entries(
+    entries: &mut BTreeMap<String, BTreeSet<String>>,
+    table: &str,
+    parent: &str,
+    value: Option<&Json>,
+) {
+    for (key, spec) in value.and_then(Json::as_object).into_iter().flatten() {
+        let name = if parent.is_empty() || key == "." {
+            if parent.is_empty() {
+                key.clone()
+            } else {
+                parent.to_string()
+            }
+        } else {
+            format!("{parent} > {key}")
+        };
+
+        if spec.is_object() {
+            add_entries(entries, table, &name, Some(spec));
+        } else {
+            let text = spec
+                .as_str()
+                .map_or_else(|| spec.to_string(), str::to_string);
+            entries
+                .entry(entry_name(table, &name))
+                .or_default()
+                .insert(text);
+        }
+    }
+}
+
+// 表示する名前。表の名前が空（dependencies と devDependencies）なら名前だけ。
+// format!("{table} の {name}") は、2 つの変数を埋め込んだ新しい文字を作る。
+fn entry_name(table: &str, name: &str) -> String {
+    if table.is_empty() {
+        name.to_string()
+    } else {
+        format!("{table} の {name}")
+    }
+}
+
+// ある commit の web/package.json を JSON の値に読む。ファイルが無ければ null（何も無い）。JSON として読めなければ、通さず Err にする（manifest と同じ）。
+fn package_json(git: &Git, rev: &str) -> io::Result<Json> {
+    let text = git.show(rev, WEB_PACKAGE_JSON)?;
+
+    // trim() は前後の空白を除く。is_empty() が真なら、ファイルが無い（git.show が空の文字を返す）ので、Json::Null（JSON の null）を返す。Null には get しても何も無い（None）ので、依存も scripts も空として比べられる。
+    if text.trim().is_empty() {
+        return Ok(Json::Null);
+    }
+
+    // serde_json::from_str は、文字を JSON の値に読む（失敗したら Err）。map_err で、読めなかった道（どの commit のどのファイルか）つきの io::Error に変える（manifest と同じ形）。
+    serde_json::from_str(&text).map_err(|error| {
+        io::Error::other(format!(
+            "{rev} の {WEB_PACKAGE_JSON} を JSON として読めません: {error}"
+        ))
+    })
 }
 
 // git が NUL（\0）で区切って出したファイル名の並びを、1つずつの文字にする。-z を付けると、" や日本語を含む名前も引用符で包まれず、そのまま来る。

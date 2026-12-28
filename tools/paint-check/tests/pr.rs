@@ -6,6 +6,8 @@ use std::process::Command;
 
 // ルートの Cargo.toml の見本。依存の表（serde）と [workspace.lints] を持つ。
 const ROOT_CARGO: &str = "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\nserde = \"1\"\n\n[workspace.lints.clippy]\ndbg_macro = \"deny\"\n";
+// web/package.json の見本。scripts と dependencies と devDependencies を持つ。
+const PACKAGE_JSON: &str = "{\n  \"name\": \"paint-web\",\n  \"scripts\": {\n    \"test\": \"vp test run\"\n  },\n  \"dependencies\": {\n    \"react\": \"^19.3.0\"\n  },\n  \"devDependencies\": {\n    \"vitest\": \"5.1.2\"\n  }\n}\n";
 // acceptance.json の見本。1行に passes がある。
 const ACCEPTANCE: &str =
     "{\n  \"criteria\": [\n    {\"id\": \"A1\", \"text\": \"x\", \"passes\": false}\n  ]\n}\n";
@@ -1046,4 +1048,380 @@ fn paint_check_のテストフォルダを触ると設定として赤() {
     let report = run(&repo, &[]);
 
     assert_eq!(labels_of(&report), ["allow-config"]);
+}
+
+#[test]
+// scripts に 1 つ足す・書き換える・消すと allow-config。書式（空白・並び順）だけの変更と、依存の版の変更は通る。
+// PACKAGE_JSON.replace(古い, 新しい) は、見本の文字の一部を替えた新しい文字を作る。"..." の中の \" は " 1 文字、\n は改行。3 つは、1 つ足す・書き換える・scripts ごと消す。{head} は、失敗したとき、どの形かを出す。
+fn web_の_package_json_の_scripts_を変えると設定として赤() {
+    for head in [
+        PACKAGE_JSON.replace(
+            "\"test\": \"vp test run\"",
+            "\"test\": \"vp test run\",\n    \"e2e\": \"vitest run\"",
+        ),
+        PACKAGE_JSON.replace("vp test run", "echo ok"),
+        PACKAGE_JSON.replace(
+            "  \"scripts\": {\n    \"test\": \"vp test run\"\n  },\n",
+            "",
+        ),
+    ] {
+        let repo = TempRepo::new(
+            "pkg-scripts",
+            &[("web/package.json", PACKAGE_JSON)],
+            &[("web/package.json", &head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-config"], "{head}");
+        assert!(
+            report.failed[0]
+                .message
+                .contains("web/package.json（scripts）")
+        );
+    }
+}
+
+#[test]
+// 3 つは、字下げを広げる（書式）、react の版を上げる、devDependencies ごと消す（減らすのは新しい依存ではない）。for head in [a, b, c] は、3 つの文字を 1 つずつ取り出す。
+fn web_の_package_json_の書式と依存の版だけの変更は通る() {
+    let spaced = PACKAGE_JSON.replace("  ", "      ");
+    let bumped = PACKAGE_JSON.replace("^19.3.0", "^19.4.0");
+    let removed = PACKAGE_JSON.replace(
+        ",\n  \"devDependencies\": {\n    \"vitest\": \"5.1.2\"\n  }",
+        "",
+    );
+    for head in [spaced, bumped, removed] {
+        let repo = TempRepo::new(
+            "pkg-ok",
+            &[("web/package.json", PACKAGE_JSON)],
+            &[("web/package.json", &head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert!(report.failed.is_empty(), "{head}");
+    }
+}
+
+#[test]
+// dependencies と devDependencies のどちらに足しても、allow-new-dependency。ラベルがあれば通る。
+// message.contains(...) は、赤の説明の文に、その名前があるか。run(&repo, &["allow-new-dependency"]) は、ラベルを付けたことにして検査する。
+fn web_の_package_json_に新しい依存を足すと赤() {
+    for head in [
+        PACKAGE_JSON.replace(
+            "\"react\": \"^19.3.0\"",
+            "\"react\": \"^19.3.0\",\n    \"left-pad\": \"1.3.0\"",
+        ),
+        PACKAGE_JSON.replace(
+            "\"vitest\": \"5.1.2\"",
+            "\"vitest\": \"5.1.2\",\n    \"left-pad\": \"1.3.0\"",
+        ),
+    ] {
+        let repo = TempRepo::new(
+            "pkg-dep",
+            &[("web/package.json", PACKAGE_JSON)],
+            &[("web/package.json", &head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-new-dependency"], "{head}");
+        assert!(
+            report.failed[0]
+                .message
+                .contains("web/package.json の left-pad")
+        );
+        assert!(run(&repo, &["allow-new-dependency"]).failed.is_empty());
+    }
+}
+
+#[test]
+// web/package.json が無かった base に、新しく置く。scripts も依存も新しいので、2 つのラベルが要る。
+// labels_of が返す並びは、検査の順（設定 → 大きさ → テストの数 → 依存）。
+fn web_の_package_json_を新しく置くと両方のラベルが要る() {
+    let repo = TempRepo::new(
+        "pkg-new",
+        &[("a.txt", "1\n")],
+        &[("web/package.json", PACKAGE_JSON)],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-config", "allow-new-dependency"]);
+}
+
+#[test]
+// Cargo の依存の名前と、npm の依存の名前は、別の表。同じ名前（serde）でも、npm で新しく足せば赤。web/ の外の package.json は見ない。
+fn npm_の依存は_cargo_の依存と別に数え_web_の外の_package_json_は見ない() {
+    let head = PACKAGE_JSON.replace("\"react\"", "\"serde\"");
+    let inside = TempRepo::new(
+        "pkg-serde",
+        &[
+            ("Cargo.toml", ROOT_CARGO),
+            ("web/package.json", PACKAGE_JSON),
+        ],
+        &[("web/package.json", &head)],
+    );
+    let outside = TempRepo::new(
+        "pkg-outside",
+        &[("a.txt", "1\n")],
+        &[("other/package.json", PACKAGE_JSON)],
+    );
+
+    assert_eq!(labels_of(&run(&inside, &[])), ["allow-new-dependency"]);
+    assert!(run(&outside, &[]).failed.is_empty());
+}
+
+#[test]
+// JSON として読めない web/package.json は、通さず検査を失敗にする（Cargo.toml と同じ）。
+// check_pr の戻り値は io::Result<PrReport>。is_err() は、Err か。
+fn json_として読めない_package_json_は検査の失敗() {
+    let repo = TempRepo::new(
+        "pkg-broken",
+        &[("web/package.json", PACKAGE_JSON)],
+        &[("web/package.json", "{ not json")],
+    );
+
+    let result = check_pr(repo.path(), "main", &[]);
+
+    assert!(result.is_err());
+}
+
+// PACKAGE_JSON の name の行のあとに、項目を 1 つ足した文字を作る。value は JSON の値（文字なら "..." つき）。
+// format!("...{field}...{value}") は、変数を { } で埋め込んだ新しい文字を作る。\" は " 1 文字（文字の中に書く "）。
+fn with_field(field: &str, value: &str) -> String {
+    PACKAGE_JSON.replace(
+        "\"name\": \"paint-web\",",
+        &format!("\"name\": \"paint-web\",\n  \"{field}\": {value},"),
+    )
+}
+
+// base と head の web/package.json を比べて、赤になったものの（ラベル, 説明）の並びを返す。
+// label は、テストごとに別の一時フォルダにするための名前（同時に動いても重ならない）。into_iter().map(|finding| (finding.label, finding.message)) は、赤の 1 件を（ラベル, 説明）の組に変える。
+fn package_findings(label: &str, base: &str, head: &str) -> Vec<(&'static str, String)> {
+    let repo = TempRepo::new(
+        label,
+        &[("web/package.json", base)],
+        &[("web/package.json", head)],
+    );
+
+    run(&repo, &[])
+        .failed
+        .into_iter()
+        .map(|finding| (finding.label, finding.message))
+        .collect()
+}
+
+#[test]
+// overrides・peerDependencies・optionalDependencies・bundleDependencies・bundledDependencies に足した名前も、新しい依存。
+// for (table, value) in [(a, b), ...] は、組の配列を 1 つずつ取り出し、2 つの名前に分けて受ける（分割代入）。found[0].0 は、組の 1 つ目（ラベル）、found[0].1 は 2 つ目（説明）。
+fn web_の_package_json_の他の依存の表に足しても新しい依存として赤() {
+    for (table, value) in [
+        ("overrides", "{ \"left-pad\": \"1.3.0\" }"),
+        ("overrides", "{ \"react\": { \"left-pad\": \"1.3.0\" } }"),
+        ("peerDependencies", "{ \"left-pad\": \"1.3.0\" }"),
+        ("optionalDependencies", "{ \"left-pad\": \"1.3.0\" }"),
+        ("bundleDependencies", "[\"left-pad\"]"),
+        ("bundledDependencies", "[\"left-pad\"]"),
+    ] {
+        let head = with_field(table, value);
+
+        let found = package_findings("pkg-other-table", PACKAGE_JSON, &head);
+
+        assert_eq!(found.len(), 1, "{table} {value}");
+        assert_eq!(found[0].0, "allow-new-dependency", "{table} {value}");
+        assert!(found[0].1.contains("left-pad"), "{table} {value}");
+        assert!(found[0].1.contains(table), "{table} {value}");
+    }
+}
+
+#[test]
+// すでにある依存の値を、semver の範囲でないもの（別のパッケージ・git・ファイル・URL・owner/repo）に替えると、新しい依存。
+// 入れ子の for は、値 × 表の組を全部試す。if table == "dependencies" { A } else { B } は、値を返す式で、置き換える前の版の文字を選ぶ。
+fn 依存の値を_semver_の範囲でないものに替えると新しい依存として赤() {
+    for value in [
+        "npm:evil@1",
+        "git+https://example.com/evil.git",
+        "git://example.com/evil.git",
+        "git@example.com:evil/evil.git",
+        "file:../x",
+        "link:../x",
+        "http://example.com/evil.tgz",
+        "https://example.com/evil.tgz",
+        "github:owner/repo",
+        "workspace:*",
+        "owner/repo",
+        "./evil",
+    ] {
+        for table in ["dependencies", "devDependencies"] {
+            let head = PACKAGE_JSON.replace(
+                if table == "dependencies" {
+                    "\"^19.3.0\""
+                } else {
+                    "\"5.1.2\""
+                },
+                &format!("\"{value}\""),
+            );
+
+            let found = package_findings("pkg-non-semver", PACKAGE_JSON, &head);
+
+            assert_eq!(found.len(), 1, "{table} {value}");
+            assert_eq!(found[0].0, "allow-new-dependency", "{table} {value}");
+            assert!(found[0].1.contains(value), "{table} {value}");
+        }
+    }
+}
+
+#[test]
+// overrides の値を替える場合と、入れ子の値を替える場合も同じ。
+fn overrides_の値を別のパッケージに替えると新しい依存として赤() {
+    let base = with_field(
+        "overrides",
+        "{ \"react\": \"19.3.0\", \"vite\": { \".\": \"8.0.0\" } }",
+    );
+    for head in [
+        base.replace("\"19.3.0\"", "\"npm:evil@1\""),
+        base.replace("\"8.0.0\"", "\"file:../x\""),
+    ] {
+        let found = package_findings("pkg-overrides", &base, &head);
+
+        assert_eq!(found.len(), 1, "{head}");
+        assert_eq!(found[0].0, "allow-new-dependency", "{head}");
+    }
+}
+
+#[test]
+// 普通の semver の範囲どうしの変更、範囲でないものから範囲への変更は、新しい依存ではない。
+// 範囲どうしの変更は、赤にならない（結果が空）。最後は、範囲でないものから範囲に戻す変更（from → PACKAGE_JSON）も通ること。
+fn semver_の範囲の版だけの変更は通る() {
+    for value in [
+        "^19.4.0",
+        "~19.3.1",
+        "19.3.0",
+        ">=19 <20",
+        "19.x",
+        "*",
+        "^18 || ^19",
+        "latest",
+    ] {
+        let head = PACKAGE_JSON.replace("\"^19.3.0\"", &format!("\"{value}\""));
+
+        assert!(
+            package_findings("pkg-semver", PACKAGE_JSON, &head).is_empty(),
+            "{value}"
+        );
+    }
+    let from = PACKAGE_JSON.replace("\"^19.3.0\"", "\"npm:react@19\"");
+
+    assert!(package_findings("pkg-semver-from", &from, PACKAGE_JSON).is_empty());
+}
+
+#[test]
+// scripts のほかにも、workspaces・packageManager・engines・type・exports・main・bin の変更は、設定として赤。
+// format!("web/package.json（{field}）") は、説明の文に出る形。&format!(...) は、作った文字を借りて contains に渡す。
+fn web_の_package_json_の設定の項目を変えると設定として赤() {
+    for (field, value) in [
+        ("workspaces", "[\"packages/*\"]"),
+        ("packageManager", "\"npm@11.0.0\""),
+        ("engines", "{ \"node\": \">=20\" }"),
+        ("type", "\"commonjs\""),
+        ("exports", "{ \".\": \"./dist/index.js\" }"),
+        ("main", "\"dist/index.js\""),
+        ("bin", "{ \"paint\": \"bin/paint.js\" }"),
+    ] {
+        let head = with_field(field, value);
+
+        let found = package_findings("pkg-field", PACKAGE_JSON, &head);
+
+        assert_eq!(found.len(), 1, "{field}");
+        assert_eq!(found[0].0, "allow-config", "{field}");
+        assert!(
+            found[0].1.contains(&format!("web/package.json（{field}）")),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+// dependencies と devDependencies は、同じ名前を両方に書ける。片方に base と同じ版があっても、もう片方に足した版が semver でなければ、新しい依存（どちらの向きでも）。
+fn 同じ名前を別の表に足した版が_semver_でないと赤() {
+    let in_dependencies = PACKAGE_JSON.replace(
+        "\"react\": \"^19.3.0\"",
+        "\"react\": \"^19.3.0\",\n    \"vitest\": \"npm:evil@1.0.0\"",
+    );
+    let in_dev_dependencies = PACKAGE_JSON.replace(
+        "\"vitest\": \"5.1.2\"",
+        "\"vitest\": \"5.1.2\",\n    \"react\": \"npm:evil@1.0.0\"",
+    );
+    for (head, name) in [(in_dependencies, "vitest"), (in_dev_dependencies, "react")] {
+        let found = package_findings("pkg-same-name", PACKAGE_JSON, &head);
+
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].0, "allow-new-dependency", "{name}");
+        assert!(
+            found[0].1.contains(name) && found[0].1.contains("npm:evil@1.0.0"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+// 前後の空白や、知らない始まり（jsr:・portal:・patch:・catalog: など）の版も、semver ではない。
+fn 前後の空白や知らない始まりの版も_semver_でないとして赤() {
+    for value in [
+        " npm:evil@1.0.0",
+        "npm:evil@1.0.0 ",
+        "\\tgit+https://example.com/x.git",
+        "jsr:@evil/x@1",
+        "portal:../x",
+        "patch:react@1#./x.patch",
+        "catalog:default",
+        " owner/repo ",
+    ] {
+        let head = PACKAGE_JSON.replace("\"^19.3.0\"", &format!("\"{value}\""));
+
+        let found = package_findings("pkg-odd-spec", PACKAGE_JSON, &head);
+
+        assert_eq!(found.len(), 1, "{value:?}");
+        assert_eq!(found[0].0, "allow-new-dependency", "{value:?}");
+    }
+}
+
+#[test]
+// 同じ版のまま、dependencies と devDependencies の間で名前を移すだけなら通る。前後に空白のある semver の範囲も通る。
+fn 表の間で名前を移すだけの変更は通る() {
+    let react_to_dev = PACKAGE_JSON
+        .replace("    \"react\": \"^19.3.0\"\n", "")
+        .replace(
+            "\"vitest\": \"5.1.2\"",
+            "\"vitest\": \"5.1.2\",\n    \"react\": \"^19.3.0\"",
+        );
+    let vitest_to_deps = PACKAGE_JSON
+        .replace(
+            ",\n  \"devDependencies\": {\n    \"vitest\": \"5.1.2\"\n  }",
+            "",
+        )
+        .replace(
+            "\"react\": \"^19.3.0\"",
+            "\"react\": \"^19.3.0\",\n    \"vitest\": \"5.1.2\"",
+        );
+    let spaced = PACKAGE_JSON.replace("\"^19.3.0\"", "\" ^19.3.0 \"");
+    for head in [react_to_dev, vitest_to_deps, spaced] {
+        assert!(
+            package_findings("pkg-move", PACKAGE_JSON, &head).is_empty(),
+            "{head}"
+        );
+    }
+}
+
+#[test]
+// overrides に新しいキーを足すと、値が $react のような参照でも赤（今のまま）。
+fn overrides_の新しいキーは参照でも赤() {
+    let head = with_field("overrides", "{ \"left-pad\": \"$react\" }");
+
+    let found = package_findings("pkg-override-ref", PACKAGE_JSON, &head);
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, "allow-new-dependency");
 }
