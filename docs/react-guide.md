@@ -18,6 +18,7 @@
 12. **（その2）web/checks/component-order.mts:** 部品の中の順番と `let x;` の禁止。`import ts from 'typescript'`（構文木）、`as const`、`type` と `readonly`、ユニオン型（`A | undefined`）、型ガード（`ts.isXxx`）、`?.`、`let`、`slice` / `findIndex` / `forEach`、ビット演算 `&`、`void 式`。
 13. **（その2）web/check.sh、web/tests/tree.ts、checks.test.ts、order.test.ts、pipeline.test.ts:** 段ごとの入口（bash の `case`、配列、`"${command[@]}"`）と、わざと違反した木を一時フォルダに作って検査するテスト。`afterEach`、`Record`、`test.each`、`spawnSync`、`matchAll`。
 14. **（その2・修正 1 回目）web/checks/files.mts、no-js.mts、no-suppress.mts、stories.mts、component-order.mts の足した部分:** 除外するフォルダの絞り込み（`SKIPPED_ANYWHERE` と `SKIPPED_AT_TOP`）、正規表現の `i`（大文字小文字を区別しない）、シンボリックリンクを名前だけ見る（`isSymbolicLink`）、ストーリーの中身の確認（`(?!default\b)` は「あとが default ではない」）、1 つの文に並ぶ宣言（`some`）、`export default` と `memo(...)` で包んだ部品（`ts.isExportAssignment`、`unwrap`）。テストは `symlinkSync` でリンクを作る。
+15. **（その3）web/.storybook/、web/src/components/atoms/Button.tsx と Button.stories.tsx:** Storybook の設定（`StorybookConfig`、`mergeConfig`、`storybookTest`、`new URL('.', import.meta.url)`）、`Record<K, V>`、`Omit`、交差型 `A & B`、分割代入と `...props`、Tailwind の `disabled:`・`hover:`・`border-ink/30`。ストーリーは `satisfies Meta<typeof 部品>`、`StoryObj`、`fn()`（スパイ）、`play`（`async` / `await`、`within`、`getByRole`、`userEvent.click`、`expect`）。
 
 ## よく出てくる記号
 
@@ -42,6 +43,9 @@
 | `(x: number) => string` | 関数の型。数を受け取り、文を返す |
 | `A \| B`（型） | ユニオン型。A か B のどちらか |
 | `/正規表現/.test(文)` | 文が正規表現に合うか。`^` 先頭、`$` 終わり、`.+` 1 文字以上 |
+| `x satisfies T` | `x` が型 `T` の条件を満たすか確かめる。`x` の型は狭いまま |
+| `async () => { await 処理; }` | `await` は、処理が終わるまで待ってから次へ進む。`async` の関数の中だけで使える |
+| `A & B`（型） | 交差型。A の項目と B の項目の両方を持つ |
 
 DB を触るコードは、この PR にはありません。
 
