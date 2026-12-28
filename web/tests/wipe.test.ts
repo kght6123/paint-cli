@@ -2,11 +2,13 @@ import { describe, expect, test } from 'vitest';
 import { CURRENT } from '../src/hooks/viewer.ts';
 import { INITIAL_WIPE, keyRatio, pointerRatio, wipeReducer } from '../src/hooks/wipe.ts';
 
+// describe はテストをまとめる箱、test は 1 つのテスト、expect は「こうなるはず」と確かめる道具（lint-violations.test.ts と viewer.test.ts で説明済み）。toEqual は中身が等しいか、toBe は同じ値か、toBeCloseTo は小数の誤差を許して近いか、toBeUndefined は undefined か。reducer は React に頼らない関数なので、画面を出さずにテストできる。
 describe('wipeReducer（ワイプ比較の状態）', () => {
     test('最初は閉じていて、境目は真ん中、後ろは現在', () => {
         expect(INITIAL_WIPE).toEqual({ open: false, before: undefined, after: CURRENT, ratio: 0.5 });
     });
 
+    // { type: 'toggle' } は reducer に送る操作。opened.open が true なら開いている。
     test('切り替えると、開いたり閉じたりする', () => {
         const opened = wipeReducer(INITIAL_WIPE, { type: 'toggle' });
 
@@ -24,12 +26,14 @@ describe('wipeReducer（ワイプ比較の状態）', () => {
         expect(picked.after).toBe('cp-0002');
     });
 
+    // 範囲の外（-3 と 7）の値は、0 と 1 に収まる。
     test('境目は 0 から 1 の間に収める', () => {
         expect(wipeReducer(INITIAL_WIPE, { type: 'ratio', ratio: 0.25 }).ratio).toBe(0.25);
         expect(wipeReducer(INITIAL_WIPE, { type: 'ratio', ratio: -3 }).ratio).toBe(0);
         expect(wipeReducer(INITIAL_WIPE, { type: 'ratio', ratio: 7 }).ratio).toBe(1);
     });
 
+    // toBe は、同じオブジェクトそのものか。同じ値を送ったとき、新しい state を作らず、元の state が返る。
     test('同じ値を選び直しても、同じ状態のまま', () => {
         const state = wipeReducer(INITIAL_WIPE, { type: 'ratio', ratio: 0.3 });
 
@@ -38,6 +42,7 @@ describe('wipeReducer（ワイプ比較の状態）', () => {
     });
 });
 
+// pointerRatio(ポインターの位置, 絵の左端, 絵の幅)。
 describe('pointerRatio（ポインターの位置から境目の割合）', () => {
     test('左端を 0、右端を 1 として割合にする', () => {
         expect(pointerRatio(100, 100, 200)).toBe(0);
@@ -55,6 +60,7 @@ describe('pointerRatio（ポインターの位置から境目の割合）', () =
     });
 });
 
+// toBeCloseTo は、0.5 - 0.05 のような小数の足し引きの誤差を許す。
 describe('keyRatio（キーで境目を動かす）', () => {
     test('左右の矢印で 5% ずつ動く', () => {
         expect(keyRatio('ArrowLeft', 0.5)).toBeCloseTo(0.45);

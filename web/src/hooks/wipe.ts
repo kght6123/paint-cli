@@ -1,5 +1,7 @@
+// import { 名前 } from 'ファイル' は、そのファイルから名前を指定して読む（vite.config.ts で説明済み）。CURRENT は「いまの状態」を表す文字（viewer.ts）。
 import { CURRENT } from './viewer.ts';
 
+// type 名前 = { ... } は、オブジェクトの形に名前を付ける（viewer.ts で説明済み）。ワイプ比較の状態。open は比べる画面を開いているか、before は前の絵（まだ選んでいなければ undefined = いちばん新しいチェックポイント）、after は後ろの絵、ratio は境目の位置（0 が左端、1 が右端）。
 export type WipeState = {
     readonly open: boolean;
     readonly before: string | undefined;
@@ -7,28 +9,37 @@ export type WipeState = {
     readonly ratio: number;
 };
 
+// 先頭の | と、{ type: '...' } の並びは、操作の種類を type の文字で見分けるユニオン型（viewer.ts で説明済み）。toggle は開閉、before と after は絵を選ぶ、ratio は境目を動かす。
 export type WipeAction =
     | { readonly type: 'toggle' }
     | { readonly type: 'before'; readonly id: string }
     | { readonly type: 'after'; readonly id: string }
     | { readonly type: 'ratio'; readonly ratio: number };
 
+// 矢印キー 1 回で動く割合（5%）。
 const KEY_STEP = 0.05;
 
+// 最初の状態。閉じていて、前は未選択、後ろは現在、境目は真ん中。
 export const INITIAL_WIPE: WipeState = { open: false, before: undefined, after: CURRENT, ratio: 0.5 };
 
+// Math.max(0, x) は大きいほう、Math.min(1, y) は小さいほう。組み合わせて、割合を 0 以上 1 以下に収める。
 function clamp(ratio: number): number {
     return Math.min(1, Math.max(0, ratio));
 }
 
+// reducer は「いまの状態と操作から、次の状態を返す」関数（viewer.ts で説明済み）。
 export function wipeReducer(state: WipeState, action: WipeAction): WipeState {
+    // switch (値) { case 'a': ... } は、値ごとに行き先を分ける。action.type を調べると、その case の中では、action のその種類の項目（action.id など）が使える。return で、その場で次の状態を返す。
     switch (action.type) {
+        // { ...state, open: !state.open } は、state を取り込み、open だけ逆（!）にした新しいオブジェクト。
         case 'toggle':
             return { ...state, open: !state.open };
+        // 同じ絵を選び直したときは、同じ state をそのまま返す（描き直さない）。
         case 'before':
             return action.id === state.before ? state : { ...state, before: action.id };
         case 'after':
             return action.id === state.after ? state : { ...state, after: action.id };
+        // case の中で const を使うときは { } で囲む。囲まないと、ほかの case と名前が重なる。
         case 'ratio': {
             const ratio = clamp(action.ratio);
 
@@ -37,10 +48,13 @@ export function wipeReducer(state: WipeState, action: WipeAction): WipeState {
     }
 }
 
+// ポインターの横の位置（clientX）を、絵の左端（left）と幅（width）から、割合にする。幅が 0 より大きいときだけ割り算する（0 で割らない）。
 export function pointerRatio(clientX: number, left: number, width: number): number {
     return width > 0 ? clamp((clientX - left) / width) : 0.5;
 }
 
+// 押されたキーの名前から、動かしたあとの境目の割合を返す。Record<string, number> は、文字をキーに、数を値に持つオブジェクトの型。ArrowLeft: ... のように、キー名: 値 を並べる。
+// moves[key] は、表からキーの値を引く。表に無いキーなら undefined（戻り値の型 number | undefined）。
 export function keyRatio(key: string, ratio: number): number | undefined {
     const moves: Record<string, number> = {
         ArrowLeft: ratio - KEY_STEP,
