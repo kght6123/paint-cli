@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react';
 // ZoomAction と ZoomState は、拡大の操作と状態の型（hooks/zoom.ts）。
 import type { ZoomAction, ZoomState } from '../../hooks/zoom.ts';
+import type { Size } from '../../hooks/stage.ts';
 import type { CompareOption } from '../../hooks/wipe.ts';
 import { CheckpointSelect } from '../molecules/CheckpointSelect.tsx';
 import { WipeStage } from './WipeStage.tsx';
@@ -16,8 +17,8 @@ type Props = {
     afterSrc: string;
     beforeLabel: string;
     afterLabel: string;
-    width: number;
-    height: number;
+    beforeSize: Size;
+    afterSize: Size;
     ratio: number;
     onBefore: (id: string) => void;
     onAfter: (id: string) => void;
@@ -42,7 +43,7 @@ export function ComparePanel({ options, before, after, onBefore, onAfter, note =
             </div>
             <WipeStage {...stage} />
             <p className="text-center text-sm text-mute">
-                {stage.beforeLabel} ・ {stage.afterLabel} ・ {stage.width}×{stage.height}
+                {stage.beforeLabel} ・ {stage.afterLabel} ・ {stage.afterSize.width}×{stage.afterSize.height}
             </p>
             {note}
         </section>

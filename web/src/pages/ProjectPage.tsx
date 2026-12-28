@@ -19,7 +19,7 @@ import { useEventSource } from '../hooks/useEventSource.ts';
 import type { EventSourceStore } from '../hooks/useEventSource.ts';
 import { CURRENT, imageUrl, latestRevision, viewerReducer } from '../hooks/viewer.ts';
 import type { ProjectInfo, ViewerAction, ViewerState } from '../hooks/viewer.ts';
-import { INITIAL_WIPE, compareOptions, wipeReducer } from '../hooks/wipe.ts';
+import { INITIAL_WIPE, chooseCompare, compareOptions, pictureSize, wipeReducer } from '../hooks/wipe.ts';
 // FIT は画面に合わせた状態、zoomReducer は拡大の reducer。ZoomAction と ZoomState は、その操作と状態の型（hooks/zoom.ts）。
 import { FIT, zoomReducer } from '../hooks/zoom.ts';
 import type { ZoomAction, ZoomState } from '../hooks/zoom.ts';
@@ -91,28 +91,27 @@ function diffParts({ diffs, from, to }: DiffProps) {
 
 // ワイプで比べる画面。前を選んでいなければ、いちばん新しいチェックポイント（無ければ現在）。選んだ id から、絵の道・名前・大きさを作って ComparePanel に渡す。
 function WipeView({ project, wipe, dispatch, diffs, zooming, resolveImage }: WipeViewProps) {
-    // a ?? b ?? c は、a が無ければ b、b も無ければ c。前を選んでいなければ、最後（いちばん新しい）のチェックポイントの id（at(-1) は最後の要素、?. は、無ければ undefined）。
-    const before = wipe.before ?? project.checkpoints.at(-1)?.id ?? CURRENT;
+    // chooseCompare は、選んだ id が履歴にあるか確かめ、消えていたら外して、前は最新のチェックポイント、後ろは現在に戻す。
+    const { before, after } = chooseCompare(wipe, project.checkpoints);
     const options = compareOptions(project.checkpoints);
-    // 後ろの絵の大きさ。find で見つけたチェックポイントか、無ければ（現在なら）project。どちらも width と height を持つ。title は、id から画面に出す名前を引く小さな関数（find で探し、?. で無ければ undefined、?? id で見つからなければ id）。
-    const size = project.checkpoints.find((entry) => entry.id === wipe.after) ?? project;
+    // pictureSize は、id の絵の大きさ（チェックポイントか、現在ならプロジェクト）。title は、id から画面に出す名前を引く小さな関数（find で探し、?. で無ければ undefined、?? id で見つからなければ id）。
     const title = (id: string) => options.find((option) => option.id === id)?.title ?? id;
 
     return (
         <ComparePanel
             options={options}
             before={before}
-            after={wipe.after}
+            after={after}
             beforeSrc={resolveImage(before, project.project_revision)}
-            afterSrc={resolveImage(wipe.after, project.project_revision)}
+            afterSrc={resolveImage(after, project.project_revision)}
             beforeLabel={`前: ${title(before)}`}
-            afterLabel={`後: ${title(wipe.after)}`}
-            width={size.width}
-            height={size.height}
+            afterLabel={`後: ${title(after)}`}
+            beforeSize={pictureSize(project, before)}
+            afterSize={pictureSize(project, after)}
             ratio={wipe.ratio}
             {...zooming}
             // {...式} は、オブジェクトの項目（overlay と note）を、props として全部渡す。
-            {...diffParts({ diffs, from: before, to: wipe.after })}
+            {...diffParts({ diffs, from: before, to: after })}
             // onBefore などの () => dispatch(...) は、選んだ・動かしたとき、reducer に操作を送る、その場で書いた関数。
             onBefore={(id) => dispatch({ type: 'before', id })}
             onAfter={(id) => dispatch({ type: 'after', id })}
@@ -197,16 +196,9 @@ function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, diff
         </Button>
     );
     // 開いているときは、絵の代わりにワイプの画面を canvas の場所に置く（下の canvas={wipe.open ? wipeView : canvas}）。actions={toggle} は、上の帯にボタンを置く。
-    const wipeView = (
-        <WipeView
-            project={project}
-            wipe={wipe}
-            dispatch={wipeDispatch}
-            diffs={diffs}
-            zooming={zooming}
-            resolveImage={resolveImage}
-        />
-    );
+    // wipeProps は、WipeView に渡す値をまとめたオブジェクト。{...wipeProps} は、その項目を props として全部渡す。dispatch: wipeDispatch は、項目名を付け替えて入れる。
+    const wipeProps = { project, wipe, dispatch: wipeDispatch, diffs, zooming, resolveImage };
+    const wipeView = <WipeView {...wipeProps} />;
     // JSX は変数に入れて、あとで渡せる。checkpoint?.width ?? project.width は、「チェックポイントがあればその幅、無ければ（いまの絵なら）プロジェクトの幅」（?. は、無ければ undefined、?? は、undefined のときの代わり）。絵の道は resolveImage(見る絵, 版) で作る。
     const canvas = (
         <Canvas

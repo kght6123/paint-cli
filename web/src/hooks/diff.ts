@@ -1,10 +1,10 @@
 // CSSProperties は style に渡せる型（stage.ts で説明済み）。isRecord は、値が「名前から値を引けるオブジェクト」かを調べる型の述語（viewer.ts。この PR で、ほかのファイルからも読めるよう export を足した）。
 import type { CSSProperties } from 'react';
+import type { Size } from './stage.ts';
 import { isRecord } from './viewer.ts';
 
 // 変更範囲（bbox）の左上（x, y）と大きさ（w, h）。単位は画素。Size は幅と高さ。
 export type Bbox = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
-export type Size = { readonly width: number; readonly height: number };
 
 // readonly string[] は、文字（領域の id）の並びで、書き換えない型。type 名前 = ... は、型に名前を付ける。
 // 領域の増減。API は、領域の id の並びで返す。

@@ -43,9 +43,20 @@ describe('zoomReducer（拡大の状態）', () => {
         expect(state).toEqual(free(8, -100, -50));
     });
 
-    test('画面に合わせた倍率より小さくはならず、画面に合わせた状態に戻る', () => {
-        expect(zoomReducer(free(3), { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: FIT_SCALE })).toBe(FIT);
-        expect(zoomReducer(FIT, { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: FIT_SCALE })).toBe(FIT);
+    // 大きい絵は、画面に合わせた倍率（fit）が 1 より小さい（ここでは 0.5）。下限はその fit で、それより小さくはならず、画面に合わせた状態に戻る。
+    test('大きい絵は、画面に合わせた倍率より小さくはならず、画面に合わせた状態に戻る', () => {
+        const zoom = (state: ZoomState) => zoomReducer(state, { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: 0.5 });
+
+        expect(zoom(free(0.6))).toBe(FIT);
+        expect(zoom(FIT)).toBe(FIT);
+    });
+
+    // 小さい絵（64×40）は、画面に合わせると 10 倍（fit = 10）。等倍（1）にしてから拡大・縮小しても、画面に合わせた状態に戻らない。倍率の下限は、画面に合わせた倍率と 1 の小さいほう。
+    test('小さい絵で等倍にしたあと、拡大しても、画面に合わせた状態に戻らない', () => {
+        const zoom = (factor: number) => zoomReducer(free(1), { type: 'zoomBy', factor, px: 0, py: 0, fit: 10 });
+
+        expect(zoom(1.5)).toEqual(free(1.5));
+        expect(zoom(1 / 1.5)).toBe(FIT);
     });
 
     test('倍率には上限があり、上限では同じ状態のまま', () => {
@@ -63,6 +74,13 @@ describe('zoomReducer（拡大の状態）', () => {
 
 // toBeGreaterThan と toBeLessThan は、「より大きい」「より小さい」。toBeCloseTo は小数の誤差を許す。
 describe('wheelFactor（ホイールの回転から、拡大の掛け率）', () => {
+    // deltaMode は、deltaY の単位。0 は画素、1 は行（1 行 = 16 画素として換算）、2 はページ（1 ページ = 400 画素として換算）。
+    test('行やページ単位のホイールは、画素に換算する', () => {
+        expect(wheelFactor(-3, 1)).toBeCloseTo(wheelFactor(-48, 0));
+        expect(wheelFactor(-1, 2)).toBeCloseTo(wheelFactor(-400, 0));
+        expect(wheelFactor(-100, 0)).toBe(wheelFactor(-100));
+    });
+
     test('上に回す（deltaY が負）と拡大、下に回すと縮小で、同じ量なら逆数', () => {
         expect(wheelFactor(-100)).toBeGreaterThan(1);
         expect(wheelFactor(100)).toBeLessThan(1);
@@ -72,9 +90,14 @@ describe('wheelFactor（ホイールの回転から、拡大の掛け率）', ()
 
 describe('isPixelated と zoomLabel（画素が見える表示と、倍率の文字）', () => {
     test('4 倍以上に拡大したときだけ、画素が見える表示', () => {
-        expect(isPixelated(FIT)).toBe(false);
-        expect(isPixelated(free(3.9))).toBe(false);
-        expect(isPixelated(free(4))).toBe(true);
+        expect(isPixelated(free(3.9), 1)).toBe(false);
+        expect(isPixelated(free(4), 1)).toBe(true);
+    });
+
+    // 画面に合わせた状態は、倍率が（絵の大きさと表示領域で決まる）fit の倍率。小さい絵を画面に合わせて大きく見せるときも、4 倍以上なら画素が見える表示。
+    test('画面に合わせた状態でも、実際の倍率（fit の倍率）が 4 倍以上なら、画素が見える表示', () => {
+        expect(isPixelated(FIT, 1.44)).toBe(false);
+        expect(isPixelated(FIT, 7.2)).toBe(true);
     });
 
     test('画面に合わせた状態はその文字、拡大していれば % で出す', () => {

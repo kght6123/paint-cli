@@ -15,7 +15,6 @@ import { ProjectPage } from './ProjectPage.tsx';
 // 見本の色の表。見本の絵は、テスト用に作ったグラデーション（sampleImage）で、実在の絵ではない。
 const COLORS = ['#3b6fd8', '#e0a23a', '#2f9e6f', '#c2487a', '#7a5ad8'];
 
-// 選んだ絵と版から、見分けられる見本の絵を作る（本物の /api/image の代わり）。
 // 本物の /api/image の代わりに、選んだ絵と版から、見分けられる見本の絵の道を作る。selected.slice(-2) は、id（cp-0002）の最後の 2 文字、Number(...) は数にする。COLORS[seed % COLORS.length] ?? '#888888' の % は余り（色の数で回す）、?? は、無ければ代わりの色。
 function resolveImage(selected: string, revision: number): string {
     const seed = selected === CURRENT ? revision : Number(selected.slice(-2));
@@ -337,7 +336,7 @@ export const WipeUnavailable: Story = {
     },
 };
 
-// 前と後ろにチェックポイントを選ぶと、/api/diff の bbox が、絵の上に枠で出る（80/320 = 25%）。差が無ければ「変更なし」、現在との比較は API が受けないので、その旨を出す。
+// 前と後ろにチェックポイントを選ぶと、/api/diff の bbox が、絵の上に枠で出る（80/320 = 25%）。前の絵（cp-0001）は半分の大きさ（160×100）にして、大きさが違う 2 枚でも、枠が台紙（大きいほう = 後ろの絵 320×200）に対する割合の位置に出ることを確かめる（getBoundingClientRect は、画面上の位置と大きさ）。差が無ければ「変更なし」、現在との比較は API が受けないので、その旨を出す。
 // toEqual([...]) は、配列の中身が等しいか。frame.style.left は、要素に直接書かれた style の値（% のまま）。userEvent.selectOptions で後ろを選ぶと、前（既定は最新のチェックポイント）との比較が始まる。
 export const Bbox: Story = {
     name: '2 つのチェックポイントを比べると、変更範囲を枠で重ね、変更の数を出す',
@@ -345,18 +344,24 @@ export const Bbox: Story = {
         const canvas = within(canvasElement);
         const fixture = loaded as Fixture;
 
+        const small = { ...SAMPLE_CHECKPOINTS[0], width: 160, height: 100 };
+
+        fixture.server.project = { ...projectAt(5), checkpoints: [small, ...SAMPLE_CHECKPOINTS.slice(1)] };
         fixture.open();
         fixture.notify(5);
         await userEvent.click(await canvas.findByRole('button', { name: 'ワイプで比べる' }));
+        await userEvent.selectOptions(canvas.getByRole('combobox', { name: '前' }), 'cp-0001');
         await userEvent.selectOptions(canvas.getByRole('combobox', { name: '後ろ' }), 'cp-0002');
 
         const frame = await canvas.findByRole('img', { name: '変更範囲' });
+        const stage = canvas.getByRole('img', { name: '後: 色を足した' }).getBoundingClientRect();
         await expect([frame.style.left, frame.style.top, frame.style.width, frame.style.height]).toEqual([
             '25%',
             '25%',
             '50%',
             '50%',
         ]);
+        await expect(frame.getBoundingClientRect().left - stage.left).toBeCloseTo(stage.width / 4, 0);
         await expect(canvas.getByText(/変更 1200 画素/)).toBeVisible();
     },
 };

@@ -16,7 +16,7 @@ export function ViewerLayout({ title, status, actions = null, canvas, history }:
     // 下の段: flex min-h-0 flex-1 は、残りの高さを全部使い、中身が大きくても親の高さを広げない。
     // <main> の min-w-0 flex-1 は、残りの幅を使い、中身より狭くなってよい。<aside> の w-72 は幅 18rem、shrink-0 は縮めない、overflow-y-auto は、はみ出したら縦にスクロール、border-l は左の線、p-3 は四方の余白。
     return (
-        <div className="flex h-screen flex-col bg-stage text-fg">
+        <div className="flex h-screen flex-col overflow-hidden bg-stage text-fg">
             <header className="flex items-center justify-between border-b border-edge bg-panel px-4 py-2">
                 <h1 className="text-sm font-semibold tracking-wide">{title}</h1>
                 <div className="flex items-center gap-3">
@@ -27,7 +27,7 @@ export function ViewerLayout({ title, status, actions = null, canvas, history }:
                 </div>
             </header>
             <div className="flex min-h-0 flex-1">
-                <main className="min-w-0 flex-1">{canvas}</main>
+                <main className="min-w-0 flex-1 overflow-hidden">{canvas}</main>
                 <aside className="w-72 shrink-0 overflow-y-auto border-l border-edge bg-panel p-3">{history}</aside>
             </div>
         </div>

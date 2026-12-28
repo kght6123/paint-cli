@@ -27,14 +27,15 @@ export function fitScale(boxWidth: number, boxHeight: number, width: number, hei
     return width > 0 && height > 0 ? Math.min(boxWidth / width, boxHeight / height) : 1;
 }
 
+// deltaMode は、deltaY の単位（WheelEvent.deltaMode）。0 は画素、1 は行、2 はページ。行は 16 画素、ページは 400 画素として、画素に換算する。deltaMode = 0 は、渡されなければ 0（引数の既定値）。[1, 16, 400][deltaMode] は、deltaMode 番目の倍率（画素 1、行 16、ページ 400）を引き、範囲外なら undefined なので ?? 1。
 // Math.exp(x) は、e の x 乗。ホイールを上に回す（deltaY が負）と 1 より大きく、下に回すと 1 より小さい。同じ量を逆に回すと、掛けて 1 に戻る。
-export function wheelFactor(deltaY: number): number {
-    return Math.exp(-deltaY * WHEEL_STEP);
+export function wheelFactor(deltaY: number, deltaMode = 0): number {
+    return Math.exp(-deltaY * ([1, 16, 400][deltaMode] ?? 1) * WHEEL_STEP);
 }
 
-// !zoom.fit && ... の && は「かつ」。画面に合わせていなくて、4 倍以上のときだけ、画素が見える表示。
-export function isPixelated(zoom: ZoomState): boolean {
-    return !zoom.fit && zoom.scale >= PIXELATED_FROM;
+// 実際の倍率が 4 倍以上のとき、画素が見える表示。実際の倍率は、拡大しているときは scale、画面に合わせた状態のときは fit（表示領域と絵の大きさで決まる倍率。fitScale）。
+export function isPixelated(zoom: ZoomState, fit: number): boolean {
+    return (zoom.fit ? fit : zoom.scale) >= PIXELATED_FROM;
 }
 
 // 画面に合わせていれば、その文字。そうでなければ、倍率を % にした文字（Math.round は四捨五入）。
@@ -43,7 +44,7 @@ export function zoomLabel(zoom: ZoomState): string {
 }
 
 // reducer は、いまの状態と操作から、次の状態を返す関数（viewer.ts で説明済み）。switch と case は wipe.ts で説明済み。
-// zoomBy: 倍率の元（base）は、画面に合わせた状態なら action.fit、そうでなければいまの倍率。新しい倍率は、base × factor を上限に収めたもの。画面に合わせた倍率以下なら、画面に合わせた状態（FIT）に戻す。倍率が変わらなければ、同じ state を返す（描き直さない）。
+// zoomBy: 倍率の元（base）は、画面に合わせた状態なら action.fit、そうでなければいまの倍率。新しい倍率は、base × factor を上限に収めたもの。倍率の下限（画面に合わせた倍率と 1 の小さいほう）以下なら、画面に合わせた状態（FIT）に戻す。小さい絵は、画面に合わせた倍率が 1 より大きいので、等倍（1）から拡大・縮小しても、画面に合わせた状態に戻らない。倍率が変わらなければ、同じ state を返す（描き直さない）。
 // 中心の点が動かないよう、移動量を x = px - (px - いまの x) × 新しい倍率 ÷ base と決める（カーソルの下の絵の点が、拡大しても同じ場所に残る）。
 export function zoomReducer(state: ZoomState, action: ZoomAction): ZoomState {
     switch (action.type) {
@@ -56,7 +57,7 @@ export function zoomReducer(state: ZoomState, action: ZoomAction): ZoomState {
         case 'zoomBy': {
             const base = state.fit ? action.fit : state.scale;
             const scale = Math.min(MAX_SCALE, base * action.factor);
-            if (scale <= action.fit) return FIT;
+            if (scale <= Math.min(action.fit, 1)) return FIT;
             if (scale === base) return state;
             const from = state.fit ? FIT : state;
 
