@@ -1,5 +1,5 @@
 // 読み取り API（GET /api/…）。paint-usecase の読み取りのユースケースだけを呼ぶ。書き込みや project_revision を変える呼び出しは使わない。
-// リクエストのたびに、保存を開き直す（共有ロックは、その 1 回のあいだだけ。書く paint の邪魔をしない）。
+// リクエストのたびに、保存を開き直す（paint serve の本物は FsViewer で、ロックを取らない。書く paint の邪魔をしないし、書く paint に邪魔もされない）。
 use crate::events::{Events, stream};
 use crate::http::{Request, Response};
 // paint-web は paint-usecase の読み取りのユースケースだけを使う。paint-infra は use しない（知らない）。
@@ -59,7 +59,7 @@ fn image<R: ProjectReader>(
 ) -> Result<Response, Error> {
     // param は、問い合わせ（cp=…）から値を 1 つ取り出す関数（下に定義）。失敗（引数の誤り）は ? でそのまま返し、400 になる。
     let which = param(&request.query, "cp")?;
-    // &open()? は、開いた保存を、その場で借りて渡す（式の終わりで捨てられ、共有ロックも外れる）。
+    // &open()? は、開いた保存を、その場で借りて渡す（式の終わりで捨てられる。FsViewer はロックを取らないので、外れるものは無い）。
     let exported = snapshot_png(&open()?, codec, which)?;
 
     Ok(Response::png(exported.png))
