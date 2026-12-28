@@ -7,6 +7,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 //   within(要素) は、その要素の中だけを探す道具の組を返す。
 import { expect, fn, userEvent, within } from 'storybook/test';
 // './Button.tsx' は、このファイルと同じフォルダの Button.tsx。ファイル名は拡張子まで書く（tsconfig の allowImportingTsExtensions）。
+import { readability, readabilityIn } from '../../samples/readability.ts';
 import { Button } from './Button.tsx';
 
 // *.stories.tsx は「Storybook に見せる見本（ストーリー）」を書くファイル。部品のすぐ隣に置く。
@@ -64,5 +65,62 @@ export const Disabled: Story = {
         await userEvent.click(button);
         // not は「〜ではない」と逆にする。.not.toHaveBeenCalled() は「1 回も呼ばれていない」。
         await expect(args.onClick).not.toHaveBeenCalled();
+    },
+};
+
+// 暗い舞台（bg-stage）の上に、全部の種類のボタンを並べる。マウスを載せたとき（hover）とキーボードで選んだとき（focus-visible）は、文字と背景の明るさの比が 4.5 以上（WCAG の AA）。
+// 押せないボタンは、意図して薄くしている（opacity-50）。WCAG は押せない部品に比を求めないので、消えてしまわない下限として 2 を確かめる。
+// decorators ではなく render で 4 つ並べる。for (const x of [...] as const) の as const は、並びの中身を、決まった文字の組として扱う（型が 'hover' | 'focus-visible' になる）。expect(値, 説明) の 2 つ目は、失敗したときに出す文。
+export const Readable: Story = {
+    name: '全部の種類のボタンは、hover と focus-visible で、暗い舞台の上でも文字が読める',
+    render: () => (
+        <div className="flex gap-2 bg-stage p-4">
+            <Button variant="primary">主</Button>
+            <Button variant="secondary">副</Button>
+            <Button variant="primary" disabled>
+                主（押せない）
+            </Button>
+            <Button variant="secondary" disabled>
+                副（押せない）
+            </Button>
+        </div>
+    ),
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+
+        // window.matchMedia('(hover: hover)').matches は、いまのブラウザが hover できる画面か（Tailwind v4 の hover: は、この media の中だけで効く）。expect(値, 説明) の 2 つ目は、失敗したとき出す文。
+        await expect(
+            window.matchMedia('(hover: hover)').matches,
+            'テストのブラウザが (hover: hover) に合いません。Tailwind の hover: は、この media の中だけで効くので、測っても hover の規則が当たらず、空振りになります',
+        ).toBe(true);
+        for (const name of ['主', '副']) {
+            const button = canvas.getByRole('button', { name });
+            for (const state of ['hover', 'focus-visible'] as const) {
+                await expect(readabilityIn(button, state).ratio, `${name} ${state}`).toBeGreaterThanOrEqual(4.5);
+            }
+        }
+        for (const name of ['主（押せない）', '副（押せない）']) {
+            await expect(readability(canvas.getByRole('button', { name })).ratio, name).toBeGreaterThanOrEqual(2);
+        }
+    },
+};
+
+// 測っている途中で例外が出ても、一時的に足した目印のクラスと <style> が残らない（あとの見本の見た目を壊さない）。
+// expect(() => 式).toThrow('文') は、関数を動かして、例外が出て、メッセージがその文を含むことを確かめる。() => { throw new Error(...) } は、呼ぶと必ず例外を投げる関数。querySelectorAll('style').length は、<style> 要素の数。
+export const Cleanup: Story = {
+    name: '測る途中で例外が出ても、目印のクラスと一時的な style が残らない',
+    play: async ({ canvasElement }) => {
+        const button = within(canvasElement).getByRole('button', { name: '保存' });
+        const styles = document.head.querySelectorAll('style').length;
+        const classes = button.className;
+
+        await expect(() =>
+            readabilityIn(button, 'hover', () => {
+                throw new Error('測る途中の失敗');
+            }),
+        ).toThrow('測る途中の失敗');
+
+        await expect(button.className).toBe(classes);
+        await expect(document.head.querySelectorAll('style').length).toBe(styles);
     },
 };

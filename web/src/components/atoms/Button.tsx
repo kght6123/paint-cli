@@ -16,8 +16,8 @@ const BASE = 'rounded border px-4 py-2 text-sm font-semibold disabled:cursor-not
 const VARIANTS: Record<Variant, string> = {
     // border-accent は枠の色、bg-accent は背景色、text-white は文字色（accent は styles.css の --color-accent）。
     primary: 'border-accent bg-accent text-white',
-    // border-ink/30 は、ink の色を 30% の濃さにした枠。hover: は「マウスを載せたときだけ」効く。
-    secondary: 'border-ink/30 bg-paper text-ink hover:bg-ink/10',
+    // border-ink/30 は、ink の色を 30% の濃さにした枠。hover: は「マウスを載せたときだけ」効く。hover:bg-paper-dim は、少し濃い紙の色（透けない色）。暗い色を透かした背景（bg-ink/10）にすると、暗い舞台の上で、暗い文字（text-ink）が読めなくなる。
+    secondary: 'border-ink/30 bg-paper text-ink hover:bg-paper-dim',
 };
 
 // type 名前 = 'a' | 'b' は「この文字のどれか」だけを許す型。| は「または」。

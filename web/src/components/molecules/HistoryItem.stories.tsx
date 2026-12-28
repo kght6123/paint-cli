@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
+import { readabilityIn } from '../../samples/readability.ts';
 import { HistoryItem } from './HistoryItem.tsx';
 
 // meta は、この部品のストーリーの共通の設定。title は Storybook の左の一覧での場所、component は見せる部品、args は、部品に渡す props の初期値。fn() は、呼ばれた回数と引数を覚えるスパイ（見張り）の関数。
@@ -37,4 +38,35 @@ export const Selected: Story = {
 
         await expect(button).toHaveAttribute('aria-pressed', 'true');
     },
+};
+
+// 履歴は、暗い面（bg-panel）の上に置く。マウスを載せた行（選んでいない行と、選んでいる行）の文字が、背景に対して、明るさの比 4.5 以上で読める。
+// decorators は、見本を包む関数の並び。(Story) => (<div>...<Story /></div>) は、見本を、幅 18rem（w-72）・暗い面（bg-panel）・余白 0.75rem（p-3）の箱で包む。
+export const HoverReadable: Story = {
+    name: '履歴の行は、マウスを載せても、暗い面の上で文字が読める',
+    decorators: [
+        (Story) => (
+            <div className="w-72 bg-panel p-3">
+                <Story />
+            </div>
+        ),
+    ],
+    play: async ({ canvasElement }) => {
+        const button = within(canvasElement).getByRole('button', { name: /下描き/ });
+
+        // hover できる画面か（Button.stories.tsx で説明済み）。合わないブラウザでは、hover の規則が当たらず、空振りになる。
+        await expect(
+            window.matchMedia('(hover: hover)').matches,
+            'テストのブラウザが (hover: hover) に合いません。Tailwind の hover: は、この media の中だけで効くので、測っても hover の規則が当たらず、空振りになります',
+        ).toBe(true);
+        await expect(readabilityIn(button, 'hover').ratio).toBeGreaterThanOrEqual(4.5);
+    },
+};
+
+// HoverReadable.decorators と .play は、上の見本の設定を使い回す（同じ確かめを、選んでいる行でもする）。
+export const SelectedHoverReadable: Story = {
+    name: '選んでいる履歴の行も、マウスを載せて、暗い面の上で文字が読める',
+    args: { selected: true },
+    decorators: HoverReadable.decorators,
+    play: HoverReadable.play,
 };

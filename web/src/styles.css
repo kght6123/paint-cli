@@ -5,6 +5,7 @@
 /* @theme は、Tailwind v4 の設定の場所。--color-名前 を書くと、bg-名前・text-名前 のクラスが使えるようになる。 */
 @theme {
     --color-paper: #f7f5f0;
+    --color-paper-dim: #e4e0d6;
     --color-ink: #1f2328;
     --color-accent: #2f6fed;
 }

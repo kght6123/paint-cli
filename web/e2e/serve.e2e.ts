@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import type { Browser, Locator, Page } from 'playwright';
 // vitest の beforeAll / afterAll は、全テストの前・後に 1 回、afterEach は、各テストのあとに動く。test は 1 つのテスト（名前は日本語）、expect は「こうなるはず」の確かめ。
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+import { contrastRatio } from '../src/hooks/contrast.ts';
 import { startServe } from './harness.ts';
 import type { Served } from './harness.ts';
 
@@ -185,6 +186,53 @@ test('現在との比較: paint fill の直後に枠が出て、開いたまま�
     await page.getByText(/変更 800 画素/).waitFor();
     await expect.poll(async () => (await framePixels(page, '後: 現在'))[2]).toBeGreaterThan(40);
     expect(gap(await framePixels(page, '後: 現在'), [8, 2, 52, 28])).toBeLessThanOrEqual(1);
+});
+
+// 本物のマウスを載せた（page.hover は、Playwright が本物のポインターを動かすので、本物の :hover が付く）ボタンの、文字の色と背景の色を読む。ブラウザの中で、1 画素の <canvas> に、祖先の背景を外から順に塗り重ね、そこに文字の色を塗って、重なった色を取る（半透明の背景も、下の暗い面に重ねた色になる）。
+// button.evaluate((element: HTMLElement) => ...) は、その関数を、ブラウザの中で動かす（外の変数は使えない）。paint は、色を 1 画素に塗る小さな関数、read は、その画素の赤・緑・青を読む（slice(0, 3) は、先頭の 3 つ）。chain.forEach((node) => 式) は、並びを 1 つずつ見る。
+async function hoveredColors(button: Locator): Promise<{ text: number[]; background: number[] }> {
+    return button.evaluate((element: HTMLElement) => {
+        const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        if (context === null) throw new Error('canvas を使えません');
+        const paint = (color: string) => {
+            context.fillStyle = color;
+            context.fillRect(0, 0, 1, 1);
+        };
+        const read = () => Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+        const chain: HTMLElement[] = [];
+        for (let node: HTMLElement | null = element; node !== null; node = node.parentElement) chain.unshift(node);
+        paint('#ffffff');
+        chain.forEach((node) => paint(getComputedStyle(node).backgroundColor));
+        const background = read();
+        paint(getComputedStyle(element).color);
+
+        return { text: read(), background };
+    });
+}
+
+// 拡大の操作の 4 つのボタンに、本物のマウスを載せる。暗い舞台の上でも、文字と背景の明るさの比が 4.5 以上（以前は、hover の背景が暗い色の 10% で、文字が読めなかった）。
+// button.hover() は、本物のポインターを、そのボタンの上へ動かす。text as [number, number, number] は、数の並びを、3 つの数のタプルとして扱う（型の言い換え）。unreadable.push(...) は、配列に足す。expect(unreadable).toEqual([]) は、読めないものが 1 つも無い（空の配列）こと。
+test('ボタンの hover: 本物のマウスを載せても、拡大の操作のボタンの文字が読める', async () => {
+    const { page } = await open();
+    await page.getByRole('img', { name: '現在の絵' }).waitFor();
+
+    // window.matchMedia('(hover: hover)').matches は、いまの画面が hover できる（マウスなど）か。expect({ 名前: 値 }).toEqual({ 名前: true }) は、失敗したとき、名前が出るように、値を名前つきのオブジェクトにして比べる。
+    // Tailwind の hover: は (hover: hover) の media の中だけで効く。この media に合わないブラウザでは、hover の規則が当たらず、測っても空振りになるので、先に確かめる。
+    expect({
+        'hover が使える画面（(hover: hover)）': await page.evaluate(() => window.matchMedia('(hover: hover)').matches),
+    }).toEqual({
+        'hover が使える画面（(hover: hover)）': true,
+    });
+    const unreadable: string[] = [];
+    for (const name of ['縮小', '拡大', '等倍', '画面に合わせる']) {
+        const button = page.getByRole('button', { name });
+        await button.hover();
+        const { text, background } = await hoveredColors(button);
+        const ratio = contrastRatio(text as [number, number, number], background as [number, number, number]);
+        if (ratio < 4.5) unreadable.push(`${name}: ${ratio.toFixed(2)}`);
+    }
+
+    expect(unreadable).toEqual([]);
 });
 
 // 止めたあと、paint serve が終わっていて（fetch が、つながらず失敗する）、一時フォルダも消えている。existsSync は、道があるか。rejects.toThrow('fetch failed') は、約束が失敗することを確かめる。
