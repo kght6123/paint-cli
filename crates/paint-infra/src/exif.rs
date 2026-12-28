@@ -69,23 +69,28 @@ pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
         .long(4)
         .and_then(|offset| usize::try_from(offset).ok())
         .ok_or_else(|| broken("項目の場所を読めません"))?;
+    // usize::from(x) は、u16 を usize に広げる。3 行に分けて書いているのは、rustfmt の整形。
     let count = usize::from(
         tiff.short(first)
             .ok_or_else(|| broken("項目の数を読めません"))?,
     );
     // 項目の並び（count 個 × 12 バイト）が、全部収まっているかを、最初に 1 回だけ確かめる。
+    // first.checked_add(2) は、あふれたら None。.ok_or_else(|| ...) で None を誤りにし、? で関数を抜ける。
     let start = first
         .checked_add(2)
         .ok_or_else(|| broken("項目の場所が大きすぎます"))?;
+    // count.checked_mul(12) の結果（Option）に .and_then(|length| ...) をつなぐ。足し算があふれても None になる。
     let end = count
         .checked_mul(12)
         .and_then(|length| start.checked_add(length))
         .ok_or_else(|| broken("項目の場所が大きすぎます"))?;
+    // body.len() は EXIF のバイト数。項目の並びの終わりが、それより後ろなら、切れている。return Err(...) は、ここで関数を終えて誤りを返す。
     if end > body.len() {
         return Err(broken("項目が途中で切れています"));
     }
 
     for index in 0..count {
+        // ここまでで end が body.len() 以内と分かっているので、この足し算はあふれない。
         let entry = start + index * 12;
         let tag = tiff
             .short(entry)
@@ -234,6 +239,7 @@ mod tests {
     }
 
     #[test]
+    // body.truncate(n) は、先頭の n バイトだけ残す。
     fn 向きの項目が十バイトで切れた_exif_は誤りにする() {
         // 項目は TIFF の 10 バイト目から 12 バイト（印 6 + 10 = 16 バイト目から）。10 バイトだけ残す。
         let mut body = exif_body(6, false);
@@ -245,6 +251,7 @@ mod tests {
     }
 
     #[test]
+    // body[14] = 2; は、14 番目のバイト（項目の数の下位）を 2 にする。
     fn 向きより後ろの項目が二バイトで切れた_exif_も誤りにする() {
         // 項目の数を 2 にして、向きの項目の後ろに 2 バイトだけ残す（向きは先頭なので、先に見つかる）。
         let mut body = exif_body(6, false);

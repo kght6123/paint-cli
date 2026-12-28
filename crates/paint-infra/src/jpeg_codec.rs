@@ -28,13 +28,15 @@ pub fn decode_jpeg(bytes: &[u8], max_rgba: usize) -> Result<Image, Error> {
         .map(|()| (decoder.input_colorspace(), decoder.info()))?;
     // 対応していない形式と大きすぎる画像は、画素を作る前にここで断る。
     let (width, height) = checked_size(colorspace, info, max_rgba)?;
-    // decode は画素（RGBA の並び）を作る。Vec<u8> を返す。
     // 向きは、画素を作る前に読む（壊れた EXIF の大きな JPEG を、復号の前に断る）。
     let direction = orientation(bytes)?;
+    // decode は画素（RGBA の並び）を作る。Vec<u8> を返す。
     let pixels = decoder.decode().map_err(invalid)?;
+    // Image::new の失敗（ImageError）は、? が From で paint の Error に変える。
     let image = Image::new(width, height, pixels)?;
 
     // 向きが無ければ、並べ替えずに（コピーせずに）そのまま返す。
+    // == は値の比べ。Orientation は PartialEq を derive しているので使える。return で、ここで関数を終える。
     if direction == Orientation::Normal {
         return Ok(image);
     }
@@ -176,6 +178,7 @@ mod tests {
     }
 
     #[test]
+    // windows(2) は、2 バイトずつずらしながら見る窓。.position(|pair| 条件) は、条件に合う最初の場所（Option）。bytes[n] = v は、n 番目のバイトを書き換える。
     fn 壊れた_exif_は画素の本体が壊れていても先に誤りとして返る() {
         let mut bytes = gray_with_orientation(9);
         // SOS（FF DA）の見出しの、成分の表の番号（長さ 2 + 成分の数 1 + 成分の番号 1 の次）を、無い表 3 にする。見出しは読めるが、画素の本体は読めない。
