@@ -1,7 +1,7 @@
 // JPEG を、PNG と同じ「straight alpha の sRGB 8bit RGBA」の画像にする（DESIGN §4）。EXIF の向きを反映してから、画素を確定する。
 use crate::exif::orientation;
-use paint_usecase::Image;
 use paint_usecase::error::Error;
+use paint_usecase::{Image, Orientation};
 // Cursor は、メモリ上のバイト列を「ファイルのように」読めるようにする。
 use std::io::Cursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -29,12 +29,15 @@ pub fn decode_jpeg(bytes: &[u8], max_rgba: usize) -> Result<Image, Error> {
     // 対応していない形式と大きすぎる画像は、画素を作る前にここで断る。
     let (width, height) = checked_size(colorspace, info, max_rgba)?;
     // decode は画素（RGBA の並び）を作る。Vec<u8> を返す。
-    let pixels = decoder.decode().map_err(invalid)?;
-    // Image::new の失敗（ImageError）は、? が From で paint の Error に変える。
-    let image = Image::new(width, height, pixels)?;
+    // 向きは、画素を作る前に読む（壊れた EXIF の大きな JPEG を、復号の前に断る）。
     let direction = orientation(bytes)?;
+    let pixels = decoder.decode().map_err(invalid)?;
+    let image = Image::new(width, height, pixels)?;
 
-    // Ok(...) は成功の値。apply の失敗も ? で Error に変える。
+    // 向きが無ければ、並べ替えずに（コピーせずに）そのまま返す。
+    if direction == Orientation::Normal {
+        return Ok(image);
+    }
     Ok(direction.apply(&image)?)
 }
 
@@ -170,6 +173,24 @@ mod tests {
         let result = decode_jpeg(&gray_with_orientation(9), MAX_BYTES);
 
         assert!(matches!(result, Err(Error::InvalidInput(m)) if m.contains("EXIF")));
+    }
+
+    #[test]
+    fn 壊れた_exif_は画素の本体が壊れていても先に誤りとして返る() {
+        let mut bytes = gray_with_orientation(9);
+        // SOS（FF DA）の見出しの、成分の表の番号（長さ 2 + 成分の数 1 + 成分の番号 1 の次）を、無い表 3 にする。見出しは読めるが、画素の本体は読めない。
+        let sos = bytes
+            .windows(2)
+            .position(|pair| pair == [0xFF, 0xDA])
+            .expect("SOS がある");
+        bytes[sos + 6] = 0x33;
+
+        let result = decode_jpeg(&bytes, MAX_BYTES);
+
+        assert!(
+            matches!(&result, Err(Error::InvalidInput(m)) if m.contains("EXIF")),
+            "{result:?}"
+        );
     }
 
     #[test]

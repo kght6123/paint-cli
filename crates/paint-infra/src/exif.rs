@@ -69,18 +69,24 @@ pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
         .long(4)
         .and_then(|offset| usize::try_from(offset).ok())
         .ok_or_else(|| broken("項目の場所を読めません"))?;
-    let count = tiff
-        .short(first)
-        .ok_or_else(|| broken("項目の数を読めません"))?;
+    let count = usize::from(
+        tiff.short(first)
+            .ok_or_else(|| broken("項目の数を読めません"))?,
+    );
+    // 項目の並び（count 個 × 12 バイト）が、全部収まっているかを、最初に 1 回だけ確かめる。
+    let start = first
+        .checked_add(2)
+        .ok_or_else(|| broken("項目の場所が大きすぎます"))?;
+    let end = count
+        .checked_mul(12)
+        .and_then(|length| start.checked_add(length))
+        .ok_or_else(|| broken("項目の場所が大きすぎます"))?;
+    if end > body.len() {
+        return Err(broken("項目が途中で切れています"));
+    }
 
-    // usize::from(count) は、小さい整数を usize に広げる（情報は失われない）。
-    for index in 0..usize::from(count) {
-        // checked_add / checked_mul は、足し算・掛け算があふれたら None を返す（普通の + と * は、あふれると debug で止まる）。
-        // .and_then(|start| ...) は Some のときだけ続け、クロージャの中の ? は None ならそのクロージャから None を返す。.ok_or_else で None を誤りにして、外側の ? で関数を抜ける。
-        let entry = first
-            .checked_add(2)
-            .and_then(|start| start.checked_add(index.checked_mul(12)?))
-            .ok_or_else(|| broken("項目の場所が大きすぎます"))?;
+    for index in 0..count {
+        let entry = start + index * 12;
         let tag = tiff
             .short(entry)
             .ok_or_else(|| broken("項目が途中で切れています"))?;
@@ -221,6 +227,29 @@ mod tests {
         // 項目の場所（印 6 + バイト順 2 + 42 の 2 = 10 バイト目から 4 バイト）を最大にする。
         let mut body = exif_body(6, false);
         body[10..14].copy_from_slice(&[0xFF; 4]);
+
+        let result = orientation(&with_exif(body));
+
+        assert!(matches!(result, Err(Error::InvalidInput(m)) if m.contains("EXIF")));
+    }
+
+    #[test]
+    fn 向きの項目が十バイトで切れた_exif_は誤りにする() {
+        // 項目は TIFF の 10 バイト目から 12 バイト（印 6 + 10 = 16 バイト目から）。10 バイトだけ残す。
+        let mut body = exif_body(6, false);
+        body.truncate(6 + 10 + 10);
+
+        let result = orientation(&with_exif(body));
+
+        assert!(matches!(result, Err(Error::InvalidInput(m)) if m.contains("EXIF")));
+    }
+
+    #[test]
+    fn 向きより後ろの項目が二バイトで切れた_exif_も誤りにする() {
+        // 項目の数を 2 にして、向きの項目の後ろに 2 バイトだけ残す（向きは先頭なので、先に見つかる）。
+        let mut body = exif_body(6, false);
+        body[14] = 2;
+        body.truncate(6 + 10 + 12 + 2);
 
         let result = orientation(&with_exif(body));
 
