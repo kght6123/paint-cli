@@ -25,6 +25,7 @@ type Props = {
 // { options, before, after, onBefore, onAfter, ...stage } は、受け取った props から名前を取り出し、残り全部（...stage）を stage にまとめる（分割代入の rest）。残りは、そのまま WipeStage に {...stage} で渡す。
 // <section> は、まとまりを表す要素。h-full は高さいっぱい、gap-3 は子の隙間、p-6 は余白、flex gap-4 は選ぶ欄を横に並べる。text-center は文字を中央に。{stage.beforeLabel} ・ ... は、{ } の中の値が文字として出る。
 export function ComparePanel({ options, before, after, onBefore, onAfter, ...stage }: Props) {
+    // 下に出す大きさは、2 枚を重ねる台紙の大きさ（canvasOf。幅も高さも大きいほう）。
     const canvas = canvasOf(stage.beforeSize, stage.afterSize);
 
     return (

@@ -43,6 +43,8 @@
 
 27. **（V1b 修正 1 回目: 消えたチェックポイントが選ばれたまま）web/src/hooks/wipe.ts の `chooseCompare` と `pictureSize`、web/src/pages/ProjectPage.tsx の `WipeView`、components/organisms/ComparePanel.tsx の `beforeSize` と `afterSize`:** 選んでいる id が履歴に残っているかを `some` で確かめ、消えていたら選択を外して初めの状態（前は最新のチェックポイント、後ろは現在）に戻す。`wipe` の状態そのものは書き換えない（描くときだけ読み替える）ので、履歴が戻ってくれば、選び直しなしで続けられる。`const { before, after } = 関数()` は、返ってきたオブジェクトから 2 つの項目を取り出す。絵の大きさは、`pictureSize(project, id)` で 1 枚ずつ求め、`WipeStage` に `beforeSize` と `afterSize` として渡す（大きさが違っても、引き伸ばさない）。
 
+28. **（V1b 修正 2 回目: 下に出す大きさ）web/src/components/organisms/ComparePanel.tsx、web/src/components/molecules/CheckpointSelect.tsx:** 下に出す大きさは、2 枚を重ねる台紙の大きさ（`canvasOf` = 幅も高さも大きいほう）。後ろの絵の大きさだけを出すと、前のほうが大きいとき、舞台の大きさと合わない。`import { canvasOf, type Size } from '...'` は、値の `canvasOf` と、型だけの `Size` を、1 行で読む書き方（`type` を付けた名前は、実行時には消える）。ストーリーは、前を 640×100、後ろを 320×200 にして、下に 640×200 が出ることを確かめる。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
