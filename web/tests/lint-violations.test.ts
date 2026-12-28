@@ -17,6 +17,7 @@ const IMPORTS = 'eslint(no-restricted-imports)';
 // 止まるはずの規則の名前と、エラー文（message か help）に入るはずの文字。名前だけでなく文字も見て、狙った規則で止まったことを確かめる。
 // [code: string, text: string] は、名前つきのタプル（長さが決まった配列）。
 type Expected = [code: string, text: string];
+// paint/no-global-api は、window.fetch や window['fetch']、const { fetch } = window を止める自作ルール。
 const GLOBAL_API = 'paint(no-global-api)';
 const API = 'API を呼んでよいのは pages だけ';
 const BANNED_REACT = '使う関数の名前を書いて読み込んで';

@@ -1,6 +1,7 @@
 // 自作の Oxlint ルール。ここで初めて、TypeScript で書いたルールを vp lint が読めることを確かめている。
 // definePlugin は、ルールの束を作る関数。defineRule は、ルール 1 つを作る関数。
 import { definePlugin, defineRule } from 'vite-plus/lint/plugins';
+// ESTree は、JavaScript のコードを木にしたときの、ノードの型の集まり。node.type で種類を見分けると、その種類の項目が型で分かる。
 import type { ESTree } from 'vite-plus/lint/plugins';
 
 // <Context.Provider> と <Context.Consumer> を止める。名前がコンテキストごとに違うので、react/forbid-elements の名前の一覧では足りない。
@@ -44,6 +45,7 @@ const noDynamicImport = defineRule({
             ImportExpression(node) {
                 const source = node.source;
                 // 'react' と `react`（式の無いテンプレート文字）は読める。変数（import(x)）は、中身が分からないので見ない。
+                // 条件 ? A : B をつないだ書き方。1つ目が文字そのもの、2つ目が式の無いテンプレート文字（quasis[0].value.cooked が中身）、どちらでもなければ undefined。
                 const name =
                     source.type === 'Literal' && typeof source.value === 'string'
                         ? source.value
@@ -74,14 +76,17 @@ const noDynamicImport = defineRule({
 // window.fetch のような、global を通した API の呼び出しを止める。no-restricted-properties は、object が名前 1 つのときしか見ない。
 // 先頭が window・globalThis・self・navigator・document のどれかで、途中が window・navigator・defaultView などだけの鎖を、global の鎖とみなす。
 // options は { names: 止める名前 }。window['fetch'] と、const { fetch } = window の書き方も止める。
+// new Set([...]) は、重複しない値の入れ物。.has(値) で、入っているかを調べる。
 const GLOBAL_CHAIN = new Set(['window', 'globalThis', 'self', 'navigator', 'document', 'defaultView', 'top', 'parent']);
 
 // 鎖の途中の名前。window.navigator なら navigator、window['fetch'] なら fetch。
+// ?? '' は、undefined なら空の文字にする。再帰は、自分自身を呼んで鎖の先頭まで 1 つずつたどる。
 function keyName(node: ESTree.Node): string | undefined {
     if (node.type === 'Identifier') return node.name;
     return node.type === 'Literal' && typeof node.value === 'string' ? node.value : undefined;
 }
 
+// ChainExpression は、window?.fetch の ?. を含む式の包み。中の式（expression）を見る。
 function isGlobalChain(node: ESTree.Node): boolean {
     if (node.type === 'ChainExpression') return isGlobalChain(node.expression);
     if (node.type === 'Identifier') return GLOBAL_CHAIN.has(node.name);
@@ -93,6 +98,7 @@ const noGlobalApi = defineRule({
     meta: { messages: { banned: '{{ message }}' }, schema: [{ type: 'object' }] },
     create(context) {
         const options = (context.options[0] ?? { names: [], message: '' }) as { names: string[]; message: string };
+        // (引数) => 式 の関数を変数に入れる。違反の文を作って context.report で知らせる。
         const report = (node: ESTree.Node, text: string) =>
             context.report({
                 node,
