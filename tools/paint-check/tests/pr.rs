@@ -126,6 +126,7 @@ fn 検査の設定ファイルを触ると赤() {
 
 #[test]
 // web/ の検査の設定（型・lint・自作の検査・Storybook・E2E の設定と、違反の見本とそのテスト）も、緩めると検査が弱くなるので、設定として数える。
+// for name in [ ... ] は、配列の文字を 1 つずつ取り出して繰り返す。TempRepo::new の 3 つ目の引数 &[(name, 中身)] は、そのファイルだけを足した PR。assert_eq!(a, b, "{name}") の 3 つ目は、失敗したときに出す文（どのファイルか）。
 fn web_の検査の設定を触ると赤() {
     for name in [
         "web/vite.config.ts",
@@ -155,6 +156,7 @@ fn web_の検査の設定を触ると赤() {
 
 #[test]
 // 同じ名前でも、web/ の外や、ふつうのコードとテストは、設定ではない。
+// report.failed.is_empty() は、赤になったものが 1 つも無いこと。web/e2e/harness.ts のように、同じ web/e2e/ の下でも、vitest.config.ts 以外は設定ではない。
 fn web_のふつうのコードとテストは設定に数えない() {
     let repo = TempRepo::new(
         "web-plain",

@@ -14,6 +14,7 @@ use toml::{Table, Value};
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
 const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml deps-allowed.toml";
 // web/ の検査の設定（型・lint・自作の検査・Storybook・E2E の設定）の、リポジトリの一番上からの道。この道そのものが、設定として数える。
+// [&str; 3] は、「文字の借り」を 3 つ並べた配列の型（長さを型に書く）。const は、実行中に変わらない値。
 const WEB_CONFIG_FILES: [&str; 3] = [
     "web/vite.config.ts",
     "web/tsconfig.json",
@@ -26,6 +27,7 @@ const WEB_CONFIG_DIRS: [&str; 4] = [
     "web/.storybook/",
     "web/tests/violations/",
 ];
+// &str は、文字の借り（直接書いた文字は、プログラムの最後まで生きる）。
 const WEB_VIOLATIONS_TEST: &str = "web/tests/lint-violations.test.ts";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
 // 検査を緩められる Cargo.toml の表の名前。lints は lint の強さ、patch と replace は依存の差し替え、profile はビルドの設定。workspace.lints は別に見る。
@@ -355,8 +357,11 @@ fn is_config_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
 
     CONFIG_FILES.split(' ').any(|file| file == name)
+        // contains(&path) は、配列の中に path と同じ文字があるか。path は &str なので、&path は「&str の借り」で、配列の要素の型（&str）と比べられる。
         || WEB_CONFIG_FILES.contains(&path)
+        // iter().any(|dir| ...) は、フォルダの名前を 1 つずつ見て、1 つでも条件（path がその名前で始まる）に合えば true。|dir| ... は、その場で書く関数（クロージャ）。
         || WEB_CONFIG_DIRS.iter().any(|dir| path.starts_with(dir))
+        // == は、文字の中身が同じか。
         || path == WEB_VIOLATIONS_TEST
         || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
