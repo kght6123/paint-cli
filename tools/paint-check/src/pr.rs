@@ -464,14 +464,13 @@ fn add_entries(
             format!("{parent} > {key}")
         };
 
-        match spec {
-            Json::Object(_) => add_entries(entries, table, &name, Some(spec)),
-            Json::String(text) => {
-                entries.insert(entry_name(table, &name), text.clone());
-            }
-            other => {
-                entries.insert(entry_name(table, &name), other.to_string());
-            }
+        if spec.is_object() {
+            add_entries(entries, table, &name, Some(spec));
+        } else {
+            let text = spec
+                .as_str()
+                .map_or_else(|| spec.to_string(), str::to_string);
+            entries.insert(entry_name(table, &name), text);
         }
     }
 }
