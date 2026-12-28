@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useReducer } from 'react';
 import { expect, userEvent, within } from 'storybook/test';
+import type { Size } from '../../hooks/stage.ts';
 import { INITIAL_WIPE, wipeReducer } from '../../hooks/wipe.ts';
 // FIT は画面に合わせた状態、zoomReducer は拡大の reducer（hooks/zoom.ts）。
 import { FIT, zoomReducer } from '../../hooks/zoom.ts';
@@ -9,7 +10,7 @@ import { WipeStage } from './WipeStage.tsx';
 
 // Demo は、境目の位置を useReducer で持つ見本の部品。WipeStage は、位置（ratio）と変える関数（onRatio）を props で受けるだけなので、状態を持つ見本の外側が要る。dispatch({ type: 'ratio', ratio }) で、reducer に境目の操作を送る。h-96 は高さ 24rem、flex-col は縦並び。
 // sampleImage の 2 つの色は、上と下の色（グラデーションの見本。実在の絵ではない）。
-function Demo() {
+function Demo({ beforeSize = { width: 320, height: 200 } }: { beforeSize?: Size }) {
     const [wipe, dispatch] = useReducer(wipeReducer, INITIAL_WIPE);
     const [zoom, zoomDispatch] = useReducer(zoomReducer, FIT);
 
@@ -20,8 +21,8 @@ function Demo() {
                 afterSrc={sampleImage('#e0a23a', '#101216')}
                 beforeLabel="前: 下描き"
                 afterLabel="後: 現在"
-                width={320}
-                height={200}
+                beforeSize={beforeSize}
+                afterSize={{ width: 320, height: 200 }}
                 ratio={wipe.ratio}
                 onRatio={(ratio) => dispatch({ type: 'ratio', ratio })}
                 zoom={zoom}
@@ -82,5 +83,38 @@ export const Keyboard: Story = {
 
         await userEvent.keyboard('{Home}');
         await expect(slider).toHaveAttribute('aria-valuenow', '0');
+    },
+};
+
+// PageUp は 10% 大きく動く。aria-valuetext は、読み上げる文（何が何%か）。toHaveAttribute で、その文を確かめる。
+export const Page: Story = {
+    name: 'PageUp と PageDown で 10% ずつ動き、読み上げる文に前後の割合が出る',
+    play: async ({ canvasElement }) => {
+        const slider = within(canvasElement).getByRole('slider', { name: '前後の境目' });
+
+        slider.focus();
+        await userEvent.keyboard('{PageUp}');
+        await expect(slider).toHaveAttribute('aria-valuenow', '60');
+        await expect(slider).toHaveAttribute('aria-valuetext', '前の絵 60%、後ろの絵 40%');
+
+        await userEvent.keyboard('{PageDown}{PageDown}');
+        await expect(slider).toHaveAttribute('aria-valuenow', '40');
+    },
+};
+
+// args は、Demo に渡す props。前の絵を、後ろの半分の大きさ（160×100）にする。台紙は大きいほう（320×200）で、前の絵は引き伸ばさず左上に置く。img の style.width と style.height は、台紙に対する割合（50%）。
+export const Sizes: Story = {
+    name: '大きさが違う 2 枚は、引き伸ばさず左上を合わせ、台紙は大きいほうにする',
+    args: { beforeSize: { width: 160, height: 100 } },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+        const before = canvas.getByRole('img', { name: '前: 下描き' });
+        const after = canvas.getByRole('img', { name: '後: 現在' });
+
+        await expect(before.style.width).toBe('50%');
+        await expect(before.style.height).toBe('50%');
+        await expect(after.style.width).toBe('100%');
+        await expect(before.getBoundingClientRect().left).toBeCloseTo(after.getBoundingClientRect().left, 0);
+        await expect(before.getBoundingClientRect().top).toBeCloseTo(after.getBoundingClientRect().top, 0);
     },
 };

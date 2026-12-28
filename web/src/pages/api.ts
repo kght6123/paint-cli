@@ -2,6 +2,7 @@
 // parseDiff は、API の答えの形を確かめる関数（hooks/diff.ts）。DiffInfo は、その型。
 import { parseDiff } from '../hooks/diff.ts';
 import type { DiffInfo } from '../hooks/diff.ts';
+import { httpError } from '../hooks/diffLoader.ts';
 import { parseProject } from '../hooks/viewer.ts';
 import type { ProjectInfo } from '../hooks/viewer.ts';
 
@@ -23,9 +24,9 @@ export async function fetchProject(): Promise<ProjectInfo> {
 /** GET /api/diff?from=&to= を読む。2 つのチェックポイントを比べた結果（変更範囲 bbox など）。失敗や形の違いは、メッセージつきの例外にする */
 export async function fetchDiff(from: string, to: string): Promise<DiffInfo> {
     const response = await fetch(`/api/diff?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-    if (!response.ok) throw new Error(`変更範囲を読み込めませんでした（${response.status}）`);
+    if (!response.ok) throw httpError(`変更範囲を読み込めませんでした（${response.status}）`, response.status);
     const diff = parseDiff(await response.json());
-    if (diff === undefined) throw new Error('変更範囲の形が想定と違います');
+    if (diff === undefined) throw httpError('変更範囲の形が想定と違います', response.status);
 
     return diff;
 }
