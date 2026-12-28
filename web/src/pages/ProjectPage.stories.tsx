@@ -394,6 +394,7 @@ export const WithCurrent: Story = {
     },
 };
 
+// 等倍のボタンを押すと、倍率が 100% になる。ワイプで比べる画面に替えても、同じ 100% が出る（拡大の状態は ProjectBody が持つ）。
 export const Zoom: Story = {
     name: '等倍にすると倍率を出し、ワイプで比べても拡大が保たれる',
     play: async ({ canvasElement, loaded }) => {

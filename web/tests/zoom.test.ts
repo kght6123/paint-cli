@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { FIT, fitScale, isPixelated, wheelFactor, zoomLabel, zoomReducer } from '../src/hooks/zoom.ts';
 import type { ZoomState } from '../src/hooks/zoom.ts';
 
+// FIT_SCALE は、テストで使う「画面に合わせたときの倍率」（2 倍）。free(scale, x, y) は、拡大している状態を作る小さな関数（x と y の既定値は 0）。
 const FIT_SCALE = 2;
 const free = (scale: number, x = 0, y = 0): ZoomState => ({ fit: false, scale, x, y });
 
@@ -16,6 +17,7 @@ describe('fitScale（画面に合わせたときの倍率）', () => {
     });
 });
 
+// toBe は同じ物か（FIT のような決まった値は、新しく作らず同じものを返す）、toEqual は中身が等しいか。
 describe('zoomReducer（拡大の状態）', () => {
     test('最初は、画面に合わせた状態', () => {
         expect(FIT).toEqual({ fit: true, scale: 1, x: 0, y: 0 });
@@ -59,6 +61,7 @@ describe('zoomReducer（拡大の状態）', () => {
     });
 });
 
+// toBeGreaterThan と toBeLessThan は、「より大きい」「より小さい」。toBeCloseTo は小数の誤差を許す。
 describe('wheelFactor（ホイールの回転から、拡大の掛け率）', () => {
     test('上に回す（deltaY が負）と拡大、下に回すと縮小で、同じ量なら逆数', () => {
         expect(wheelFactor(-100)).toBeGreaterThan(1);

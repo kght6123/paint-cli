@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
 import { BboxFrame } from '../atoms/BboxFrame.tsx';
+// FIT は、画面に合わせた状態（hooks/zoom.ts）。
 import { FIT } from '../../hooks/zoom.ts';
 import { compareOptions } from '../../hooks/wipe.ts';
 import { SAMPLE_CHECKPOINTS, sampleImage } from '../../samples/sample.ts';

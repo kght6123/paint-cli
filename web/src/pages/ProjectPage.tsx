@@ -20,6 +20,7 @@ import type { EventSourceStore } from '../hooks/useEventSource.ts';
 import { CURRENT, imageUrl, latestRevision, viewerReducer } from '../hooks/viewer.ts';
 import type { ProjectInfo, ViewerAction, ViewerState } from '../hooks/viewer.ts';
 import { INITIAL_WIPE, compareOptions, wipeReducer } from '../hooks/wipe.ts';
+// FIT は画面に合わせた状態、zoomReducer は拡大の reducer。ZoomAction と ZoomState は、その操作と状態の型（hooks/zoom.ts）。
 import { FIT, zoomReducer } from '../hooks/zoom.ts';
 import type { ZoomAction, ZoomState } from '../hooks/zoom.ts';
 import type { WipeAction, WipeState } from '../hooks/wipe.ts';
@@ -36,6 +37,7 @@ type Props = {
     resolveImage?: (selected: string, revision: number) => string;
 };
 
+// Zooming は、拡大の状態（zoom）と、操作を渡す関数（onZoom）をまとめた型。ProjectBody が持ち、Canvas と ComparePanel に {...zooming} と、項目ごとに props として渡す。絵の見かたを替えても、拡大は保たれる。
 type Zooming = { zoom: ZoomState; onZoom: Dispatch<ZoomAction> };
 
 // 下の WipeView が受け取る値。ProjectBody が持つ状態（wipe）と dispatch を、子の部品へ props で渡す。
@@ -126,6 +128,7 @@ function ProjectBody({ store, loader, diffs, resolveImage = imageUrl }: Props) {
     // useReducer(reducer, 最初の状態) は [状態, dispatch] の組。dispatch({ type: 'select', id }) で、見る絵を替える。最初はいまの絵（CURRENT）。
     const [view, dispatch] = useReducer(viewerReducer, { selected: CURRENT });
     const [wipe, wipeDispatch] = useReducer(wipeReducer, INITIAL_WIPE);
+    // 拡大の状態も useReducer で持つ（見る絵や、ワイプの開閉をまたいで、倍率と位置を覚えておく）。
     const [zoom, zoomDispatch] = useReducer(zoomReducer, FIT);
     // latestRevision(live.items) は、SSE で届いた、いちばん新しい版（まだ無ければ undefined）。useDeferredValue で包むと、新しい版が届いても、読み込みが終わるまで古い画面が残り、読み込み中の表示に戻らない。
     const revision = useDeferredValue(latestRevision(live.items));

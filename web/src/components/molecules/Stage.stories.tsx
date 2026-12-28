@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+// useReducer は、画面に出る値を持つフック。fireEvent は、ホイールのような操作を、決めた値で起こす道具。fn() は、呼ばれた回数と引数を覚えるスパイの関数。
 import { useReducer } from 'react';
 import { expect, fireEvent, fn, userEvent, within } from 'storybook/test';
 import { FIT, zoomReducer } from '../../hooks/zoom.ts';
@@ -41,6 +42,7 @@ export const Default: Story = {
     },
 };
 
+// ZoomDemo は、拡大の状態を useReducer で持つ見本の部品（WipeStage.stories.tsx の Demo と同じ作り）。start は、最初の状態。<img> は、舞台いっぱいに置く見本の絵（absolute inset-0 h-full w-full）。
 function ZoomDemo({ start }: { start: ZoomState }) {
     const [zoom, dispatch] = useReducer(zoomReducer, start);
 
@@ -53,6 +55,7 @@ function ZoomDemo({ start }: { start: ZoomState }) {
     );
 }
 
+// fireEvent.wheel(要素, { deltaY: -1500 }) は、ホイールを上に大きく回す。getComputedStyle(要素).imageRendering は、描かれた結果の image-rendering。getByText(/%$/) は、% で終わる文字の要素。getByRole('group', { name: '絵の表示' }) は、表示領域。
 export const Wheel: Story = {
     name: 'ホイールを上に回すと拡大し、4 倍を超えると画素が見える表示になる',
     render: () => <ZoomDemo start={FIT} />,
@@ -68,6 +71,7 @@ export const Wheel: Story = {
     },
 };
 
+// 拡大している状態（scale 2）から始める。userEvent.pointer で、40px 右へドラッグすると、絵の左端が 40px 動く（toBeCloseTo(40, 0) は、40 に近いか）。
 export const Drag: Story = {
     name: '拡大しているとき、ドラッグした分だけ絵が動く',
     render: () => <ZoomDemo start={{ fit: false, scale: 2, x: 0, y: 0 }} />,

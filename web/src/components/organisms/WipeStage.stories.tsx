@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useReducer } from 'react';
 import { expect, userEvent, within } from 'storybook/test';
 import { INITIAL_WIPE, wipeReducer } from '../../hooks/wipe.ts';
+// FIT は画面に合わせた状態、zoomReducer は拡大の reducer（hooks/zoom.ts）。
 import { FIT, zoomReducer } from '../../hooks/zoom.ts';
 import { sampleImage } from '../../samples/sample.ts';
 import { WipeStage } from './WipeStage.tsx';

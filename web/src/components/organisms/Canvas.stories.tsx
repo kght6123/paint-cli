@@ -14,6 +14,7 @@ const meta = {
         width: 320,
         height: 200,
         label: '現在の絵',
+        // zoom: FIT は、画面に合わせた状態。onZoom: fn() は、拡大の操作を覚えるスパイ。
         zoom: FIT,
         onZoom: fn(),
     },

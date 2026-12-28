@@ -9,6 +9,7 @@ describe('fitStyle（絵の縦横比を保って、舞台に収める大きさ�
     });
 });
 
+// FIT は、画面に合わせた状態（zoom.ts）。拡大しているときは、width と height が数（px）で、transform が文字。
 describe('stageStyle（拡大に合わせた舞台の大きさと位置）', () => {
     test('画面に合わせた状態は、fitStyle と同じ', () => {
         expect(stageStyle(320, 200, FIT)).toEqual(fitStyle(320, 200));
