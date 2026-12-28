@@ -74,6 +74,7 @@ describe('createProjectLoader（失敗と覚える数）', () => {
     });
 });
 
+// vi.useFakeTimers() は、setTimeout や Date を偽の時計にする（時間を自分で進める）。beforeEach / afterEach は、各テストの前後に動く。advanceTimersByTimeAsync(ミリ秒) は、偽の時計を進め、その間に果たされる約束も動かす。
 describe('createProjectLoader（失敗は覚えず、少し待って読み直す）', () => {
     beforeEach(() => {
         vi.useFakeTimers();
@@ -83,6 +84,7 @@ describe('createProjectLoader（失敗は覚えず、少し待って読み直す
         vi.useRealTimers();
     });
 
+    // vi.fn<() => void>() は、呼ばれた回数を数える偽の関数（<> の中は、その関数の型）。not.toHaveBeenCalled は「呼ばれていない」。toHaveBeenCalledTimes(1) は 1 回だけ呼ばれた。
     test('失敗は error の結果で返し、待つ間は同じ結果で、待ったあとは読み直す', async () => {
         const log = { calls: 0 };
         const fetchProject = async () => {
@@ -96,6 +98,7 @@ describe('createProjectLoader（失敗は覚えず、少し待って読み直す
         loader.subscribe(notified);
 
         const first = loader.load(1);
+        // 間隔 0 でも、取得は setTimeout のあとに始まるので、時計を 0 ミリ秒進めて動かす。
         await vi.advanceTimersByTimeAsync(0);
 
         expect(await first).toEqual({ kind: 'error', message: '書き込み中です' });
@@ -128,6 +131,7 @@ describe('createProjectLoader（失敗は覚えず、少し待って読み直す
     });
 });
 
+// Array(3).fill(値) は、同じ値が 3 つ並んだ配列。Promise.all([...]) は、全部の約束が果たされるのを待ち、結果を同じ順の配列で返す。void 式は、約束を待たずに捨てる印（検査が「待っていない」と怒らないように）。
 describe('createProjectLoader（連続の知らせは間引く）', () => {
     beforeEach(() => {
         vi.useFakeTimers();

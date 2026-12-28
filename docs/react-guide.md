@@ -29,6 +29,8 @@
 
 20. **（U3: データの読み込み）web/src/hooks/projectLoader.ts、viewer.ts の `parseProject`、useEventSource.ts の `openEventSource`（`event: project` を受ける）、web/src/components/templates/ViewerLayout.tsx と、それぞれのテスト:** 判別つきユニオン（`{ kind: 'ok' } | { kind: 'error' }`。`kind` を調べると使える項目が決まる）、`Promise<T>` と `.then(成功, 失敗)`（失敗を投げずに値にする）、`new Map<K, V>()`（入れた順を覚える表。古いものから捨てる）、クロージャ（関数が、外の `cache` を覚えたまま使う）、分割代入の名前替え `{ a: b }`、型の述語、`unknown` を確かめてから使う。`ReactNode` で、はめ込む場所を props で受ける。Tailwind は `h-screen`・`justify-between`・`min-w-0`・`shrink-0`・`overflow-y-auto`。テストは `async` / `await`、`Array.from({ length })`、`as` で言い張る偽物、`new MessageEvent(...)`。
 
+21. **（修正 1 回目: 失敗は覚えず読み直す）web/src/hooks/projectLoader.ts、web/tests/project-loader.test.ts:** 失敗の結果は、`retryMs` だけ同じ約束を返したあと、表から消して購読者に知らせる（`setTimeout(関数, ミリ秒)`、`version += 1`）。`createThrottledFetch` は、取得を `intervalMs` あけて 1 つずつにし、待つ間の呼び出しを 1 回にまとめる（`shared ??= ...`、`new Promise<void>((resolve) => setTimeout(resolve, wait))`、`Math.max`、`Date.now()`）。`async` / `try` / `catch` / `await`、項目名の後ろの `?`、分割代入の既定値、`new Set<型>()`、購読の入れ物（`subscribe` は「やめる関数」を返す）。テストは `vi.useFakeTimers()`、`advanceTimersByTimeAsync`、`vi.fn<() => void>()`、`Promise.all`、`void 式`。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
