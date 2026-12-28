@@ -125,6 +125,57 @@ fn 検査の設定ファイルを触ると赤() {
 }
 
 #[test]
+// web/ の検査の設定（型・lint・自作の検査・Storybook・E2E の設定と、違反の見本とそのテスト）も、緩めると検査が弱くなるので、設定として数える。
+fn web_の検査の設定を触ると赤() {
+    for name in [
+        "web/vite.config.ts",
+        "web/tsconfig.json",
+        "web/lint/rules.ts",
+        "web/lint/paint-plugin.ts",
+        "web/checks/run.mts",
+        "web/.storybook/main.ts",
+        "web/.storybook/vitest.config.ts",
+        "web/e2e/vitest.config.ts",
+        "web/tests/violations/bad/UsesAny.tsx",
+        "web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx",
+        "web/tests/lint-violations.test.ts",
+    ] {
+        let repo = TempRepo::new(
+            "web-config",
+            &[("a.txt", "1\n")],
+            &[(name, "const a = 1;\n")],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-config"], "{name}");
+        assert!(report.failed[0].message.contains(name));
+    }
+}
+
+#[test]
+// 同じ名前でも、web/ の外や、ふつうのコードとテストは、設定ではない。
+fn web_のふつうのコードとテストは設定に数えない() {
+    let repo = TempRepo::new(
+        "web-plain",
+        &[("a.txt", "1\n")],
+        &[
+            ("web/src/a.ts", "const a = 1;\n"),
+            ("web/src/hooks/zoom.ts", "const a = 1;\n"),
+            ("web/tests/zoom.test.ts", "const a = 1;\n"),
+            ("web/e2e/serve.e2e.ts", "const a = 1;\n"),
+            ("web/e2e/harness.ts", "const a = 1;\n"),
+            ("other/vite.config.ts", "const a = 1;\n"),
+            ("other/tsconfig.json", "{}\n"),
+        ],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert!(report.failed.is_empty());
+}
+
+#[test]
 // ラベルがあれば failed は空で、labeled に入る（main が標準出力に出す）。
 fn 設定の変更はラベルで通り_通したことが分かる() {
     let repo = TempRepo::new(
@@ -262,7 +313,7 @@ fn ts_の_コメント行と_web_の_tests_は大きさに数えない() {
         &[
             ("web/src/a.ts", &ts_comments),
             ("web/src/b.tsx", &ts_comments),
-            ("web/checks/c.mts", &ts_comments),
+            ("web/src/c.mts", &ts_comments),
             ("web/tests/big.test.ts", &lines(400, "const x = 1;")),
         ],
     );

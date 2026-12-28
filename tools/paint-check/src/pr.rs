@@ -13,6 +13,20 @@ use toml::{Table, Value};
 
 // 検査の設定ファイルの名前（空白で区切る）。どの場所にあっても、この名前なら設定として数える。
 const CONFIG_FILES: &str = "clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml rust-toolchain.toml rust-toolchain check.sh deny.toml deps-allowed.toml";
+// web/ の検査の設定（型・lint・自作の検査・Storybook・E2E の設定）の、リポジトリの一番上からの道。この道そのものが、設定として数える。
+const WEB_CONFIG_FILES: [&str; 3] = [
+    "web/vite.config.ts",
+    "web/tsconfig.json",
+    "web/e2e/vitest.config.ts",
+];
+// web/ の検査の設定のフォルダ。この下は全部、設定として数える。web/tests/violations/ は、わざと違反した見本で、消すと検査が緩むため。web/tests/lint-violations.test.ts は、その見本を読むテスト（これも設定）。
+const WEB_CONFIG_DIRS: [&str; 4] = [
+    "web/lint/",
+    "web/checks/",
+    "web/.storybook/",
+    "web/tests/violations/",
+];
+const WEB_VIOLATIONS_TEST: &str = "web/tests/lint-violations.test.ts";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
 // 検査を緩められる Cargo.toml の表の名前。lints は lint の強さ、patch と replace は依存の差し替え、profile はビルドの設定。workspace.lints は別に見る。
 const GUARDED_TABLES: [&str; 4] = ["lints", "patch", "replace", "profile"];
@@ -341,6 +355,9 @@ fn is_config_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
 
     CONFIG_FILES.split(' ').any(|file| file == name)
+        || WEB_CONFIG_FILES.contains(&path)
+        || WEB_CONFIG_DIRS.iter().any(|dir| path.starts_with(dir))
+        || path == WEB_VIOLATIONS_TEST
         || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
         || path.contains("/tests/golden/")
