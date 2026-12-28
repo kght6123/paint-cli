@@ -20,6 +20,8 @@ pub(crate) struct Staging<'a, S: ProjectReader> {
     // &'a S は、S を 'a の間だけ借りる。読むだけなので、読み取り専用の保存先（--dry-run）でも使える。
     base: &'a S,
     changes: Changes,
+    // true のときは、project.json を書き換えるたびに、もう参照されない blob をメモリから捨てる（--dry-run の再生用）。
+    discarding: bool,
     // limit はためてよい合計、staged はいまの合計（どちらもバイト数）。
     limit: usize,
     staged: usize,
@@ -68,6 +70,7 @@ impl<'a, S: ProjectReader> Staging<'a, S> {
         Self {
             base,
             changes,
+            discarding: false,
             limit: MAX_STAGED_BYTES,
             staged: 0,
         }
@@ -76,6 +79,27 @@ impl<'a, S: ProjectReader> Staging<'a, S> {
     // 上限だけを変えた値を作って返す。..self は「残りのフィールドは self から持ってくる」。テストで小さい上限を使う。
     pub(crate) fn limited(self, limit: usize) -> Self {
         Self { limit, ..self }
+    }
+
+    // 捨てるモードだけを変えた値を返す。本番は blob を全部書くので使わない。書かない --dry-run の再生だけが使う。
+    pub(crate) fn discarding(self) -> Self {
+        Self {
+            discarding: true,
+            ..self
+        }
+    }
+
+    // いまの画像とチェックポイントの画像のどれからも参照されない blob を捨てて、ためた合計を数え直す。
+    fn discard_unreferenced(&mut self, project: &Project) {
+        let blobs = &mut self.changes.blobs;
+        blobs.retain(|hash, _| {
+            *hash == project.image.blob
+                || project
+                    .checkpoints
+                    .iter()
+                    .any(|checkpoint| checkpoint.image.blob == *hash)
+        });
+        self.staged = blobs.values().map(Vec::len).sum();
     }
 
     // 借りている base を手放して、ためた変更だけを取り出す。このあと本物の保存先を書き換えられる。
@@ -145,6 +169,9 @@ impl<S: ProjectReader> Store for Staging<'_, S> {
 
     fn write_project(&mut self, project: &Project) -> Result<(), Error> {
         self.changes.project = Some(project.clone());
+        if self.discarding {
+            self.discard_unreferenced(project);
+        }
         Ok(())
     }
 }

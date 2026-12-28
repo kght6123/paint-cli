@@ -3,7 +3,7 @@ use crate::apply::{Applied, ApplyError, Step};
 use crate::error::Error;
 use crate::init::start;
 use crate::op::{Op, load_image, run_op};
-use crate::staging::Staging;
+use crate::staging::{MAX_STAGED_BYTES, Staging};
 use crate::store::{BlobSource, ImageRef, Project, ProjectReader, Store};
 use paint_domain::image::MAX_BYTES;
 use paint_domain::patch::MAX_EXTERNAL_BYTES;
@@ -90,8 +90,17 @@ pub fn replay_preview(
     source: &impl BlobSource,
     request: &ReplayRequest<'_>,
 ) -> Result<Replayed, ApplyError> {
+    preview(source, request, MAX_STAGED_BYTES)
+}
+
+// ためてよい画像の合計を引数に取る版。本番は blob をそのまま保存先へ書くので、ここでは使われない blob を捨てながら進める。
+fn preview(
+    source: &impl BlobSource,
+    request: &ReplayRequest<'_>,
+    staged_limit: usize,
+) -> Result<Replayed, ApplyError> {
     let empty = Empty;
-    let mut staging = Staging::new(&empty);
+    let mut staging = Staging::new(&empty).limited(staged_limit).discarding();
 
     run(&mut staging, source, request)
 }
@@ -232,9 +241,11 @@ fn import_external(store: &mut impl Store, source: &impl BlobSource, op: &Op) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{LoggedInit, LoggedOp, ReplayLog, ReplayRequest, Warning, replay, replay_preview};
+    use super::{
+        LoggedInit, LoggedOp, ReplayLog, ReplayRequest, Warning, preview, replay, replay_preview,
+    };
     use crate::error::Error;
-    use crate::op::tests::{MemoryStore, all_ops, stored};
+    use crate::op::tests::{MemoryStore, all_ops, region_op, stored};
     use crate::op::{Op, run_op};
     use crate::store::{BlobSource, ImageRef, LogLine};
     use std::collections::BTreeMap;
@@ -255,20 +266,41 @@ mod tests {
         }
     }
 
-    // すべての操作を実行した元の保存先。
-    fn original() -> MemoryStore {
+    // 操作を順に実行した元の保存先。
+    fn recorded(ops: &[Op]) -> MemoryStore {
         let mut store = stored();
-        for op in all_ops() {
-            run_op(&mut store, &op).expect("実行できる");
+        for op in ops {
+            run_op(&mut store, op).expect("実行できる");
         }
         store
     }
 
-    // 保存先のログの行（ヘッダと init を除く）を、再生する操作の並びにする。行番号は通し番号 + 1（1 行目はヘッダ）。
+    // すべての操作を実行した元の保存先。
+    fn original() -> MemoryStore {
+        recorded(&all_ops())
+    }
+
+    // 範囲を 1 つ作ってから、色を変えながら塗る操作の並び。塗るたびに別の画像（別の blob）になる。
+    fn repainting(times: u8) -> Vec<Op> {
+        let fills = (0..times).map(|step| Op::Fill {
+            color: [step, 255 - step, 0, 255],
+            region: "r1".to_string(),
+        });
+
+        std::iter::once(region_op(Some("r1")))
+            .chain(fills)
+            .collect()
+    }
+
     fn read_log(store: &MemoryStore) -> ReplayLog {
+        read_log_of(store, all_ops())
+    }
+
+    // 保存先のログの行（ヘッダと init を除く）を、再生する操作の並びにする。行番号は通し番号 + 1（1 行目はヘッダ）。
+    fn read_log_of(store: &MemoryStore, ops: Vec<Op>) -> ReplayLog {
         let ops = store.lines[2..]
             .iter()
-            .zip(all_ops())
+            .zip(ops)
             // zip は 2 つの並びを組にする。2.. は 2 から始まる終わりの無い範囲。
             .zip(2..)
             .map(|((line, op), seq)| LoggedOp {
@@ -441,5 +473,20 @@ mod tests {
         let replayed = replay(&mut again, &source, &request(&log)).expect("再生できる");
 
         assert_eq!(previewed, replayed);
+    }
+
+    #[test]
+    fn 操作ごとに別の画像ができる長いログは_本番が通れば_preview_も上限に当たらず通る() {
+        let first = recorded(&repainting(40));
+        let log = read_log_of(&first, repainting(40));
+        let source = Blobs(first.blobs.clone());
+        let mut again = MemoryStore::default();
+
+        let replayed = replay(&mut again, &source, &request(&log)).expect("本番は通る");
+        // 4×3 の画像は 48 バイト。200 バイトでは 5 枚目で上限を超える。
+        let previewed = preview(&source, &request(&log), 200).expect("見積もりも通る");
+
+        assert_eq!(previewed, replayed);
+        assert_eq!(replayed.applied.steps.len(), 42);
     }
 }
