@@ -47,3 +47,30 @@ jobs:
         run: npm ci --ignore-scripts
       - name: check.sh
         run: ./check.sh
+
+  # ジョブ2: Storybook のビルドと操作テスト。手元の check.sh（1分以内）には入れず、CI だけで流す。
+  storybook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: web のライブラリを入れる
+        working-directory: web
+        run: npm ci --ignore-scripts
+      # Playwright が動かす Chromium と、Linux で動くのに要る部品を入れる。npm ci で入った playwright と同じ版の Chromium が入る。
+      - name: Chromium を入れる
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      # build-storybook は、Storybook がビルドできることを確かめる。
+      - name: Storybook をビルドする
+        working-directory: web
+        run: npm run build-storybook
+      # test-storybook は、全てのストーリーの play 関数を Chromium で動かす。
+      - name: 操作テスト（test-storybook）
+        working-directory: web
+        run: npm run test-storybook -- --reporter=verbose

@@ -3,3 +3,6 @@
 node_modules/
 # vp build でできる出力（ビルドでできるファイルはコミットしない）。
 dist/
+storybook-static/
+# Storybook が動いている間だけ作られる鍵のファイル。
+.storybook/storybook.lock
