@@ -94,6 +94,7 @@ describe('isPixelated と zoomLabel（画素が見える表示と、倍率の文
         expect(isPixelated(free(4), 1)).toBe(true);
     });
 
+    // 画面に合わせた状態は、倍率が（絵の大きさと表示領域で決まる）fit の倍率。小さい絵を画面に合わせて大きく見せるときも、4 倍以上なら画素が見える表示。
     test('画面に合わせた状態でも、実際の倍率（fit の倍率）が 4 倍以上なら、画素が見える表示', () => {
         expect(isPixelated(FIT, 1.44)).toBe(false);
         expect(isPixelated(FIT, 7.2)).toBe(true);

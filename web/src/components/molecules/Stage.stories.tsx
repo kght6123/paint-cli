@@ -92,6 +92,7 @@ export const Drag: Story = {
     },
 };
 
+// 小さい絵（64×40）を画面に合わせると、置き場所（640×288）では 7.2 倍。画面に合わせた状態でも、実際の倍率が 4 倍以上なので、画素が見える表示になる（表示領域の大きさは、描いたあとに測るので、waitFor で待つ）。
 export const SmallFit: Story = {
     name: '小さい絵は、画面に合わせた状態でも、4 倍以上に大きく見えるなら、画素が見える表示になる',
     render: () => <ZoomDemo start={FIT} size={{ width: 64, height: 40 }} />,

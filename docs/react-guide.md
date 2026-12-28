@@ -49,6 +49,8 @@
 
 30. **（V3 修正 1 回目: 小さい絵の拡大とホイール）web/src/hooks/zoom.ts の `zoomReducer` の下限と `wheelFactor`、web/src/hooks/useZoomGestures.ts の `wheel`、web/src/components/templates/ViewerLayout.tsx、web/src/pages/ProjectPage.tsx の `wipeProps`:** 倍率の下限は `Math.min(fit, 1)`（画面に合わせた倍率と、等倍の小さいほう）。小さい絵は、画面に合わせた倍率が 1 より大きいので、等倍から拡大・縮小しても、画面に合わせた状態に戻らない。`[1, 16, 400][deltaMode] ?? 1` は、配列を番号で引き、範囲外（`undefined`）なら 1（ホイールの単位が、画素・行・ページのどれでも、画素に換算する）。React の `onWheel` は passive で `preventDefault` が呼べないので、外側の `ViewerLayout` を `overflow-hidden`（はみ出しを隠し、スクロールさせない）にして、ホイールでページが動かないようにした。`{...wipeProps}` は、まとめた値のオブジェクトを props として全部渡す書き方（`dispatch: wipeDispatch` は項目名の付け替え）。
 
+31. **（V3b: 画面に合わせた状態の画素表示）web/src/hooks/useZoomGestures.ts の `view` と `fit`、web/src/hooks/zoom.ts の `isPixelated`、web/src/components/molecules/Stage.tsx、そのストーリー `SmallFit`:** 画面に合わせた状態でも、小さい絵は大きく見える。実際の倍率（`fitScale` = 表示領域 ÷ 絵）が 4 倍以上なら、`image-rendering: pixelated` にする。表示領域の大きさは、描いたあとにしか分からないので、`ResizeObserver`（要素の大きさが変わるたびに知らせる）で測り、測った値は画面に出るので `useReducer((_: number, next: number) => next, 1)`（受けた値をそのまま次の状態にする reducer）で持つ。`ref` に関数（`view(node)`）を渡すと、要素が付いたとき `node` を受け取り、返した関数が、外れるとき呼ばれる（`useEffect` なしで、始めと後片付けを書ける）。ストーリーは、測ったあとに変わるので `waitFor` で待つ。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
