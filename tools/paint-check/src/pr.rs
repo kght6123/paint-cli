@@ -399,15 +399,18 @@ fn npm_added(git: &Git) -> io::Result<Vec<String>> {
     Ok(after
         .iter()
         .filter_map(|(name, specs)| {
+            // let Some(old) = 式 else { ... } は、Some のときだけ中身を old に取り出し、None（base に無い名前）なら else の中で抜ける（let-else）。return Some(...) は、このクロージャの結果が「新しい依存」。
             let Some(old) = before.get(name) else {
                 return Some(format!("{WEB_PACKAGE_JSON} の {name}"));
             };
+            // specs.difference(old) は、増えた版（HEAD にあって base に無い版）。.map(String::as_str) は、文字を借りに変える。.filter(|spec| !is_semver_range(spec)) は、semver の範囲でないものだけ残す。
             let odd: Vec<&str> = specs
                 .difference(old)
                 .map(String::as_str)
                 .filter(|spec| !is_semver_range(spec))
                 .collect();
 
+            // (条件).then(|| 値) は、条件が真のときだけ Some(値)。odd.join("、") は、文字を「、」でつなぐ。
             (!odd.is_empty()).then(|| format!("{WEB_PACKAGE_JSON} の {name}（{}）", odd.join("、")))
         })
         .collect())
@@ -415,13 +418,14 @@ fn npm_added(git: &Git) -> io::Result<Vec<String>> {
 
 // 版の書き方が、semver の範囲（^1.2.3、~1.2、>=1 <2、*、latest など）か。前後の空白は取り除いて見る。semver の範囲には : も / も出てこないので、どちらかを含めば、別のパッケージ・git・ファイル・URL・owner/repo など（npm:・jsr:・portal:・patch:・catalog:・git+・file:・http: など、知らない始まりも）で、範囲ではない。
 fn is_semver_range(spec: &str) -> bool {
+    // trim() は、前後の空白（タブや改行も）を除いた借り。contains(':') は、その文字を含むか。
     let trimmed = spec.trim();
 
     !trimmed.contains(':') && !trimmed.contains('/')
 }
 
-// package.json（JSON の値）の依存の表を、（表示する名前, 版の書き方）の表にする。dependencies と devDependencies は名前だけ、ほかは「表の名前 の 名前」。bundle の並びは、版が無いので空の文字。
-// BTreeMap<キー, 値> は、キーの順に並ぶ表。&mut entries は、書き換えてよい借り方で、関数に渡す。.and_then(Json::as_array) は、配列（[ ]）ならそれを借りる。.into_iter().flatten() は、Option（Some なら 1 つ、None なら 0 個）を並びとして扱う。
+// package.json（JSON の値）の依存の表を、（表示する名前, 版の書き方の集まり）の表にする。dependencies と devDependencies は名前だけ、ほかは「表の名前 の 名前」。bundle の並びは、版が無いので空の文字。
+// （修正）値は、版の書き方の BTreeSet（同じ名前の版を全部持つ。dependencies と devDependencies の同じ名前が、あとの表で上書きされない）。BTreeMap<キー, 値> は、キーの順に並ぶ表。&mut entries は、書き換えてよい借り方で、関数に渡す。.and_then(Json::as_array) は、配列（[ ]）ならそれを借りる。.into_iter().flatten() は、Option（Some なら 1 つ、None なら 0 個）を並びとして扱う。
 fn npm_entries(package: &Json) -> BTreeMap<String, BTreeSet<String>> {
     let mut entries = BTreeMap::new();
 
@@ -439,6 +443,7 @@ fn npm_entries(package: &Json) -> BTreeMap<String, BTreeSet<String>> {
             .flatten()
             .filter_map(Json::as_str);
         for name in names {
+            // entries.entry(キー).or_default().insert(値) は、キーの項目（無ければ空の集まりを作って）に、値を足す。同じ値を 2 回足しても 1 つ。
             entries
                 .entry(entry_name(list, name))
                 .or_default()
