@@ -22,7 +22,7 @@ const WEB_CONFIG_FILES: [&str; 3] = [
     "web/tsconfig.json",
     "web/e2e/vitest.config.ts",
 ];
-// web/ の検査の設定のフォルダ。この下は全部、設定として数える。web/tests/violations/ は、わざと違反した見本で、消すと検査が緩むため。web/tests/lint-violations.test.ts は、その見本を読むテスト（これも設定）。
+// web/ の検査の設定のフォルダ。この下は全部、設定として数える。web/tests/violations/ は、わざと違反した見本で、消すと検査が緩むため。
 const WEB_CONFIG_DIRS: [&str; 4] = [
     "web/lint/",
     "web/checks/",
@@ -48,19 +48,14 @@ const PACKAGE_CONFIG_FIELDS: [&str; 8] = [
 const PACKAGE_DEPENDENCY_TABLES: [&str; 3] =
     ["peerDependencies", "optionalDependencies", "overrides"];
 const PACKAGE_BUNDLE_LISTS: [&str; 2] = ["bundleDependencies", "bundledDependencies"];
-// 版の書き方が、semver の範囲ではなく、別のパッケージ・git・ファイル・URL を指すものの始まり。/ を含むもの（owner/repo、./x）も同じ。
-const NON_SEMVER_PREFIXES: [&str; 9] = [
-    "npm:",
-    "git",
-    "file:",
-    "link:",
-    "http:",
-    "https:",
-    "workspace:",
-    "bitbucket:",
-    "gist:",
+// web/tests/ のうち、検査そのもの（見本の読み込み・自作の検査・check.sh の段）を確かめるテストと、その道具（tree.ts）も設定。弱めると検査が緩むため。ふつうのテスト（zoom.test.ts など）は設定ではない。
+const WEB_CHECK_TESTS: [&str; 5] = [
+    "web/tests/lint-violations.test.ts",
+    "web/tests/checks.test.ts",
+    "web/tests/order.test.ts",
+    "web/tests/pipeline.test.ts",
+    "web/tests/tree.ts",
 ];
-const WEB_VIOLATIONS_TEST: &str = "web/tests/lint-violations.test.ts";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
 // 検査を緩められる Cargo.toml の表の名前。lints は lint の強さ、patch と replace は依存の差し替え、profile はビルドの設定。workspace.lints は別に見る。
 const GUARDED_TABLES: [&str; 4] = ["lints", "patch", "replace", "profile"];
@@ -396,38 +391,42 @@ fn package_config_changes(git: &Git) -> io::Result<Vec<&'static str>> {
         .collect())
 }
 
-// web/package.json に、新しい依存が増えたか。増えたものを「web/package.json の 名前」の形で返す。新しい依存は、base に無かった名前（dependencies・devDependencies・peerDependencies・optionalDependencies・overrides・bundleDependencies）と、すでにある名前の版を、semver の範囲でないもの（別のパッケージ・git・ファイル・URL）に替えたもの。
-// after.iter() は（名前, 版）の組を 1 つずつ見る。filter_map は、Some のものだけ残す。match before.get(name) は、base の同じ名前の版を引いて、3 つに分ける: None（base に無い名前）は新しい依存、Some(old) if old != spec && ... は、版が変わって、新しい版が semver の範囲でないもの（if の付いた腕は、ガード付きの match）、Some(_) は、それ以外（何も言わない）。{spec} は、文の中に変数を埋め込む。
+// web/package.json に、新しい依存が増えたか。増えたものを「web/package.json の 名前」の形で返す。新しい依存は、base に無かった名前（dependencies・devDependencies・peerDependencies・optionalDependencies・overrides・bundleDependencies）と、すでにある名前に増えた版のうち、semver の範囲でないもの（別のパッケージ・git・ファイル・URL など）。同じ名前を dependencies と devDependencies の両方に書けるので、名前ごとに版を全部持って比べる（表の間で、同じ版のまま名前を移すだけなら、版の集まりは変わらない）。
 fn npm_added(git: &Git) -> io::Result<Vec<String>> {
     let before = npm_entries(&package_json(git, &git.base)?);
     let after = npm_entries(&package_json(git, "HEAD")?);
 
     Ok(after
         .iter()
-        .filter_map(|(name, spec)| match before.get(name) {
-            None => Some(format!("{WEB_PACKAGE_JSON} の {name}")),
-            Some(old) if old != spec && !is_semver_range(spec) => {
-                Some(format!("{WEB_PACKAGE_JSON} の {name}（{spec}）"))
-            }
-            Some(_) => None,
+        .filter_map(|(name, specs)| {
+            // let Some(old) = 式 else { ... } は、Some のときだけ中身を old に取り出し、None（base に無い名前）なら else の中で抜ける（let-else）。return Some(...) は、このクロージャの結果が「新しい依存」。
+            let Some(old) = before.get(name) else {
+                return Some(format!("{WEB_PACKAGE_JSON} の {name}"));
+            };
+            // specs.difference(old) は、増えた版（HEAD にあって base に無い版）。.map(String::as_str) は、文字を借りに変える。.filter(|spec| !is_semver_range(spec)) は、semver の範囲でないものだけ残す。
+            let odd: Vec<&str> = specs
+                .difference(old)
+                .map(String::as_str)
+                .filter(|spec| !is_semver_range(spec))
+                .collect();
+
+            // (条件).then(|| 値) は、条件が真のときだけ Some(値)。odd.join("、") は、文字を「、」でつなぐ。
+            (!odd.is_empty()).then(|| format!("{WEB_PACKAGE_JSON} の {name}（{}）", odd.join("、")))
         })
         .collect())
 }
 
-// 版の書き方が、semver の範囲（^1.2.3、~1.2、>=1 <2、*、latest など）か。別のパッケージ・git・ファイル・URL・owner/repo は、範囲ではない。
-// to_lowercase() は小文字にした新しい文字。contains('/') は、その文字を含むか。.iter().any(|prefix| ...) は、始まりの 1 つでも合えば真。! は真偽を反対にする。
+// 版の書き方が、semver の範囲（^1.2.3、~1.2、>=1 <2、*、latest など）か。前後の空白は取り除いて見る。semver の範囲には : も / も出てこないので、どちらかを含めば、別のパッケージ・git・ファイル・URL・owner/repo など（npm:・jsr:・portal:・patch:・catalog:・git+・file:・http: など、知らない始まりも）で、範囲ではない。
 fn is_semver_range(spec: &str) -> bool {
-    let lower = spec.to_lowercase();
+    // trim() は、前後の空白（タブや改行も）を除いた借り。contains(':') は、その文字を含むか。
+    let trimmed = spec.trim();
 
-    !spec.contains('/')
-        && !NON_SEMVER_PREFIXES
-            .iter()
-            .any(|prefix| lower.starts_with(prefix))
+    !trimmed.contains(':') && !trimmed.contains('/')
 }
 
-// package.json（JSON の値）の依存の表を、（表示する名前, 版の書き方）の表にする。dependencies と devDependencies は名前だけ、ほかは「表の名前 の 名前」。bundle の並びは、版が無いので空の文字。
-// BTreeMap<キー, 値> は、キーの順に並ぶ表。&mut entries は、書き換えてよい借り方で、関数に渡す。.and_then(Json::as_array) は、配列（[ ]）ならそれを借りる。.into_iter().flatten() は、Option（Some なら 1 つ、None なら 0 個）を並びとして扱う。
-fn npm_entries(package: &Json) -> BTreeMap<String, String> {
+// package.json（JSON の値）の依存の表を、（表示する名前, 版の書き方の集まり）の表にする。dependencies と devDependencies は名前だけ、ほかは「表の名前 の 名前」。bundle の並びは、版が無いので空の文字。
+// （修正）値は、版の書き方の BTreeSet（同じ名前の版を全部持つ。dependencies と devDependencies の同じ名前が、あとの表で上書きされない）。BTreeMap<キー, 値> は、キーの順に並ぶ表。&mut entries は、書き換えてよい借り方で、関数に渡す。.and_then(Json::as_array) は、配列（[ ]）ならそれを借りる。.into_iter().flatten() は、Option（Some なら 1 つ、None なら 0 個）を並びとして扱う。
+fn npm_entries(package: &Json) -> BTreeMap<String, BTreeSet<String>> {
     let mut entries = BTreeMap::new();
 
     for table in ["dependencies", "devDependencies"] {
@@ -444,7 +443,11 @@ fn npm_entries(package: &Json) -> BTreeMap<String, String> {
             .flatten()
             .filter_map(Json::as_str);
         for name in names {
-            entries.insert(entry_name(list, name), String::new());
+            // entries.entry(キー).or_default().insert(値) は、キーの項目（無ければ空の集まりを作って）に、値を足す。同じ値を 2 回足しても 1 つ。
+            entries
+                .entry(entry_name(list, name))
+                .or_default()
+                .insert(String::new());
         }
     }
 
@@ -454,7 +457,7 @@ fn npm_entries(package: &Json) -> BTreeMap<String, String> {
 // 表（JSON のオブジェクト）の項目を、entries に足す。値が入れ子のオブジェクト（overrides の入れ子）なら、「親 > 子」の名前で、中も足す（子の名前が . なら、親の名前のまま）。
 // &mut BTreeMap は、書き換えてよい借り方。value.and_then(Json::as_object).into_iter().flatten() は、オブジェクトなら（キー, 値）の組を 1 つずつ。if ... { } else { } は、値を返す式で、name に入れる。spec.is_object() は、入れ子のオブジェクトか（自分を呼んで、中も足す。再帰）。as_str().map_or_else(|| 文字にする, str::to_string) は、文字ならそのまま、そうでなければ JSON の書き方の文字にする。
 fn add_entries(
-    entries: &mut BTreeMap<String, String>,
+    entries: &mut BTreeMap<String, BTreeSet<String>>,
     table: &str,
     parent: &str,
     value: Option<&Json>,
@@ -476,7 +479,10 @@ fn add_entries(
             let text = spec
                 .as_str()
                 .map_or_else(|| spec.to_string(), str::to_string);
-            entries.insert(entry_name(table, &name), text);
+            entries
+                .entry(entry_name(table, &name))
+                .or_default()
+                .insert(text);
         }
     }
 }
@@ -527,7 +533,7 @@ fn is_config_path(path: &str) -> bool {
         // iter().any(|dir| ...) は、フォルダの名前を 1 つずつ見て、1 つでも条件（path がその名前で始まる）に合えば true。|dir| ... は、その場で書く関数（クロージャ）。
         || WEB_CONFIG_DIRS.iter().any(|dir| path.starts_with(dir))
         // == は、文字の中身が同じか。
-        || path == WEB_VIOLATIONS_TEST
+        || WEB_CHECK_TESTS.contains(&path)
         || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
         || path.contains("/tests/golden/")

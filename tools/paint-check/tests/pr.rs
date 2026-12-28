@@ -142,6 +142,10 @@ fn web_の検査の設定を触ると赤() {
         "web/tests/violations/bad/UsesAny.tsx",
         "web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx",
         "web/tests/lint-violations.test.ts",
+        "web/tests/checks.test.ts",
+        "web/tests/order.test.ts",
+        "web/tests/pipeline.test.ts",
+        "web/tests/tree.ts",
     ] {
         let repo = TempRepo::new(
             "web-config",
@@ -1337,4 +1341,87 @@ fn web_の_package_json_の設定の項目を変えると設定として赤() {
             "{field}"
         );
     }
+}
+
+#[test]
+// dependencies と devDependencies は、同じ名前を両方に書ける。片方に base と同じ版があっても、もう片方に足した版が semver でなければ、新しい依存（どちらの向きでも）。
+fn 同じ名前を別の表に足した版が_semver_でないと赤() {
+    let in_dependencies = PACKAGE_JSON.replace(
+        "\"react\": \"^19.3.0\"",
+        "\"react\": \"^19.3.0\",\n    \"vitest\": \"npm:evil@1.0.0\"",
+    );
+    let in_dev_dependencies = PACKAGE_JSON.replace(
+        "\"vitest\": \"5.1.2\"",
+        "\"vitest\": \"5.1.2\",\n    \"react\": \"npm:evil@1.0.0\"",
+    );
+    for (head, name) in [(in_dependencies, "vitest"), (in_dev_dependencies, "react")] {
+        let found = package_findings("pkg-same-name", PACKAGE_JSON, &head);
+
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].0, "allow-new-dependency", "{name}");
+        assert!(
+            found[0].1.contains(name) && found[0].1.contains("npm:evil@1.0.0"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+// 前後の空白や、知らない始まり（jsr:・portal:・patch:・catalog: など）の版も、semver ではない。
+fn 前後の空白や知らない始まりの版も_semver_でないとして赤() {
+    for value in [
+        " npm:evil@1.0.0",
+        "npm:evil@1.0.0 ",
+        "\\tgit+https://example.com/x.git",
+        "jsr:@evil/x@1",
+        "portal:../x",
+        "patch:react@1#./x.patch",
+        "catalog:default",
+        " owner/repo ",
+    ] {
+        let head = PACKAGE_JSON.replace("\"^19.3.0\"", &format!("\"{value}\""));
+
+        let found = package_findings("pkg-odd-spec", PACKAGE_JSON, &head);
+
+        assert_eq!(found.len(), 1, "{value:?}");
+        assert_eq!(found[0].0, "allow-new-dependency", "{value:?}");
+    }
+}
+
+#[test]
+// 同じ版のまま、dependencies と devDependencies の間で名前を移すだけなら通る。前後に空白のある semver の範囲も通る。
+fn 表の間で名前を移すだけの変更は通る() {
+    let react_to_dev = PACKAGE_JSON
+        .replace("    \"react\": \"^19.3.0\"\n", "")
+        .replace(
+            "\"vitest\": \"5.1.2\"",
+            "\"vitest\": \"5.1.2\",\n    \"react\": \"^19.3.0\"",
+        );
+    let vitest_to_deps = PACKAGE_JSON
+        .replace(
+            ",\n  \"devDependencies\": {\n    \"vitest\": \"5.1.2\"\n  }",
+            "",
+        )
+        .replace(
+            "\"react\": \"^19.3.0\"",
+            "\"react\": \"^19.3.0\",\n    \"vitest\": \"5.1.2\"",
+        );
+    let spaced = PACKAGE_JSON.replace("\"^19.3.0\"", "\" ^19.3.0 \"");
+    for head in [react_to_dev, vitest_to_deps, spaced] {
+        assert!(
+            package_findings("pkg-move", PACKAGE_JSON, &head).is_empty(),
+            "{head}"
+        );
+    }
+}
+
+#[test]
+// overrides に新しいキーを足すと、値が $react のような参照でも赤（今のまま）。
+fn overrides_の新しいキーは参照でも赤() {
+    let head = with_field("overrides", "{ \"left-pad\": \"$react\" }");
+
+    let found = package_findings("pkg-override-ref", PACKAGE_JSON, &head);
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, "allow-new-dependency");
 }
