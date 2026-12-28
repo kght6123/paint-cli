@@ -43,6 +43,7 @@ describe('zoomReducer（拡大の状態）', () => {
         expect(state).toEqual(free(8, -100, -50));
     });
 
+    // 大きい絵は、画面に合わせた倍率（fit）が 1 より小さい（ここでは 0.5）。下限はその fit で、それより小さくはならず、画面に合わせた状態に戻る。
     test('大きい絵は、画面に合わせた倍率より小さくはならず、画面に合わせた状態に戻る', () => {
         const zoom = (state: ZoomState) => zoomReducer(state, { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: 0.5 });
 
@@ -50,6 +51,7 @@ describe('zoomReducer（拡大の状態）', () => {
         expect(zoom(FIT)).toBe(FIT);
     });
 
+    // 小さい絵（64×40）は、画面に合わせると 10 倍（fit = 10）。等倍（1）にしてから拡大・縮小しても、画面に合わせた状態に戻らない。倍率の下限は、画面に合わせた倍率と 1 の小さいほう。
     test('小さい絵で等倍にしたあと、拡大しても、画面に合わせた状態に戻らない', () => {
         const zoom = (factor: number) => zoomReducer(free(1), { type: 'zoomBy', factor, px: 0, py: 0, fit: 10 });
 
@@ -72,6 +74,7 @@ describe('zoomReducer（拡大の状態）', () => {
 
 // toBeGreaterThan と toBeLessThan は、「より大きい」「より小さい」。toBeCloseTo は小数の誤差を許す。
 describe('wheelFactor（ホイールの回転から、拡大の掛け率）', () => {
+    // deltaMode は、deltaY の単位。0 は画素、1 は行（1 行 = 16 画素として換算）、2 はページ（1 ページ = 400 画素として換算）。
     test('行やページ単位のホイールは、画素に換算する', () => {
         expect(wheelFactor(-3, 1)).toBeCloseTo(wheelFactor(-48, 0));
         expect(wheelFactor(-1, 2)).toBeCloseTo(wheelFactor(-400, 0));

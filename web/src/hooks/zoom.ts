@@ -27,6 +27,7 @@ export function fitScale(boxWidth: number, boxHeight: number, width: number, hei
     return width > 0 && height > 0 ? Math.min(boxWidth / width, boxHeight / height) : 1;
 }
 
+// deltaMode は、deltaY の単位（WheelEvent.deltaMode）。0 は画素、1 は行、2 はページ。行は 16 画素、ページは 400 画素として、画素に換算する。deltaMode = 0 は、渡されなければ 0（引数の既定値）。[1, 16, 400][deltaMode] は、deltaMode 番目の倍率（画素 1、行 16、ページ 400）を引き、範囲外なら undefined なので ?? 1。
 // Math.exp(x) は、e の x 乗。ホイールを上に回す（deltaY が負）と 1 より大きく、下に回すと 1 より小さい。同じ量を逆に回すと、掛けて 1 に戻る。
 export function wheelFactor(deltaY: number, deltaMode = 0): number {
     return Math.exp(-deltaY * ([1, 16, 400][deltaMode] ?? 1) * WHEEL_STEP);
