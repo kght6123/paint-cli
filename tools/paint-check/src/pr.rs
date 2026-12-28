@@ -22,7 +22,7 @@ const WEB_CONFIG_FILES: [&str; 3] = [
     "web/tsconfig.json",
     "web/e2e/vitest.config.ts",
 ];
-// web/ の検査の設定のフォルダ。この下は全部、設定として数える。web/tests/violations/ は、わざと違反した見本で、消すと検査が緩むため。web/tests/lint-violations.test.ts は、その見本を読むテスト（これも設定）。
+// web/ の検査の設定のフォルダ。この下は全部、設定として数える。web/tests/violations/ は、わざと違反した見本で、消すと検査が緩むため。
 const WEB_CONFIG_DIRS: [&str; 4] = [
     "web/lint/",
     "web/checks/",
@@ -60,7 +60,14 @@ const NON_SEMVER_PREFIXES: [&str; 9] = [
     "bitbucket:",
     "gist:",
 ];
-const WEB_VIOLATIONS_TEST: &str = "web/tests/lint-violations.test.ts";
+// web/tests/ のうち、検査そのもの（見本の読み込み・自作の検査・check.sh の段）を確かめるテストと、その道具（tree.ts）も設定。弱めると検査が緩むため。ふつうのテスト（zoom.test.ts など）は設定ではない。
+const WEB_CHECK_TESTS: [&str; 5] = [
+    "web/tests/lint-violations.test.ts",
+    "web/tests/checks.test.ts",
+    "web/tests/order.test.ts",
+    "web/tests/pipeline.test.ts",
+    "web/tests/tree.ts",
+];
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
 // 検査を緩められる Cargo.toml の表の名前。lints は lint の強さ、patch と replace は依存の差し替え、profile はビルドの設定。workspace.lints は別に見る。
 const GUARDED_TABLES: [&str; 4] = ["lints", "patch", "replace", "profile"];
@@ -527,7 +534,7 @@ fn is_config_path(path: &str) -> bool {
         // iter().any(|dir| ...) は、フォルダの名前を 1 つずつ見て、1 つでも条件（path がその名前で始まる）に合えば true。|dir| ... は、その場で書く関数（クロージャ）。
         || WEB_CONFIG_DIRS.iter().any(|dir| path.starts_with(dir))
         // == は、文字の中身が同じか。
-        || path == WEB_VIOLATIONS_TEST
+        || WEB_CHECK_TESTS.contains(&path)
         || path.starts_with(".github/")
         || path.starts_with("tests/golden/")
         || path.contains("/tests/golden/")

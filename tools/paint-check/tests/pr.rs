@@ -142,6 +142,10 @@ fn web_の検査の設定を触ると赤() {
         "web/tests/violations/bad/UsesAny.tsx",
         "web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx",
         "web/tests/lint-violations.test.ts",
+        "web/tests/checks.test.ts",
+        "web/tests/order.test.ts",
+        "web/tests/pipeline.test.ts",
+        "web/tests/tree.ts",
     ] {
         let repo = TempRepo::new(
             "web-config",
