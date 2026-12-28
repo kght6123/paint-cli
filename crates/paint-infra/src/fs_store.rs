@@ -23,6 +23,12 @@ pub struct FsReader {
     _lock: File,
 }
 
+// paint serve の閲覧用に開いた .paint/。ロックを取らず、何も書かない。書く paint の排他ロックにも、読む paint の共有ロックにも参加しない（排他は書き込みの直列化のためで、閲覧は邪魔も邪魔されもしない）。
+// 途中の状態を読まない理由: project.json は write_atomic（一時ファイル → rename）で置き換わり、blob は project.json より先に書かれて消されない。だから、いつ読んでも、全部書けた project.json と、それが指す blob が読める。
+pub struct FsViewer {
+    dir: PathBuf,
+}
+
 // --blobs で渡した場所。読むだけで、ロックもかけず、何も書かない。
 pub struct FsBlobs {
     dir: PathBuf,
@@ -127,6 +133,36 @@ impl FsReader {
         let lock = open_layout(&dir, Lock::Shared)?;
 
         Ok(Self { dir, _lock: lock })
+    }
+}
+
+impl FsViewer {
+    /// すでにある .paint/ を、閲覧のために開く。ロックは取らない。
+    /// # Errors
+    /// .paint が無いとき（`Error::NotFound`）。
+    // FsReader::open と同じ形だが、open_layout（フォルダの確認とロック）を使わず、フォルダの確認だけをする。is_dir() は、フォルダかどうか。
+    pub fn open(project_dir: &Path) -> Result<Self, Error> {
+        let dir = project_dir.join(".paint");
+        if !dir.is_dir() {
+            return Err(Error::NotFound(format!(
+                "{} がありません。先に paint init を実行してください",
+                dir.display()
+            )));
+        }
+
+        // Self { dir } は、フィールド名 dir と同じ名前の変数 dir を渡す省略。ロックのファイルは持たないので、FsReader のような _lock の項目が無い。
+        Ok(Self { dir })
+    }
+}
+
+// 閲覧用も、読む約束を FsStore と同じ読み方で実装する。
+impl ProjectReader for FsViewer {
+    fn read_blob(&self, hash: &str, expected_len: usize) -> Result<Vec<u8>, Error> {
+        read_blob_in(&self.dir, hash, expected_len)
+    }
+
+    fn read_project(&self) -> Result<Project, Error> {
+        read_project_in(&self.dir)
     }
 }
 
@@ -563,7 +599,7 @@ fn try_lock(file: &File, lock: &Lock) -> Result<(), TryLockError> {
 #[cfg(test)]
 mod tests {
     // テストでは、本物の一時フォルダに作って確かめる。
-    use super::{FsReader, FsStore};
+    use super::{FsReader, FsStore, FsViewer};
     use crate::test_dir::TestDir;
     use paint_usecase::Image;
     use paint_usecase::error::Error;
@@ -837,6 +873,41 @@ mod tests {
         assert!(matches!(result, Err(Error::Conflict(_))));
         drop(writer);
         assert!(FsReader::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    // assert_eq!(a, b) は a と b が等しいか。viewer.read_project() の戻り値は Result で、Ok(project()) と比べる。drop(writer) は、writer をここで捨てて（排他ロックを外して）、持っている間だけ読めたことを確かめる。
+    // paint serve の閲覧は、書く paint の排他ロックに参加しない。書く側が持っている間も、同じ project.json を読める。
+    fn 閲覧用は書き込み用が排他ロックを持っている間も開けて読める() {
+        let dir = TestDir::new("fs_viewer_while_writer");
+        committed(&dir);
+        let writer = FsStore::open(dir.path()).expect("開ける");
+
+        let viewer = FsViewer::open(dir.path()).expect("書いている間も開ける");
+
+        assert_eq!(viewer.read_project(), Ok(project()));
+        drop(writer);
+    }
+
+    #[test]
+    fn 閲覧用に開いている間も書き込み用に開ける() {
+        let dir = TestDir::new("fs_viewer_not_blocking");
+        committed(&dir);
+        let viewer = FsViewer::open(dir.path()).expect("開ける");
+
+        let writer = FsStore::open(dir.path());
+
+        assert!(writer.is_ok());
+        assert_eq!(viewer.read_project(), Ok(project()));
+    }
+
+    #[test]
+    fn paint_が無ければ閲覧用にも開けず対象なしになる() {
+        let dir = TestDir::new("fs_viewer_missing");
+
+        let result = FsViewer::open(dir.path());
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
     }
 
     #[test]
