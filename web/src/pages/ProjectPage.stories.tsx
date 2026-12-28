@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { createProjectLoader } from '../hooks/projectLoader.ts';
+import type { LoaderOptions } from '../hooks/projectLoader.ts';
 import { createEventSourceStore } from '../hooks/useEventSource.ts';
 import type { EventHandlers } from '../hooks/useEventSource.ts';
 import { CURRENT } from '../hooks/viewer.ts';
@@ -25,7 +26,7 @@ function projectAt(revision: number, extra: ProjectInfo['checkpoints'] = []): Pr
 }
 
 // 偽の SSE の入れ物と、偽の読み込みをまとめた見本の道具。接続を開く関数を差し替えて、handlers を覚え、テストの側から open・notify で出来事を流す（EventLog.stories.tsx と同じ作り）。server.project を書き換えてから notify すると、次の読み込みは新しいプロジェクトを返す。
-function createFixture(load: () => Promise<ProjectInfo>) {
+function createFixture(load: () => Promise<ProjectInfo>, options: LoaderOptions = {}) {
     const connection: { handlers: EventHandlers | undefined } = { handlers: undefined };
     const store = createEventSourceStore('/api/events', (_url, handlers) => {
         connection.handlers = handlers;
@@ -37,7 +38,7 @@ function createFixture(load: () => Promise<ProjectInfo>) {
 
     return {
         store,
-        loader: createProjectLoader(load),
+        loader: createProjectLoader(load, options),
         server: { project: projectAt(5) },
         open: () => connection.handlers?.onOpen(),
         notify: (revision: number) => connection.handlers?.onItem({ id: '', data: `{"project_revision":${revision}}` }),
@@ -185,5 +186,75 @@ export const Failed: Story = {
         fixture.notify(9);
 
         await canvas.findByRole('img', { name: '現在の絵' });
+    },
+};
+
+// 失敗は、決めた時間だけ覚えて、そのあと捨てて読み直す。新しい知らせ（SSE）が来なくても、画面が自分で読み直して絵を出す。retryMs を短くして待ち時間を減らす。
+export const Retried: Story = {
+    name: '読み込みに失敗しても、少し待てば自分で読み直して絵を出す',
+    loaders: [
+        () => {
+            const log = { calls: 0 };
+            const fixture: Fixture = createFixture(
+                async () => {
+                    log.calls += 1;
+                    if (log.calls === 1) throw new Error('書き込み中です');
+
+                    return fixture.server.project;
+                },
+                { intervalMs: 0, retryMs: 50 },
+            );
+
+            return fixture;
+        },
+    ],
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture;
+
+        fixture.open();
+        await expect(await canvas.findByText(/書き込み中です/)).toBeVisible();
+
+        await expect(await canvas.findByRole('img', { name: '現在の絵' })).toBeVisible();
+    },
+};
+
+// 連続の知らせの間は、少しずつ間をあけて流す。取得の回数を数えて、知らせの数より少ないことを確かめる。
+export const Throttled: Story = {
+    name: '知らせが続いても、読み込みはまとめて、最後の版の絵を出す',
+    loaders: [
+        () => {
+            const log = { calls: 0 };
+            const fixture: Fixture = createFixture(
+                async () => {
+                    log.calls += 1;
+
+                    return fixture.server.project;
+                },
+                { intervalMs: 200 },
+            );
+
+            return Object.assign(fixture, { log });
+        },
+    ],
+    play: async ({ canvasElement, loaded }) => {
+        const canvas = within(canvasElement);
+        const fixture = loaded as Fixture & { log: { calls: number } };
+
+        fixture.open();
+        fixture.notify(5);
+        await canvas.findByRole('img', { name: '現在の絵' });
+        const before = fixture.log.calls;
+
+        for (const revision of [6, 7, 8, 9, 10]) {
+            fixture.server.project = projectAt(revision);
+            fixture.notify(revision);
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        await waitFor(() =>
+            expect(canvas.getByRole('img', { name: '現在の絵' })).toHaveAttribute('src', resolveImage(CURRENT, 10)),
+        );
+
+        await expect(fixture.log.calls - before).toBeLessThan(5);
     },
 };

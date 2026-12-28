@@ -1,5 +1,5 @@
 // use は、Promise を読むフック（届くまで Suspense の fallback が出る。EventLog.tsx で説明済み）。useDeferredValue は、値が変わったあとも、新しい値の用意（読み込み）ができるまで、古い値を使い続けるフック。useReducer は EventLog.tsx で説明済み。
-import { Suspense, use, useDeferredValue, useReducer } from 'react';
+import { Suspense, use, useDeferredValue, useReducer, useSyncExternalStore } from 'react';
 // pages は、下の段（organisms・templates）を全部読める。
 import { Canvas } from '../components/organisms/Canvas.tsx';
 import { History } from '../components/organisms/History.tsx';
@@ -28,6 +28,8 @@ function ProjectBody({ store, loader, resolveImage = imageUrl }: Props) {
     const [view, dispatch] = useReducer(viewerReducer, { selected: CURRENT });
     // latestRevision(live.items) は、SSE で届いた、いちばん新しい版（まだ無ければ undefined）。useDeferredValue で包むと、新しい版が届いても、読み込みが終わるまで古い画面が残り、読み込み中の表示に戻らない。
     const revision = useDeferredValue(latestRevision(live.items));
+    // useSyncExternalStore(subscribe, getSnapshot) は、外の値を読む（EventLog.tsx で説明済み）。ここでは、loader が失敗を捨てて「読み直してよい」と知らせたとき、この部品を描き直すために使う（useEffect は使えない）。版の番号は、load に渡して、描き直しのたびに同じ版を読み直すか決める材料にする。
+    useSyncExternalStore(loader.subscribe, loader.getVersion);
     // use(loader.load(revision)) は、その版のプロジェクトが届くまで待つ（最初は、Suspense の fallback が出る）。同じ版なら同じ Promise なので、描き直しても読み込み直さない。版が変わると、新しい読み込みが始まる（現在の絵を更新する仕組み）。
     const result = use(loader.load(revision));
     const status = STATUS_LABELS[live.status];
