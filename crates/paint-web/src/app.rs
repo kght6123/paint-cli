@@ -1,6 +1,8 @@
 // 道ごとの返事。Host とメソッドの検査は、ここに来る前に guard が済ませている。
 // crate::api は、同じクレートの api.rs。
 use crate::api::handle;
+// Events は、SSE の設定（events.rs）。
+use crate::events::Events;
 use crate::http::{Request, Response};
 // Handler は、server.rs の「道に合う返事を作る関数」の型（Arc<dyn Fn(&Request) -> Response + Send + Sync>）。
 use crate::server::Handler;
@@ -16,7 +18,8 @@ const INDEX_HTML: &str = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta cha
 
 /// 道に合う返事を作る関数を組み立てる。open は、リクエストのたびに保存を（読むだけで）開く関数、codec は PNG の読み書き。どちらも paint-cli が渡す（paint-web は paint-infra を知らない）。
 // <R, O, C> は、3 つの型の引数。下の where で、それぞれが満たす約束を書く。
-pub fn handler<R, O, C>(open: O, codec: C) -> Handler
+// events は、SSE の設定。持ち主ごと受け取って、クロージャの中に移す。
+pub fn handler<R, O, C>(open: O, codec: C, events: Events) -> Handler
 // where は、型の引数の約束を、あとにまとめて書く書き方。
 where
     // R は、読む約束を満たす型（保存）。
@@ -27,7 +30,7 @@ where
     C: ImageCodec + Send + Sync + 'static,
 {
     // move |request| 式 は、外の変数（open と codec）の持ち主をクロージャの中に移す。それを Arc に入れて、Handler として返す。
-    Arc::new(move |request: &Request| route(request, &open, &codec))
+    Arc::new(move |request: &Request| route(request, &open, &codec, &events))
 }
 
 /// 道に合う返事を作る。/api/ の下は読み取り API、/ はひな形の 1 ページ、知らない道は 404（JSON）。
@@ -37,11 +40,12 @@ pub fn route<R: ProjectReader>(
     request: &Request,
     open: &impl Fn() -> Result<R, Error>,
     codec: &impl ImageCodec,
+    events: &Events,
 ) -> Response {
     match request.path.as_str() {
         "/" | "/index.html" => Response::html(INDEX_HTML),
         // match の腕に if を付けた形（ガード）。形が合って、さらに条件が true のときだけ選ばれる。path は、中の値の名前。starts_with は、先頭が合うか。
-        path if path.starts_with("/api/") => handle(request, open, codec),
+        path if path.starts_with("/api/") => handle(request, open, codec, events),
         _ => Response::error(404, "not_found", "その道はありません"),
     }
 }
@@ -50,7 +54,7 @@ pub fn route<R: ProjectReader>(
 mod tests {
     // テストでは、上の部分を super から使う。
     use super::{handler, route};
-    use crate::testing::{FakeCodec, MemorySource, get};
+    use crate::testing::{FakeCodec, MemorySource, events, get};
     use paint_usecase::error::Error;
 
     // メモリ上の保存を返す関数（本物の保存の代わり）。
@@ -61,7 +65,7 @@ mod tests {
     #[test]
     fn ルートは_html_を返し_外のサイトを読み込まない() {
         for path in ["/", "/index.html"] {
-            let response = route(&get(path, ""), &open, &FakeCodec);
+            let response = route(&get(path, ""), &open, &FakeCodec, &events());
             let text = String::from_utf8_lossy(&response.body).into_owned();
 
             assert_eq!(response.status, 200);
@@ -73,7 +77,7 @@ mod tests {
     #[test]
     fn 知らない道は_404_の_json() {
         for path in ["/nothing", "/api", "/api/nothing", "/apix/project"] {
-            let response = route(&get(path, ""), &open, &FakeCodec);
+            let response = route(&get(path, ""), &open, &FakeCodec, &events());
             let value: serde_json::Value =
                 serde_json::from_slice(&response.body).expect("本文は JSON");
 
@@ -85,7 +89,7 @@ mod tests {
     #[test]
     fn 組み立てた_handler_が_api_に答える() {
         // 関数 open も、そのまま値として handler に渡せる。
-        let handle = handler(open, FakeCodec);
+        let handle = handler(open, FakeCodec, events());
 
         let response = handle(&get("/api/project", ""));
 

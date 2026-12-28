@@ -2,12 +2,25 @@
 // #![...] は、ファイル全体に付ける属性。cfg(test) は、テストのときだけ組み込む。このファイルは、全部がテスト用。
 #![cfg(test)]
 
+use crate::events::Events;
 use crate::http::Request;
 use paint_usecase::codec::ImageCodec;
 use paint_usecase::error::Error;
 use paint_usecase::store::{Checkpoint, ImageRef, Project, ProjectReader, Region};
+use paint_usecase::watch::{ProjectWatcher, Stamp};
 use paint_usecase::{Image, blake3_hex};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+// 偽物の監視。メモリ上の版が変わると（bump）、目印が変わる。ファイルは見ない。
+// Mutex は、複数のスレッドから 1 つずつ順番に使える入れ物（lock() で借りる）。偽物の版を持つ。
+// Mutex は、複数のスレッドから 1 つずつ順番に使える入れ物（lock() で借りる）。偽物の版を持つ。
+pub struct FakeWatcher {
+    revision: Mutex<u64>,
+}
 
 // 偽物の PNG。幅と高さの下位 1 バイトのあとに、画素をそのまま並べる。
 // 中身の無い構造体。ImageCodec の約束を満たすためだけの偽物。
@@ -94,6 +107,58 @@ impl MemorySource {
     }
 }
 
+// new は Arc に入れて返す（複数のスレッドで持ち合うため）。bump は版を 1 つ進める。
+// new は Arc に入れて返す（複数のスレッドで持ち合うため）。bump は版を 1 つ進める。
+impl FakeWatcher {
+    #[must_use]
+    pub fn new(revision: u64) -> Arc<Self> {
+        Arc::new(Self {
+            revision: Mutex::new(revision),
+        })
+    }
+
+    // 版を 1 つ進める（project.json が書き換わったことにする）。
+    // if let Ok(mut revision) = self.revision.lock() は、借りられたときだけ中に入る。*revision += 1 は、借りた値の中身を 1 増やす（* で、借りた先の値を指す）。
+    // if let Ok(mut revision) = self.revision.lock() は、借りられたときだけ中に入る。*revision += 1 は、借りた値の中身を 1 増やす（* で、借りた先の値を指す）。
+    pub fn bump(&self) {
+        if let Ok(mut revision) = self.revision.lock() {
+            *revision += 1;
+        }
+    }
+
+    // map_or(0, |revision| *revision) は、借りられなければ 0、借りられれば中身。
+    // map_or(0, |revision| *revision) は、借りられなければ 0、借りられれば中身。
+    fn current(&self) -> u64 {
+        self.revision.lock().map_or(0, |revision| *revision)
+    }
+}
+
+// 本物の監視（ファイルの更新時刻）の代わりに、メモリ上の版を目印にする。wait は、2 ミリ秒ごとに確かめる。
+// 本物の監視（ファイルの更新時刻）の代わりに、メモリ上の版を目印にする。wait は、2 ミリ秒ごとに確かめる。
+impl ProjectWatcher for FakeWatcher {
+    fn revision(&self) -> Result<u64, Error> {
+        Ok(self.current())
+    }
+
+    fn stamp(&self) -> Result<Stamp, Error> {
+        Ok(Stamp {
+            len: 0,
+            modified_nanos: u128::from(self.current()),
+        })
+    }
+
+    fn wait(&self, since: Stamp, timeout: Duration) -> Result<Stamp, Error> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let now = self.stamp()?;
+            if now != since || Instant::now() >= deadline {
+                return Ok(now);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 // 2×1 の画像の参照。
 // 画像の参照（blob の名前は、画素の BLAKE3 ハッシュ）。
 fn reference(pixels: &[u8]) -> ImageRef {
@@ -116,4 +181,12 @@ pub fn get(path: &str, query: &str) -> Request {
         path: path.to_string(),
         query: query.to_string(),
     }
+}
+
+// 設定の見本（版 4 の偽物の監視）。
+#[must_use]
+// 偽物の監視を持つ Events（既定の間隔）。
+// 偽物の監視を持つ Events（既定の間隔）。
+pub fn events() -> Events {
+    Events::new(FakeWatcher::new(4))
 }

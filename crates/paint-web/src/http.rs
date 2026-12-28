@@ -5,6 +5,8 @@ use serde_json::json;
 use std::io::{self, Read, Write};
 // TcpStream は、TCP でつながった 1 本の接続。Shutdown は、接続の片側（書く側など）を閉じるときの種類を表す enum。
 use std::net::{Shutdown, TcpStream};
+// AtomicBool は、スレッドの間で安全に読み書きできる true / false。Ordering は、その操作の順番の約束（server.rs で説明済み）。
+use std::sync::atomic::{AtomicBool, Ordering};
 // Duration は時間の長さ、Instant は「いま」の時刻（時計が戻らない、時間を測る用の時刻）。
 use std::time::{Duration, Instant};
 
@@ -24,6 +26,10 @@ const DRAIN_TIME: Duration = Duration::from_secs(1);
 // CSP は、自分のオリジン以外から何も読み込ませない（外部 CDN も、埋め込みも、フォームの送信先も）。
 // &str は借りた文字列。定数の文字列は、プログラムの最後まである。\r\n は、行の終わり（HTTP の改行は CR LF の 2 文字）。
 const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nCache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n";
+
+// 開いたままの接続に書き続ける処理。接続ごとのスレッドの中で 1 回だけ動き、返ったら接続を閉じる。
+// type は、型の別名。Box<dyn FnOnce(&mut Stream<'_>)> は、「Stream を借りて 1 回だけ動かせる関数」を箱に入れたもの。FnOnce は、1 回だけ呼べるクロージャ。'_ は、ライフタイムをコンパイラにまかせる印。
+pub type Follow = Box<dyn FnOnce(&mut Stream<'_>)>;
 
 // リクエストを読めなかった理由。Closed は、相手が途中で切った・遅すぎた（返事は書かない）。
 // enum は「いくつかの形のうちどれか」の型。pub は外のファイルからも使える印。ここは、値を持たない形が 3 つ。
@@ -54,10 +60,46 @@ pub struct Response {
     pub body: Vec<u8>,
     pub content_type: &'static str,
     pub extra: Vec<(&'static str, &'static str)>,
+    // 返事のあとも接続を開いたまま、イベントを流し続ける処理（SSE）。Some のときは、Content-Length を付けない。
+    // Option は、あれば Some、無ければ None。通常の返事は None。
+    pub follow: Option<Follow>,
     pub status: u16,
 }
 
 // impl 型 { } は、その型にメソッド（型に結びついた関数）を足す。
+// 開いたままの接続。イベントを書く（send）ことと、相手が切ったか・サーバーが止められたかを見る（is_open）ことができる。
+// 'a は、ライフタイムの名前。stopped と tcp は、借りた値で、この Stream が生きている間だけ使える。
+pub struct Stream<'a> {
+    stopped: &'a AtomicBool,
+    tcp: &'a mut TcpStream,
+}
+
+// impl<'a> は、ライフタイムの名前 'a を使う impl。
+impl<'a> Stream<'a> {
+    #[must_use]
+    // Self { stopped, tcp } は、フィールドと同じ名前の変数を、名前だけで書く省略。
+    pub fn new(tcp: &'a mut TcpStream, stopped: &'a AtomicBool) -> Self {
+        Self { stopped, tcp }
+    }
+
+    // まだ続けてよいか。止める指示が出ていない、かつ、相手が閉じていない（読もうとすると 0 バイト = 閉じた）。データを消費しない peek で調べるので、待たない。
+    #[must_use]
+    // load は、原子の値を読む。peer_closed は、相手が閉じたか（下に定義）。! は否定。
+    pub fn is_open(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire) && !peer_closed(self.tcp)
+    }
+
+    /// 文字をそのまま書いて、すぐ送り出す。
+    /// # Errors
+    /// 相手が切れている・書けないとき。
+    // write_all は、バイトを全部書く。flush は、たまっている分をすぐ送り出す（イベントがすぐ届くように）。
+    pub fn send(&mut self, text: &str) -> io::Result<()> {
+        self.tcp.write_all(text.as_bytes())?;
+
+        self.tcp.flush()
+    }
+}
+
 impl Response {
     // JSON のエラーの返事。{"error":{"kind":…,"message":…}}。message は呼ぶ側が決めた文字だけを入れる（リクエストの値は入れない）。
     // must_use は、戻り値を使わずに捨てると警告を出す指示（error.rs で説明済み）。
@@ -73,6 +115,7 @@ impl Response {
             content_type: "application/json; charset=utf-8",
             // Vec::new() は、空の並びを作る。フィールドの名前と値を書く Self { 名前: 値, ... } の形で、Response を作っている。
             extra: Vec::new(),
+            follow: None,
             status,
         }
     }
@@ -84,6 +127,7 @@ impl Response {
             body: value.to_string().into_bytes(),
             content_type: "application/json; charset=utf-8",
             extra: Vec::new(),
+            follow: None,
             status: 200,
         }
     }
@@ -95,6 +139,20 @@ impl Response {
             body,
             content_type: "image/png",
             extra: Vec::new(),
+            follow: None,
+            status: 200,
+        }
+    }
+
+    // 200 の SSE（text/event-stream）の返事。本文は follow が書き続ける。途中のプロキシにためさせない見出しを付ける。
+    #[must_use]
+    // vec![("X-Accel-Buffering", "no")] は、1 つだけの並び。この見出しは、途中のプロキシ（nginx など）に、返事をためずにすぐ流すよう頼む。follow: Some(follow) で、流す処理を持たせる。
+    pub fn events(follow: Follow) -> Self {
+        Self {
+            body: Vec::new(),
+            content_type: "text/event-stream; charset=utf-8",
+            extra: vec![("X-Accel-Buffering", "no")],
+            follow: Some(follow),
             status: 200,
         }
     }
@@ -106,6 +164,7 @@ impl Response {
             body: body.as_bytes().to_vec(),
             content_type: "text/html; charset=utf-8",
             extra: Vec::new(),
+            follow: None,
             status: 200,
         }
     }
@@ -177,12 +236,17 @@ pub fn write_response(
         .map(|(name, value)| format!("{name}: {value}\r\n"))
         .collect();
     // format! は、文字を組み立てるマクロ。{} は、後ろに並べた値を順に入れる。{SECURITY_HEADERS} のように、中に名前を書くと、その名前の定数や変数を入れる。
+    // if を式として使う（どちらの腕も String）。流す返事は長さを決められないので、Content-Length は付けない（接続を閉じるまでが本文）。
+    let length = if response.follow.is_some() {
+        String::new()
+    } else {
+        format!("Content-Length: {}\r\n", response.body.len())
+    };
     let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n{SECURITY_HEADERS}{extra}\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\n{length}Connection: close\r\n{SECURITY_HEADERS}{extra}\r\n",
         response.status,
         reason(response.status),
         response.content_type,
-        response.body.len()
     );
     // write_all は、バイトを全部書く。as_bytes() は、文字をバイトの並びとして借りる。
     stream.write_all(head.as_bytes())?;
@@ -215,6 +279,34 @@ fn parse(buffer: &[u8]) -> Option<Result<Request, ReadFailure>> {
 }
 
 // match の腕は 数 => 値。最後の _ => は、残り全部。数（u16）の match は、全部の値を書き切れないので、_ が要る。
+// 相手が接続を閉じたか。peek は、読んだデータを消さずに先頭を見る。0 バイトが読めたら閉じている。待たされた（WouldBlock）なら、まだ開いている。
+// match の腕: Ok(0) は、0 バイト読めた＝相手が閉じた。Ok(_) は、データが来ている（まだ開いている）。Err のとき、WouldBlock（まだ何も来ていない）は開いている、それ以外のエラーは閉じたとみなす。
+// 限界（コードでは直さない）: (1) 相手が書く側だけ閉じた（半クローズ。読む側は開けたまま）場合も、0 バイトが読めるので「閉じた」とみなして流れを終える。ブラウザの EventSource は半クローズしないので問題にならない。(2) 相手がリクエストのあとに余計なバイトを送ってくると Ok(_) になり、「開いている」と数える。この場合は、閉じたことに気づくのが、次に書いて失敗したとき（keep-alive の間隔まで）に遅れる。どちらも、枠（MAX_STREAMS）が長く残るだけで、他の接続の邪魔にはならない。
+fn peer_closed(tcp: &TcpStream) -> bool {
+    match peek_now(tcp) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error) => error.kind() != io::ErrorKind::WouldBlock,
+    }
+}
+
+// 待たずに先頭の 1 バイトを見て、接続を元の（待つ）形に戻す。
+// peek は、読んだデータを消さずに先頭を見る。見たあとで、接続を元の（待つ）形に戻す。
+fn peek_now(tcp: &TcpStream) -> io::Result<usize> {
+    let peeked = peek_nonblocking(tcp);
+    tcp.set_nonblocking(false)?;
+
+    peeked
+}
+
+// いっときだけ非ブロッキング（待たない）にして、先頭の 1 バイトを見る。
+// set_nonblocking(true) は、データが無いときに待たず、すぐ WouldBlock のエラーを返す設定。&mut [0_u8; 1] は、1 バイトの入れ物を作って、その場で貸す。
+fn peek_nonblocking(tcp: &TcpStream) -> io::Result<usize> {
+    tcp.set_nonblocking(true)?;
+
+    tcp.peek(&mut [0_u8; 1])
+}
+
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
