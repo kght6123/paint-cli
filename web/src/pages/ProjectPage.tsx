@@ -196,16 +196,8 @@ function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, diff
         </Button>
     );
     // 開いているときは、絵の代わりにワイプの画面を canvas の場所に置く（下の canvas={wipe.open ? wipeView : canvas}）。actions={toggle} は、上の帯にボタンを置く。
-    const wipeView = (
-        <WipeView
-            project={project}
-            wipe={wipe}
-            dispatch={wipeDispatch}
-            diffs={diffs}
-            zooming={zooming}
-            resolveImage={resolveImage}
-        />
-    );
+    const wipeProps = { project, wipe, dispatch: wipeDispatch, diffs, zooming, resolveImage };
+    const wipeView = <WipeView {...wipeProps} />;
     // JSX は変数に入れて、あとで渡せる。checkpoint?.width ?? project.width は、「チェックポイントがあればその幅、無ければ（いまの絵なら）プロジェクトの幅」（?. は、無ければ undefined、?? は、undefined のときの代わり）。絵の道は resolveImage(見る絵, 版) で作る。
     const canvas = (
         <Canvas

@@ -23,9 +23,10 @@ export function useZoomGestures(width: number, height: number, onZoom: (action: 
         onZoom({ type: 'zoomBy', factor, px, py, fit: fitScale(box.width, box.height, width, height) });
     }
 
-    // ホイールを回したとき。ポインターの位置を中心に、回した量に応じて拡大・縮小する。
+    // ホイールを回したとき。ポインターの位置を中心に、回した量（deltaMode が行やページのときは、画素に換算して）に応じて拡大・縮小する。
+    // React の onWheel は passive（preventDefault を呼べない）ので、ページのスクロールは止められない。代わりに、外側（ViewerLayout）を画面いっぱいで、スクロールしない配置（overflow-hidden）にして、ホイールでページが動かないようにしている。
     function wheel(event: WheelEvent<HTMLDivElement>) {
-        zoomAt(wheelFactor(event.deltaY), event.clientX, event.clientY);
+        zoomAt(wheelFactor(event.deltaY, event.deltaMode), event.clientX, event.clientY);
     }
 
     // 押したとき。位置を覚えて、ポインターが外へ出ても動きを受け続ける（setPointerCapture）。

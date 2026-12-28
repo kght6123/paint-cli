@@ -43,9 +43,18 @@ describe('zoomReducer（拡大の状態）', () => {
         expect(state).toEqual(free(8, -100, -50));
     });
 
-    test('画面に合わせた倍率より小さくはならず、画面に合わせた状態に戻る', () => {
-        expect(zoomReducer(free(3), { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: FIT_SCALE })).toBe(FIT);
-        expect(zoomReducer(FIT, { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: FIT_SCALE })).toBe(FIT);
+    test('大きい絵は、画面に合わせた倍率より小さくはならず、画面に合わせた状態に戻る', () => {
+        const zoom = (state: ZoomState) => zoomReducer(state, { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: 0.5 });
+
+        expect(zoom(free(0.6))).toBe(FIT);
+        expect(zoom(FIT)).toBe(FIT);
+    });
+
+    test('小さい絵で等倍にしたあと、拡大しても、画面に合わせた状態に戻らない', () => {
+        const zoom = (factor: number) => zoomReducer(free(1), { type: 'zoomBy', factor, px: 0, py: 0, fit: 10 });
+
+        expect(zoom(1.5)).toEqual(free(1.5));
+        expect(zoom(1 / 1.5)).toBe(FIT);
     });
 
     test('倍率には上限があり、上限では同じ状態のまま', () => {
@@ -63,6 +72,12 @@ describe('zoomReducer（拡大の状態）', () => {
 
 // toBeGreaterThan と toBeLessThan は、「より大きい」「より小さい」。toBeCloseTo は小数の誤差を許す。
 describe('wheelFactor（ホイールの回転から、拡大の掛け率）', () => {
+    test('行やページ単位のホイールは、画素に換算する', () => {
+        expect(wheelFactor(-3, 1)).toBeCloseTo(wheelFactor(-48, 0));
+        expect(wheelFactor(-1, 2)).toBeCloseTo(wheelFactor(-400, 0));
+        expect(wheelFactor(-100, 0)).toBe(wheelFactor(-100));
+    });
+
     test('上に回す（deltaY が負）と拡大、下に回すと縮小で、同じ量なら逆数', () => {
         expect(wheelFactor(-100)).toBeGreaterThan(1);
         expect(wheelFactor(100)).toBeLessThan(1);
