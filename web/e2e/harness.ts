@@ -12,7 +12,7 @@ import { crc32, deflateSync } from 'node:zlib';
 const PAINT = process.env.PAINT_BIN ?? join(import.meta.dirname, '..', '..', 'target', 'debug', 'paint');
 
 // 起動した paint serve の入れ物。url は開く道、run は、同じフォルダで paint を動かして出力を返す関数（...args: string[] は、引数を何個でも受けて配列にする rest 引数）、stop は、止めて一時フォルダを消す関数。
-export type Served = { url: string; run: (...args: string[]) => string; stop: () => void };
+export type Served = { url: string; run: (...args: string[]) => string; stop: () => void; stderr: () => string };
 
 // PNG の 1 ブロックを作る。形は 長さ（4 バイト）・種類（4 文字）・中身・CRC（4 バイト）。Buffer は、バイト（0〜255）の並び。Buffer.concat は、つなぐ。writeUInt32BE(数) は、4 バイトの整数を、大きい桁から書く（Big Endian）。
 function chunk(type: string, data: Buffer): Buffer {
@@ -44,35 +44,44 @@ function solidPng(width: number, height: number, rgba: number[]): Buffer {
     ]);
 }
 
-// new Promise((resolve, reject) => { ... }) は、あとで値が届く約束を、自分で作る書き方。resolve(値) で成功、reject(エラー) で失敗にする。child.stdout?.once('data', ...) は、子の標準出力に最初の文字が来たとき 1 回だけ動く。split('\n')[0] は、最初の 1 行。paint serve は、起動すると最初の 1 行に JSON（{"port": 番号, ...}）を出す。
-// 起動に失敗して終わったときは（'exit'）、reject で、約束を失敗にする。
-function firstLine(child: ChildProcess): Promise<string> {
+// 起動の 1 行を読む。new Promise((resolve, reject) => { ... }) は、あとで値が届く約束を、自分で作る書き方。resolve(値) で成功、reject(エラー) で失敗にする。
+// child.stdout?.on('data', ...) は、子の標準出力に文字が届くたびに動く。届いた分を text にためて、改行（\n）まで届いたら、その 1 行を返す（1 回の data に 1 行が丸ごと入るとは限らないため）。paint serve は、起動すると最初の 1 行に JSON（{"port": 番号, ...}）を出す。
+// 起動に失敗して終わったとき（'exit'）は、reject で約束を失敗にする。errors() は、それまでに子が標準エラーに出した文字で、失敗の理由として、エラーに付ける。
+function firstLine(child: ChildProcess, errors: () => string): Promise<string> {
     return new Promise((resolve, reject) => {
-        child.stdout?.once('data', (data) => resolve(String(data).split('\n')[0] ?? ''));
+        let text = '';
+        child.stdout?.on('data', (data) => {
+            text += String(data);
+            if (text.includes('\n')) resolve(text.split('\n')[0] ?? '');
+        });
         child.once('error', reject);
-        child.once('exit', () => reject(new Error('paint serve が、起動の 1 行を出す前に終わりました')));
+        child.once('exit', () => reject(new Error(`paint serve が、起動の 1 行を出す前に終わりました\n${errors()}`)));
     });
 }
 
 /** 空のフォルダに、青い 64×40 の絵を init し、範囲 r1 とチェックポイント「下描き」を作ってから、本物の paint serve を空きポートで起動する */
-// 準備の順番: 一時フォルダを作る → 単色の PNG を書く → paint init → 範囲 r1（多角形、ぼかしなし）→ チェックポイント「下描き」→ paint serve --port 0（0 は、OS が空きポートを選ぶ）を起動。stdio: ['ignore', 'pipe', 'ignore'] は、標準入力を使わず、標準出力は読めるようにつなぎ、標準エラーは捨てる。
-// JSON.parse(...) as { port: number } は、読んだ JSON を、port を持つ型として扱う（as は型の言い換え。paint serve の出力の形は、Rust 側のテストで確かめてある）。return の stop は、子を止め（kill）、一時フォルダを消す（force は無くても失敗にしない、recursive は中も全部）。
 export async function startServe(): Promise<Served> {
     const dir = mkdtempSync(join(tmpdir(), 'paint-e2e-'));
     const run = (...args: string[]) => execFileSync(PAINT, args, { cwd: dir, encoding: 'utf8' });
-    writeFileSync(join(dir, 'in.png'), solidPng(64, 40, [40, 90, 200, 255]));
-    run('init', '--from', 'in.png');
-    run('region', 'add', '--polygon', '8,8 40,8 40,30 8,30', '--feather', '0');
-    run('checkpoint', '下描き');
-    const child = spawn(PAINT, ['serve', '--port', '0'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
-    const { port } = JSON.parse(await firstLine(child)) as { port: number };
-
-    return {
-        url: `http://127.0.0.1:${port}/`,
-        run,
-        stop: () => {
-            child.kill();
-            rmSync(dir, { force: true, recursive: true });
-        },
+    const errors: string[] = [];
+    let child: ChildProcess | undefined;
+    const stop = () => {
+        child?.kill();
+        rmSync(dir, { force: true, recursive: true });
     };
+
+    try {
+        writeFileSync(join(dir, 'in.png'), solidPng(64, 40, [40, 90, 200, 255]));
+        run('init', '--from', 'in.png');
+        run('region', 'add', '--polygon', '8,8 40,8 40,30 8,30', '--feather', '0');
+        run('checkpoint', '下描き');
+        child = spawn(PAINT, ['serve', '--port', '0'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+        child.stderr?.on('data', (data) => errors.push(String(data)));
+        const { port } = JSON.parse(await firstLine(child, () => errors.join(''))) as { port: number };
+
+        return { url: `http://127.0.0.1:${port}/`, run, stop, stderr: () => errors.join('') };
+    } catch (error) {
+        stop();
+        throw error;
+    }
 }

@@ -1,6 +1,6 @@
 // playwright は、本物のブラウザを動かすライブラリ（Storybook のテストと同じ版）。chromium.launch() は、Chromium を、画面を出さずに起動する。Browser と Page は、ブラウザと、開いたタブの型。
 import { chromium } from 'playwright';
-import type { Browser, Page } from 'playwright';
+import type { Browser, Locator, Page } from 'playwright';
 // vitest の beforeAll / afterAll は、全テストの前・後に 1 回、afterEach は、各テストのあとに動く。test は 1 つのテスト（名前は日本語）、expect は「こうなるはず」の確かめ。
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
 import { startServe } from './harness.ts';
@@ -13,6 +13,7 @@ const ORANGE = [224, 162, 58, 255];
 // let は、あとで入れ直す変数。Served | undefined は「Served か、まだ無い」。ブラウザは全テストで 1 つを使い回し、paint serve はテストごとに作って、あとで止める。
 let browser: Browser;
 let served: Served | undefined;
+const pages: Page[] = [];
 
 beforeAll(async () => {
     browser = await chromium.launch();
@@ -22,14 +23,18 @@ afterAll(async () => {
     await browser.close();
 });
 
-afterEach(() => {
+afterEach(async ({ task }) => {
+    if (task.result?.state === 'fail') process.stderr.write(`${served?.stderr() ?? ''}\n`);
+    await Promise.all(pages.splice(0).map((page) => page.close()));
     served?.stop();
+    served = undefined;
 });
 
 // テストごとに、新しい paint serve を起動し、新しいタブ（幅 1100、高さ 700）で開く。await は、約束の結果を待つ。{ page, served } は、名前と値が同じ項目のオブジェクト（省略）。
 async function open(): Promise<{ page: Page; served: Served }> {
     served = await startServe();
     const page = await browser.newPage({ viewport: { width: 1100, height: 700 } });
+    pages.push(page);
     await page.goto(served.url);
 
     return { page, served };
@@ -63,31 +68,36 @@ test('開く: 現在の絵が見え、その画素が元の色', async () => {
     expect(await pixel(page, '現在の絵', 50, 35)).toEqual(BLUE);
 });
 
-// getComputedStyle(要素).imageRendering は、描かれた結果の image-rendering。page.mouse.down() と up() は、ボタンを押す・離す、move の steps は、途中の位置を何回に分けて動かすか。
+// 画面が描かれるのを待つ（expect.poll は、値が期待どおりになるまで繰り返し調べる）。width は、絵の幅（画面上）を返す小さな関数。
+async function width(image: Locator): Promise<number> {
+    return (await image.boundingBox())?.width ?? 0;
+}
+
+// ホイールの 1 回は、page.mouse.wheel(横, 縦)。縦が負だと上に回す（拡大）。boundingBox() は、画面上の位置と大きさ。toBeGreaterThan は「より大きい」、toBeCloseTo(値, 桁) は、近い値。getComputedStyle(要素).imageRendering は、描かれた結果の image-rendering。
+// page.mouse.down() と up() は、ボタンを押す・離す、move の steps は、途中の位置を何回に分けて動かすか。どの確かめも expect.poll で、描き直しを待つ。
 test('拡大する: ホイールで拡大して画素が見える表示になり、ドラッグで動き、画面に合わせると戻る', async () => {
     const { page } = await open();
     const image = page.getByRole('img', { name: '現在の絵' });
+    await expect.poll(() => width(image)).toBeGreaterThan(0);
     const fit = await image.boundingBox();
-    await page.mouse.move((fit?.x ?? 0) + (fit?.width ?? 0) / 2, (fit?.y ?? 0) + (fit?.height ?? 0) / 2);
+    const cx = (fit?.x ?? 0) + (fit?.width ?? 0) / 2;
+    const cy = (fit?.y ?? 0) + (fit?.height ?? 0) / 2;
+    await page.mouse.move(cx, cy);
 
     await page.mouse.wheel(0, -300);
-    await page.getByText(/^\d+%$/).waitFor();
-    expect(await image.evaluate((element) => getComputedStyle(element).imageRendering)).toBe('pixelated');
+    await expect.poll(() => image.evaluate((element) => getComputedStyle(element).imageRendering)).toBe('pixelated');
+    await expect.poll(() => width(image)).toBeGreaterThan((fit?.width ?? 0) + 1);
     const zoomed = await image.boundingBox();
-    expect(zoomed?.width).toBeGreaterThan(fit?.width ?? 0);
 
     await page.mouse.down();
-    await page.mouse.move((fit?.x ?? 0) + (fit?.width ?? 0) / 2 + 60, (fit?.y ?? 0) + (fit?.height ?? 0) / 2, {
-        steps: 4,
-    });
+    await page.mouse.move(cx + 60, cy, { steps: 4 });
     await page.mouse.up();
-    expect(((await image.boundingBox())?.x ?? 0) - (zoomed?.x ?? 0)).toBeCloseTo(60, 0);
+    await expect.poll(async () => ((await image.boundingBox())?.x ?? 0) - (zoomed?.x ?? 0)).toBeCloseTo(60, 0);
 
     await page.getByRole('button', { name: '画面に合わせる' }).click();
-    expect((await image.boundingBox())?.width).toBeCloseTo(fit?.width ?? 0, 0);
+    await expect.poll(() => width(image)).toBeCloseTo(fit?.width ?? 0, 0);
 });
 
-// served.run('fill', ...) は、本物の paint fill を、別の端末のように動かす。画面は SSE で変更を受け、再読み込みなしで絵が替わる。expect.poll(() => 値) は、値が期待どおりになるまで、繰り返し調べる。
 test('履歴を切り替える: 選ぶと、その時点の絵に替わり、現在を選ぶと戻る', async () => {
     const { page, served } = await open();
     await page.getByRole('img', { name: '現在の絵' }).waitFor();
@@ -118,7 +128,7 @@ test('ワイプで比べる: 境目をマウスでドラッグすると、境目
     await expect.poll(() => slider.getAttribute('aria-valuenow')).toBe('25');
 });
 
-// 準備: 範囲 r1（8,8 から 32×22 = 704 画素）を塗り、チェックポイント「塗った」を作る（API の diff はチェックポイントどうしを比べるため）。selectOption({ label }) は、見た目の名前で選ぶ。枠の位置は、後ろの絵に対する割合で確かめる（8 ÷ 64 = 12.5%、32 ÷ 64 = 50%）。
+// 準備: 範囲 r1（8,8 から 32×22 = 704 画素）を塗り、チェックポイント「塗った」を作る（API の diff はチェックポイントどうしを比べるため）。selectOption({ label }) は、見た目の名前で選ぶ。枠の位置と大きさは、画素に直して確かめる（絵は 64 画素の幅なので、画面上の長さ × 64 ÷ 絵の幅）。8・8・32・22 画素から、±1 画素までのずれを許す（Math.abs は絶対値、toBeLessThanOrEqual は「以下」、forEach は 1 つずつ調べる）。
 test('変更範囲が出る: paint fill で変えてチェックポイントを作ると、比べたとき変えた場所に枠が出る', async () => {
     const { page, served } = await open();
     await page.getByRole('img', { name: '現在の絵' }).waitFor();
@@ -135,6 +145,14 @@ test('変更範囲が出る: paint fill で変えてチェックポイントを�
     await page.getByText(/変更 704 画素/).waitFor();
     const stage = await page.getByRole('img', { name: '後: 塗った' }).boundingBox();
     const box = await frame.boundingBox();
-    expect(((box?.x ?? 0) - (stage?.x ?? 0)) / (stage?.width ?? 1)).toBeCloseTo(8 / 64, 1);
-    expect((box?.width ?? 0) / (stage?.width ?? 1)).toBeCloseTo(32 / 64, 1);
+    const scale = 64 / (stage?.width ?? 1);
+    const pixels = [
+        ((box?.x ?? 0) - (stage?.x ?? 0)) * scale,
+        ((box?.y ?? 0) - (stage?.y ?? 0)) * scale,
+        (box?.width ?? 0) * scale,
+        (box?.height ?? 0) * scale,
+    ];
+    [8, 8, 32, 22].forEach((expected, index) =>
+        expect(Math.abs((pixels[index] ?? 0) - expected)).toBeLessThanOrEqual(1),
+    );
 });
