@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 // useReducer は、画面に出る値を持つフック。fireEvent は、ホイールのような操作を、決めた値で起こす道具。fn() は、呼ばれた回数と引数を覚えるスパイの関数。
 import { useReducer } from 'react';
-import { expect, fireEvent, fn, userEvent, within } from 'storybook/test';
+import { expect, fireEvent, fn, userEvent, waitFor, within } from 'storybook/test';
+import type { Size } from '../../hooks/stage.ts';
 import { FIT, zoomReducer } from '../../hooks/zoom.ts';
 import type { ZoomState } from '../../hooks/zoom.ts';
 import { sampleImage } from '../../samples/sample.ts';
@@ -43,12 +44,12 @@ export const Default: Story = {
 };
 
 // ZoomDemo は、拡大の状態を useReducer で持つ見本の部品（WipeStage.stories.tsx の Demo と同じ作り）。start は、最初の状態。<img> は、舞台いっぱいに置く見本の絵（absolute inset-0 h-full w-full）。
-function ZoomDemo({ start }: { start: ZoomState }) {
+function ZoomDemo({ start, size = { width: 320, height: 200 } }: { start: ZoomState; size?: Size }) {
     const [zoom, dispatch] = useReducer(zoomReducer, start);
 
     return (
         <div className="flex h-72 w-[40rem] flex-col bg-stage">
-            <Stage width={320} height={200} zoom={zoom} onZoom={dispatch}>
+            <Stage width={size.width} height={size.height} zoom={zoom} onZoom={dispatch}>
                 <img alt="見本" src={sampleImage('#3b6fd8', '#e0a23a')} className="absolute inset-0 h-full w-full" />
             </Stage>
         </div>
@@ -88,5 +89,15 @@ export const Drag: Story = {
         ]);
 
         await expect(image.getBoundingClientRect().left - before).toBeCloseTo(40, 0);
+    },
+};
+
+export const SmallFit: Story = {
+    name: '小さい絵は、画面に合わせた状態でも、4 倍以上に大きく見えるなら、画素が見える表示になる',
+    render: () => <ZoomDemo start={FIT} size={{ width: 64, height: 40 }} />,
+    play: async ({ canvasElement }) => {
+        const image = within(canvasElement).getByRole('img', { name: '見本' });
+
+        await waitFor(() => expect(getComputedStyle(image).imageRendering).toBe('pixelated'));
     },
 };
