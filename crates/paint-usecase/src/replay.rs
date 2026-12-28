@@ -100,6 +100,7 @@ fn preview(
     staged_limit: usize,
 ) -> Result<Replayed, ApplyError> {
     let empty = Empty;
+    // メソッドを . でつなぐと、上限を変え、捨てるモードにした Staging が 1 つ返る（どちらも self を受け取って新しい値を返す）。
     let mut staging = Staging::new(&empty).limited(staged_limit).discarding();
 
     run(&mut staging, source, request)
@@ -266,7 +267,7 @@ mod tests {
         }
     }
 
-    // 操作を順に実行した元の保存先。
+    // 操作を順に実行した元の保存先。&[Op] は、Op の並びの借用（Vec も配列も &v で渡せる）。
     fn recorded(ops: &[Op]) -> MemoryStore {
         let mut store = stored();
         for op in ops {
@@ -277,16 +278,19 @@ mod tests {
 
     // すべての操作を実行した元の保存先。
     fn original() -> MemoryStore {
+        // all_ops() は Vec を返す。& を付けて借りて、&[Op] として渡す。
         recorded(&all_ops())
     }
 
     // 範囲を 1 つ作ってから、色を変えながら塗る操作の並び。塗るたびに別の画像（別の blob）になる。
     fn repainting(times: u8) -> Vec<Op> {
+        // 0..times は 0 から times 未満の範囲。map は各要素を Fill の操作に変える。u8 は 0〜255 の整数なので、255 - step はあふれない。
         let fills = (0..times).map(|step| Op::Fill {
             color: [step, 255 - step, 0, 255],
             region: "r1".to_string(),
         });
 
+        // once は要素 1 つだけの並び。chain で後ろに fills をつなぎ、collect で Vec にする（戻り値の型から決まる）。
         std::iter::once(region_op(Some("r1")))
             .chain(fills)
             .collect()
@@ -297,6 +301,7 @@ mod tests {
     }
 
     // 保存先のログの行（ヘッダと init を除く）を、再生する操作の並びにする。行番号は通し番号 + 1（1 行目はヘッダ）。
+    // read_log の、操作の並びを引数で受け取る版。
     fn read_log_of(store: &MemoryStore, ops: Vec<Op>) -> ReplayLog {
         let ops = store.lines[2..]
             .iter()
@@ -477,6 +482,7 @@ mod tests {
 
     #[test]
     fn 操作ごとに別の画像ができる長いログは_本番が通れば_preview_も上限に当たらず通る() {
+        // 40 回塗ると、init と合わせて画像が 41 枚（別の blob）できる。
         let first = recorded(&repainting(40));
         let log = read_log_of(&first, repainting(40));
         let source = Blobs(first.blobs.clone());

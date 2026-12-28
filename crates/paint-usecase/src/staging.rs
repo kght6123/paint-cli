@@ -20,6 +20,7 @@ pub(crate) struct Staging<'a, S: ProjectReader> {
     // &'a S は、S を 'a の間だけ借りる。読むだけなので、読み取り専用の保存先（--dry-run）でも使える。
     base: &'a S,
     changes: Changes,
+    // bool は true か false の 2 値の型。フィールドと同じ名前のメソッドを持ってもよい（呼び方が違う）。
     // true のときは、project.json を書き換えるたびに、もう参照されない blob をメモリから捨てる（--dry-run の再生用）。
     discarding: bool,
     // limit はためてよい合計、staged はいまの合計（どちらもバイト数）。
@@ -70,6 +71,7 @@ impl<'a, S: ProjectReader> Staging<'a, S> {
         Self {
             base,
             changes,
+            // 初期値は false。捨てたいときだけ、メソッドの discarding で true に変える。
             discarding: false,
             limit: MAX_STAGED_BYTES,
             staged: 0,
@@ -83,6 +85,7 @@ impl<'a, S: ProjectReader> Staging<'a, S> {
 
     // 捨てるモードだけを変えた値を返す。本番は blob を全部書くので使わない。書かない --dry-run の再生だけが使う。
     pub(crate) fn discarding(self) -> Self {
+        // limited と同じ。フィールドを 1 つだけ書き換え、残りを ..self から持ってくる。
         Self {
             discarding: true,
             ..self
@@ -91,14 +94,19 @@ impl<'a, S: ProjectReader> Staging<'a, S> {
 
     // いまの画像とチェックポイントの画像のどれからも参照されない blob を捨てて、ためた合計を数え直す。
     fn discard_unreferenced(&mut self, project: &Project) {
+        // &mut は書き換える借り方。blobs の借用は、下の self.staged とは別のフィールドなので同時に使える。
         let blobs = &mut self.changes.blobs;
+        // retain は、クロージャが true を返した要素だけを残す。引数は (キーの借用, 値の借用)。値は使わないので _。
         blobs.retain(|hash, _| {
+            // *hash は、借りているキーの中身（String）。|| は「どちらか」。いまの画像か、どれかのチェックポイントの画像なら残す。
             *hash == project.image.blob
                 || project
                     .checkpoints
                     .iter()
+                    // any は、1 つでも条件に合えば true。
                     .any(|checkpoint| checkpoint.image.blob == *hash)
         });
+        // values は値だけの並び。Vec::len は、関数の名前をそのままクロージャの代わりに渡す書き方。sum は足し合わせる（型は staged から決まる）。
         self.staged = blobs.values().map(Vec::len).sum();
     }
 
@@ -169,6 +177,7 @@ impl<S: ProjectReader> Store for Staging<'_, S> {
 
     fn write_project(&mut self, project: &Project) -> Result<(), Error> {
         self.changes.project = Some(project.clone());
+        // 捨てるモードのときだけ、いまの project から参照されない blob を捨てる。
         if self.discarding {
             self.discard_unreferenced(project);
         }
