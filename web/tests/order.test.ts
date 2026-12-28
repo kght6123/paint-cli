@@ -55,6 +55,7 @@ describe('部品の中の順番が崩れていたら赤', () => {
 });
 
 describe('いろいろな書き方の部品も、順番を見る', () => {
+    // `const a = 1, b = useX();` は、1 つの文に宣言が並ぶ書き方。2 つ目の useX も、フックとして順番を見る。
     test('2つ目以降の宣言にあるフックも見る', () => {
         const result = found(component(VALUE, '    const a = 1, b = useX();\n', RETURN));
         expect(result).toHaveLength(1);
@@ -68,6 +69,7 @@ describe('いろいろな書き方の部品も、順番を見る', () => {
         expect(found(fn)).toHaveLength(1);
     });
 
+    // memo(...) などで包んだ部品も、中の関数の本体を同じように見る。
     test.each(['memo', 'forwardRef', 'React.memo'])('%s(...) で包んだ部品も見る', (wrapper) => {
         const arrow = `export const Counter = ${wrapper}(() => {\n${VALUE}${HOOK}${RETURN}});\n`;
         const named = `export const Counter = ${wrapper}(function Counter() {\n${VALUE}${HOOK}${RETURN}});\n`;

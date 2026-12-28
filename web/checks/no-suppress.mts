@@ -9,6 +9,7 @@ const WORDS = [
     ['eslint', '-disable'],
     ['@ts', '-ignore'],
     ['@ts', '-nocheck'],
+    // 説明つきの expect-error も止める（理由を書けば通す、は取らない）。
     ['@ts', '-expect-error'],
 ].map((pieces) => pieces.join(''));
 

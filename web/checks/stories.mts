@@ -18,6 +18,7 @@ const NAMED_EXPORT = /^export\s+(?!default\b)/m;
 // `!値` は、真と偽をひっくり返す（ストーリーのファイルが無いものだけ残す）。
 export function checkStories(root: string): string[] {
     const files = new Set(listFiles(root));
+    // stories は、部品ごとに期待するストーリーの場所。missing は、そのファイルが無いもの。
     const stories = [...files]
         .filter((path) => PART.test(path) && !EXEMPT.test(path) && !isUnderTests(path))
         .map((path) => path.replace(/\.tsx$/, '.stories.tsx'));

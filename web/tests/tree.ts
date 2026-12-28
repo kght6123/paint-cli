@@ -13,6 +13,7 @@ export const DISABLE_WORDS = [
     ['eslint', '-disable'],
     ['@ts', '-ignore'],
     ['@ts', '-nocheck'],
+    // 説明つきの expect-error（検査が止める文字の 3 つ目）。
     ['@ts', '-expect-error'],
 ].map((pieces) => pieces.join(''));
 

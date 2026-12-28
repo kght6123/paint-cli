@@ -1,4 +1,5 @@
 // 自作の検査（checks/）のテスト。どの検査も、わざと違反した木（一時フォルダ）で赤になり、直した木では緑になることを確かめる。
+// symlinkSync(行き先, リンクの場所) は、シンボリックリンク（別のファイルを指す印）を作る。
 import { symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
@@ -15,6 +16,7 @@ describe('JS のファイルを見つけたら赤', () => {
         expect(found[0]).toContain(path);
     });
 
+    // 大文字が混じる拡張子も、正規表現の i（大文字小文字を区別しない）で見つかる。
     test.each(['a.JS', 'web/src/b.Jsx', 'tools/c.MJS', 'd.Cjs'])(
         '%s のように大文字が混じっていても、見つける',
         (path) => {
@@ -41,6 +43,7 @@ describe('JS のファイルを見つけたら赤', () => {
         expect(checkNoJs(makeTree({ 'web/src/node_modules/a.js': 'x\n', 'crates/.git/b.js': 'x\n' }))).toEqual([]);
     });
 
+    // リンクは、中身ではなく名前で見る。行き先が無くても、見つけられる。
     test('名前が JS のシンボリックリンクも、見つける', () => {
         const root = makeTree({ 'web/src/real.ts': 'x\n' });
         symlinkSync(join(root, 'web/src/real.ts'), join(root, 'web/src/link.js'));
@@ -119,6 +122,7 @@ describe('部品にストーリーが無ければ赤', () => {
         expect(found[0]).toContain('tests/Foo.stories.tsx');
     });
 
+    // 中身が足りないストーリーの見本。[名前, 中身] の組を、test.each で 1 件ずつ試す。
     test.each([
         ['空', ''],
         ['export default だけ', "export default { title: 'A' };\n"],
