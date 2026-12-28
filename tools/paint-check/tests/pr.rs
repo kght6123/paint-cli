@@ -1185,6 +1185,7 @@ fn json_として読めない_package_json_は検査の失敗() {
 }
 
 // PACKAGE_JSON の name の行のあとに、項目を 1 つ足した文字を作る。value は JSON の値（文字なら "..." つき）。
+// format!("...{field}...{value}") は、変数を { } で埋め込んだ新しい文字を作る。\" は " 1 文字（文字の中に書く "）。
 fn with_field(field: &str, value: &str) -> String {
     PACKAGE_JSON.replace(
         "\"name\": \"paint-web\",",
@@ -1193,6 +1194,7 @@ fn with_field(field: &str, value: &str) -> String {
 }
 
 // base と head の web/package.json を比べて、赤になったものの（ラベル, 説明）の並びを返す。
+// label は、テストごとに別の一時フォルダにするための名前（同時に動いても重ならない）。into_iter().map(|finding| (finding.label, finding.message)) は、赤の 1 件を（ラベル, 説明）の組に変える。
 fn package_findings(label: &str, base: &str, head: &str) -> Vec<(&'static str, String)> {
     let repo = TempRepo::new(
         label,
@@ -1209,6 +1211,7 @@ fn package_findings(label: &str, base: &str, head: &str) -> Vec<(&'static str, S
 
 #[test]
 // overrides・peerDependencies・optionalDependencies・bundleDependencies・bundledDependencies に足した名前も、新しい依存。
+// for (table, value) in [(a, b), ...] は、組の配列を 1 つずつ取り出し、2 つの名前に分けて受ける（分割代入）。found[0].0 は、組の 1 つ目（ラベル）、found[0].1 は 2 つ目（説明）。
 fn web_の_package_json_の他の依存の表に足しても新しい依存として赤() {
     for (table, value) in [
         ("overrides", "{ \"left-pad\": \"1.3.0\" }"),
@@ -1231,6 +1234,7 @@ fn web_の_package_json_の他の依存の表に足しても新しい依存と�
 
 #[test]
 // すでにある依存の値を、semver の範囲でないもの（別のパッケージ・git・ファイル・URL・owner/repo）に替えると、新しい依存。
+// 入れ子の for は、値 × 表の組を全部試す。if table == "dependencies" { A } else { B } は、値を返す式で、置き換える前の版の文字を選ぶ。
 fn 依存の値を_semver_の範囲でないものに替えると新しい依存として赤() {
     for value in [
         "npm:evil@1",
@@ -1285,6 +1289,7 @@ fn overrides_の値を別のパッケージに替えると新しい依存とし�
 
 #[test]
 // 普通の semver の範囲どうしの変更、範囲でないものから範囲への変更は、新しい依存ではない。
+// 範囲どうしの変更は、赤にならない（結果が空）。最後は、範囲でないものから範囲に戻す変更（from → PACKAGE_JSON）も通ること。
 fn semver_の範囲の版だけの変更は通る() {
     for value in [
         "^19.4.0",
@@ -1310,6 +1315,7 @@ fn semver_の範囲の版だけの変更は通る() {
 
 #[test]
 // scripts のほかにも、workspaces・packageManager・engines・type・exports・main・bin の変更は、設定として赤。
+// format!("web/package.json（{field}）") は、説明の文に出る形。&format!(...) は、作った文字を借りて contains に渡す。
 fn web_の_package_json_の設定の項目を変えると設定として赤() {
     for (field, value) in [
         ("workspaces", "[\"packages/*\"]"),
