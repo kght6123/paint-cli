@@ -1,4 +1,5 @@
 // CompareOption は選択肢の型（hooks/wipe.ts）。organisms は、molecules（CheckpointSelect）と、同じ段の WipeStage を読める。
+import type { Size } from '../../hooks/stage.ts';
 import type { CompareOption } from '../../hooks/wipe.ts';
 import { CheckpointSelect } from '../molecules/CheckpointSelect.tsx';
 import { WipeStage } from './WipeStage.tsx';
@@ -12,8 +13,8 @@ type Props = {
     afterSrc: string;
     beforeLabel: string;
     afterLabel: string;
-    width: number;
-    height: number;
+    beforeSize: Size;
+    afterSize: Size;
     ratio: number;
     onBefore: (id: string) => void;
     onAfter: (id: string) => void;
@@ -32,7 +33,7 @@ export function ComparePanel({ options, before, after, onBefore, onAfter, ...sta
             </div>
             <WipeStage {...stage} />
             <p className="text-center text-sm text-mute">
-                {stage.beforeLabel} ・ {stage.afterLabel} ・ {stage.width}×{stage.height}
+                {stage.beforeLabel} ・ {stage.afterLabel} ・ {stage.afterSize.width}×{stage.afterSize.height}
             </p>
         </section>
     );
