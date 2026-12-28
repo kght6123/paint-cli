@@ -50,13 +50,28 @@ describe('zoomReducer（拡大の状態）', () => {
         expect(zoom(free(0.6))).toBe(FIT);
         expect(zoom(FIT)).toBe(FIT);
     });
+});
 
+describe('zoomReducer（小さい絵の下限）', () => {
     // 小さい絵（64×40）は、画面に合わせると 10 倍（fit = 10）。等倍（1）にしてから拡大・縮小しても、画面に合わせた状態に戻らない。倍率の下限は、画面に合わせた倍率と 1 の小さいほう。
     test('小さい絵で等倍にしたあと、拡大しても、画面に合わせた状態に戻らない', () => {
         const zoom = (factor: number) => zoomReducer(free(1), { type: 'zoomBy', factor, px: 0, py: 0, fit: 10 });
 
         expect(zoom(1.5)).toEqual(free(1.5));
-        expect(zoom(1 / 1.5)).toBe(FIT);
+        expect(zoom(1 / 1.5)).toEqual(free(1));
+    });
+
+    test('小さい絵を縮め続けても、元より大きくならず、等倍で止まる', () => {
+        const sizes: number[] = [];
+        let state: ZoomState = FIT;
+        for (let step = 0; step < 10; step += 1) {
+            state = zoomReducer(state, { type: 'zoomBy', factor: 1 / 1.5, px: 0, py: 0, fit: 10 });
+            sizes.push(state.fit ? 10 : state.scale);
+        }
+
+        expect(sizes.every((size, index) => size <= (sizes[index - 1] ?? 10))).toBe(true);
+        expect(state).toEqual(free(1));
+        expect(zoomReducer(state, { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: 10 })).toBe(state);
     });
 
     test('倍率には上限があり、上限では同じ状態のまま', () => {
