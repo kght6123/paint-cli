@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
 import { BboxFrame } from '../atoms/BboxFrame.tsx';
+import { FIT } from '../../hooks/zoom.ts';
 import { compareOptions } from '../../hooks/wipe.ts';
 import { SAMPLE_CHECKPOINTS, sampleImage } from '../../samples/sample.ts';
 import { ComparePanel } from './ComparePanel.tsx';
@@ -23,6 +24,8 @@ const meta = {
         onBefore: fn(),
         onAfter: fn(),
         onRatio: fn(),
+        zoom: FIT,
+        onZoom: fn(),
     },
     decorators: [
         (Story) => (

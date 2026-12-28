@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useReducer } from 'react';
 import { expect, userEvent, within } from 'storybook/test';
 import { INITIAL_WIPE, wipeReducer } from '../../hooks/wipe.ts';
+import { FIT, zoomReducer } from '../../hooks/zoom.ts';
 import { sampleImage } from '../../samples/sample.ts';
 import { WipeStage } from './WipeStage.tsx';
 
@@ -9,6 +10,7 @@ import { WipeStage } from './WipeStage.tsx';
 // sampleImage の 2 つの色は、上と下の色（グラデーションの見本。実在の絵ではない）。
 function Demo() {
     const [wipe, dispatch] = useReducer(wipeReducer, INITIAL_WIPE);
+    const [zoom, zoomDispatch] = useReducer(zoomReducer, FIT);
 
     return (
         <div className="flex h-96 flex-col bg-stage">
@@ -21,6 +23,8 @@ function Demo() {
                 height={200}
                 ratio={wipe.ratio}
                 onRatio={(ratio) => dispatch({ type: 'ratio', ratio })}
+                zoom={zoom}
+                onZoom={zoomDispatch}
             />
         </div>
     );

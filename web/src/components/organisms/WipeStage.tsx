@@ -1,6 +1,7 @@
 // useWipeDrag は、つまみの操作（hooks/useWipeDrag.ts）。organisms は、下の段の molecules（Stage）と hooks を読める。
 // ReactNode は、JSX の中に置けるもの全部の型（ViewerLayout.tsx で説明済み）。
 import type { ReactNode } from 'react';
+import type { ZoomAction, ZoomState } from '../../hooks/zoom.ts';
 import { useWipeDrag } from '../../hooks/useWipeDrag.ts';
 import { Stage } from '../molecules/Stage.tsx';
 
@@ -15,6 +16,8 @@ type Props = {
     ratio: number;
     onRatio: (ratio: number) => void;
     // overlay は、絵の上に重ねるもの（変更範囲の枠など）。書かなくてもよい（?）。
+    zoom: ZoomState;
+    onZoom: (action: ZoomAction) => void;
     overlay?: ReactNode;
 };
 
@@ -38,12 +41,14 @@ export function WipeStage({
     height,
     ratio,
     onRatio,
+    zoom,
+    onZoom,
     overlay = null,
 }: Props) {
     const drag = useWipeDrag(ratio, onRatio);
 
     return (
-        <Stage width={width} height={height}>
+        <Stage width={width} height={height} zoom={zoom} onZoom={onZoom}>
             <img src={afterSrc} alt={afterLabel} className={IMAGE} />
             <img
                 src={beforeSrc}

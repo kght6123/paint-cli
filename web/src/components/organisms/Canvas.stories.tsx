@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, within } from 'storybook/test';
+import { expect, fn, within } from 'storybook/test';
+import { FIT } from '../../hooks/zoom.ts';
 import { sampleImage } from '../../samples/sample.ts';
 import { Canvas } from './Canvas.tsx';
 
@@ -8,7 +9,14 @@ import { Canvas } from './Canvas.tsx';
 const meta = {
     title: 'organisms/Canvas',
     component: Canvas,
-    args: { src: sampleImage('#3b6fd8', '#e0a23a'), width: 320, height: 200, label: '現在の絵' },
+    args: {
+        src: sampleImage('#3b6fd8', '#e0a23a'),
+        width: 320,
+        height: 200,
+        label: '現在の絵',
+        zoom: FIT,
+        onZoom: fn(),
+    },
     decorators: [
         (Story) => (
             <div className="h-96 bg-stage">

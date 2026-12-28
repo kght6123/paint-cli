@@ -1,6 +1,7 @@
 // CompareOption は選択肢の型（hooks/wipe.ts）。organisms は、molecules（CheckpointSelect）と、同じ段の WipeStage を読める。
 // ReactNode は、JSX の中に置けるもの全部の型。
 import type { ReactNode } from 'react';
+import type { ZoomAction, ZoomState } from '../../hooks/zoom.ts';
 import type { CompareOption } from '../../hooks/wipe.ts';
 import { CheckpointSelect } from '../molecules/CheckpointSelect.tsx';
 import { WipeStage } from './WipeStage.tsx';
@@ -21,6 +22,8 @@ type Props = {
     onAfter: (id: string) => void;
     onRatio: (ratio: number) => void;
     // overlay は絵の上に重ねる枠（WipeStage に渡す）、note は絵の下に出す説明。どちらも書かなくてもよい。
+    zoom: ZoomState;
+    onZoom: (action: ZoomAction) => void;
     overlay?: ReactNode;
     note?: ReactNode;
 };

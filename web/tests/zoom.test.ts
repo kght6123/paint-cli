@@ -1,0 +1,81 @@
+import { describe, expect, test } from 'vitest';
+import { FIT, fitScale, isPixelated, wheelFactor, zoomLabel, zoomReducer } from '../src/hooks/zoom.ts';
+import type { ZoomState } from '../src/hooks/zoom.ts';
+
+const FIT_SCALE = 2;
+const free = (scale: number, x = 0, y = 0): ZoomState => ({ fit: false, scale, x, y });
+
+describe('fitScale（画面に合わせたときの倍率）', () => {
+    test('幅と高さのうち、先に収まる小さいほうに合わせる', () => {
+        expect(fitScale(640, 400, 320, 100)).toBe(2);
+        expect(fitScale(640, 100, 320, 200)).toBe(0.5);
+    });
+
+    test('絵の大きさが 0 のときは 1', () => {
+        expect(fitScale(640, 400, 0, 0)).toBe(1);
+    });
+});
+
+describe('zoomReducer（拡大の状態）', () => {
+    test('最初は、画面に合わせた状態', () => {
+        expect(FIT).toEqual({ fit: true, scale: 1, x: 0, y: 0 });
+    });
+
+    test('等倍にすると、画素 1 つが 1 の大きさで、真ん中に置く', () => {
+        expect(zoomReducer(FIT, { type: 'actual' })).toEqual(free(1));
+    });
+
+    test('画面に合わせると、拡大も移動も戻る', () => {
+        expect(zoomReducer(free(8, 30, -20), { type: 'fit' })).toBe(FIT);
+    });
+
+    test('画面に合わせた状態から拡大すると、そのときの倍率に掛けた倍率になる', () => {
+        const state = zoomReducer(FIT, { type: 'zoomBy', factor: 2, px: 0, py: 0, fit: FIT_SCALE });
+
+        expect(state).toEqual(free(4));
+    });
+
+    test('カーソルの下の点は、拡大しても同じ場所に残る', () => {
+        const state = zoomReducer(free(4), { type: 'zoomBy', factor: 2, px: 100, py: 50, fit: FIT_SCALE });
+
+        expect(state).toEqual(free(8, -100, -50));
+    });
+
+    test('画面に合わせた倍率より小さくはならず、画面に合わせた状態に戻る', () => {
+        expect(zoomReducer(free(3), { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: FIT_SCALE })).toBe(FIT);
+        expect(zoomReducer(FIT, { type: 'zoomBy', factor: 0.5, px: 0, py: 0, fit: FIT_SCALE })).toBe(FIT);
+    });
+
+    test('倍率には上限があり、上限では同じ状態のまま', () => {
+        const top = zoomReducer(free(40), { type: 'zoomBy', factor: 100, px: 0, py: 0, fit: FIT_SCALE });
+
+        expect(top.scale).toBe(64);
+        expect(zoomReducer(top, { type: 'zoomBy', factor: 2, px: 0, py: 0, fit: FIT_SCALE })).toBe(top);
+    });
+
+    test('拡大しているときだけ、ドラッグした分だけ移動する', () => {
+        expect(zoomReducer(free(4, 10, 10), { type: 'pan', dx: 5, dy: -3 })).toEqual(free(4, 15, 7));
+        expect(zoomReducer(FIT, { type: 'pan', dx: 5, dy: -3 })).toBe(FIT);
+    });
+});
+
+describe('wheelFactor（ホイールの回転から、拡大の掛け率）', () => {
+    test('上に回す（deltaY が負）と拡大、下に回すと縮小で、同じ量なら逆数', () => {
+        expect(wheelFactor(-100)).toBeGreaterThan(1);
+        expect(wheelFactor(100)).toBeLessThan(1);
+        expect(wheelFactor(-100) * wheelFactor(100)).toBeCloseTo(1);
+    });
+});
+
+describe('isPixelated と zoomLabel（画素が見える表示と、倍率の文字）', () => {
+    test('4 倍以上に拡大したときだけ、画素が見える表示', () => {
+        expect(isPixelated(FIT)).toBe(false);
+        expect(isPixelated(free(3.9))).toBe(false);
+        expect(isPixelated(free(4))).toBe(true);
+    });
+
+    test('画面に合わせた状態はその文字、拡大していれば % で出す', () => {
+        expect(zoomLabel(FIT)).toBe('画面に合わせる');
+        expect(zoomLabel(free(1.5))).toBe('150%');
+    });
+});
