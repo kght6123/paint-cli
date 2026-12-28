@@ -114,3 +114,44 @@ describe('createDiffLoader（失敗の読み直し）', () => {
         expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: 'つながりません' });
     });
 });
+
+describe('createDiffLoader（やり尽くしたあとの読み直し）', () => {
+    test('やり尽くしたあと、十分たってから次に見たとき、回数を戻して読み直す', async () => {
+        vi.useFakeTimers();
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => {
+            if (fetchDiff.mock.calls.length < 5) throw httpError('つながりません', 503);
+
+            return diff;
+        });
+        const loader = createDiffLoader(fetchDiff, 100);
+
+        loader.peek('cp-0001', 'cp-0002');
+        await vi.advanceTimersByTimeAsync(700);
+        expect(fetchDiff).toHaveBeenCalledTimes(4);
+
+        loader.peek('cp-0001', 'cp-0002');
+        await vi.advanceTimersByTimeAsync(799);
+        loader.peek('cp-0001', 'cp-0002');
+        expect(fetchDiff).toHaveBeenCalledTimes(4);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'error', message: 'つながりません' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetchDiff).toHaveBeenCalledTimes(5);
+        expect(loader.peek('cp-0001', 'cp-0002')).toEqual({ kind: 'ok', diff });
+    });
+
+    test('4xx は、時間がたっても、見るだけでは読み直さない', async () => {
+        vi.useFakeTimers();
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => {
+            throw httpError('見つかりません', 404);
+        });
+        const loader = createDiffLoader(fetchDiff, 100);
+
+        loader.peek('cp-0001', 'cp-0002');
+        await vi.advanceTimersByTimeAsync(60_000);
+        loader.peek('cp-0001', 'cp-0002');
+
+        expect(fetchDiff).toHaveBeenCalledTimes(1);
+    });
+});
