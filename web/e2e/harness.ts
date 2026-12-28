@@ -1,14 +1,20 @@
+// node:child_process は、別のプログラムを動かす Node.js の部品。execFileSync は、終わるまで待って出力を返す。spawn は、動かしたまま子のプロセスを返す。ChildProcess は、その子の型。
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+// node:fs は、ファイルを扱う部品。mkdtempSync は、名前の最後にランダムな文字を足した、空の一時フォルダを作る。rmSync は消す。writeFileSync は、ファイルに書く。node:os の tmpdir() は、一時フォルダの場所、node:path の join は、道順をつなぐ。
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// node:zlib の deflateSync は、データを zlib で圧縮する（PNG の画素の入れ方）。crc32 は、PNG の各ブロックに付ける検査用の数（CRC）を計算する。
 import { crc32, deflateSync } from 'node:zlib';
 
+// process.env.PAINT_BIN は環境変数。?? は、無ければ右の値（a ?? b）。import.meta.dirname は、このファイルのあるフォルダ。そこから 2 つ上（リポジトリの一番上）の target/debug/paint が、cargo で作った本物の paint。
 const PAINT = process.env.PAINT_BIN ?? join(import.meta.dirname, '..', '..', 'target', 'debug', 'paint');
 
+// 起動した paint serve の入れ物。url は開く道、run は、同じフォルダで paint を動かして出力を返す関数（...args: string[] は、引数を何個でも受けて配列にする rest 引数）、stop は、止めて一時フォルダを消す関数。
 export type Served = { url: string; run: (...args: string[]) => string; stop: () => void };
 
+// PNG の 1 ブロックを作る。形は 長さ（4 バイト）・種類（4 文字）・中身・CRC（4 バイト）。Buffer は、バイト（0〜255）の並び。Buffer.concat は、つなぐ。writeUInt32BE(数) は、4 バイトの整数を、大きい桁から書く（Big Endian）。
 function chunk(type: string, data: Buffer): Buffer {
     const body = Buffer.concat([Buffer.from(type), data]);
     const head = Buffer.alloc(4);
@@ -19,6 +25,9 @@ function chunk(type: string, data: Buffer): Buffer {
     return Buffer.concat([head, body, tail]);
 }
 
+// 1 色だけの PNG を作る。header（IHDR ブロック）は、幅・高さ・色の深さ 8 ビット・RGBA（6）など 13 バイト。header.set([...], 8) は、8 バイト目から値を書く。
+// row は 1 行分。先頭の 0 は、行ごとの圧縮の種類（フィルターなし）、そのあとに、画素（rgba）を幅の数だけ並べる（Array.from({ length: n }, () => 値) は、n 個の同じ値の配列、.flat() は、入れ子の配列を平らにする）。... は展開。
+// 最初の 8 バイトは PNG の印。IDAT ブロックに、圧縮した画素を入れ、IEND で終わる。絵は、テスト用に作った単色で、実在の絵ではない。
 function solidPng(width: number, height: number, rgba: number[]): Buffer {
     const header = Buffer.alloc(13);
     header.writeUInt32BE(width, 0);
@@ -35,6 +44,8 @@ function solidPng(width: number, height: number, rgba: number[]): Buffer {
     ]);
 }
 
+// new Promise((resolve, reject) => { ... }) は、あとで値が届く約束を、自分で作る書き方。resolve(値) で成功、reject(エラー) で失敗にする。child.stdout?.once('data', ...) は、子の標準出力に最初の文字が来たとき 1 回だけ動く。split('\n')[0] は、最初の 1 行。paint serve は、起動すると最初の 1 行に JSON（{"port": 番号, ...}）を出す。
+// 起動に失敗して終わったときは（'exit'）、reject で、約束を失敗にする。
 function firstLine(child: ChildProcess): Promise<string> {
     return new Promise((resolve, reject) => {
         child.stdout?.once('data', (data) => resolve(String(data).split('\n')[0] ?? ''));
@@ -44,6 +55,8 @@ function firstLine(child: ChildProcess): Promise<string> {
 }
 
 /** 空のフォルダに、青い 64×40 の絵を init し、範囲 r1 とチェックポイント「下描き」を作ってから、本物の paint serve を空きポートで起動する */
+// 準備の順番: 一時フォルダを作る → 単色の PNG を書く → paint init → 範囲 r1（多角形、ぼかしなし）→ チェックポイント「下描き」→ paint serve --port 0（0 は、OS が空きポートを選ぶ）を起動。stdio: ['ignore', 'pipe', 'ignore'] は、標準入力を使わず、標準出力は読めるようにつなぎ、標準エラーは捨てる。
+// JSON.parse(...) as { port: number } は、読んだ JSON を、port を持つ型として扱う（as は型の言い換え。paint serve の出力の形は、Rust 側のテストで確かめてある）。return の stop は、子を止め（kill）、一時フォルダを消す（force は無くても失敗にしない、recursive は中も全部）。
 export async function startServe(): Promise<Served> {
     const dir = mkdtempSync(join(tmpdir(), 'paint-e2e-'));
     const run = (...args: string[]) => execFileSync(PAINT, args, { cwd: dir, encoding: 'utf8' });
