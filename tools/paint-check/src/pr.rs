@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 // Command は、外のプログラム（ここでは git）を動かす。paint-check は検査ツールなので、git を呼んでよい（domain ではない）。
+// use A as B は、読み込んだ名前を別の名前で呼ぶ書き方。toml の Value と同じ名前なので、serde_json の Value は Json と呼ぶ。
 use serde_json::Value as Json;
 use std::process::Command;
 use syn::punctuated::Punctuated;
@@ -288,6 +289,7 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
                 "[lints]・[patch]・[replace]・[profile]",
             )
         } else if path == WEB_PACKAGE_JSON {
+            // package_json(...)?.get("scripts") は、scripts の項目（JSON の値の借り。無ければ None）。!= で、base と HEAD の scripts の中身を比べる（書式や並び順は、読んだ時点でそろう）。
             (
                 package_json(git, &git.base)?.get("scripts")
                     != package_json(git, "HEAD")?.get("scripts"),
@@ -339,6 +341,7 @@ fn test_count_finding(git: &Git) -> io::Result<Option<Finding>> {
 // 新しい依存を足していないか。Cargo.toml と web/package.json が変わっていなければ、調べずに None。
 // difference は、after にあって before に無い名前。Cargo の依存の名前と npm の依存の名前は別の表で数える（同じ名前でも別のもの）。
 fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> {
+    // Vec<String> は、文字の並び。added.extend(...) は、別の並びの要素を後ろに全部足す。.cloned() は、借りている要素を複製して持ち主のある値にする。
     let mut added: Vec<String> = Vec::new();
 
     if changed.iter().any(|path| is_cargo_toml(path)) {
@@ -347,6 +350,7 @@ fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Findin
         added.extend(after.difference(&before).cloned());
     }
     if changed.iter().any(|path| path == WEB_PACKAGE_JSON) {
+        // ? は、失敗（JSON として読めない、git が失敗）ならここで関数を終えて、その Err を返す。
         added.extend(npm_added(git)?);
     }
 
@@ -361,6 +365,7 @@ fn npm_added(git: &Git) -> io::Result<Vec<String>> {
     let before = npm_names(&package_json(git, &git.base)?);
     let after = npm_names(&package_json(git, "HEAD")?);
 
+    // format!("{WEB_PACKAGE_JSON} の {name}") は、文の中に変数を { } で埋め込む（定数もそのまま書ける）。map は 1 つずつ変え、collect は Vec にまとめる（戻り値の型から決まる）。
     Ok(after
         .difference(&before)
         .map(|name| format!("{WEB_PACKAGE_JSON} の {name}"))
@@ -369,6 +374,7 @@ fn npm_added(git: &Git) -> io::Result<Vec<String>> {
 
 // package.json（JSON の値）の dependencies と devDependencies の、キー（パッケージの名前）の集まり。どちらも無ければ空。
 fn npm_names(package: &Json) -> BTreeSet<String> {
+    // .iter() で表の名前を 1 つずつ見る。filter_map は、Some のものだけ残して中身を取り出す。package.get(table) は JSON の項目（無ければ None）、and_then(Json::as_object) は、オブジェクト（{ }）ならそれを借りる。flat_map は、各オブジェクトのキー（パッケージ名）を並べ、全部を 1 本につなぐ。
     ["dependencies", "devDependencies"]
         .iter()
         .filter_map(|table| package.get(table).and_then(Json::as_object))
@@ -380,10 +386,12 @@ fn npm_names(package: &Json) -> BTreeSet<String> {
 fn package_json(git: &Git, rev: &str) -> io::Result<Json> {
     let text = git.show(rev, WEB_PACKAGE_JSON)?;
 
+    // trim() は前後の空白を除く。is_empty() が真なら、ファイルが無い（git.show が空の文字を返す）ので、Json::Null（JSON の null）を返す。Null には get しても何も無い（None）ので、依存も scripts も空として比べられる。
     if text.trim().is_empty() {
         return Ok(Json::Null);
     }
 
+    // serde_json::from_str は、文字を JSON の値に読む（失敗したら Err）。map_err で、読めなかった道（どの commit のどのファイルか）つきの io::Error に変える（manifest と同じ形）。
     serde_json::from_str(&text).map_err(|error| {
         io::Error::other(format!(
             "{rev} の {WEB_PACKAGE_JSON} を JSON として読めません: {error}"

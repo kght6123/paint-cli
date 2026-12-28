@@ -1048,6 +1048,7 @@ fn paint_check_のテストフォルダを触ると設定として赤() {
 
 #[test]
 // scripts に 1 つ足す・書き換える・消すと allow-config。書式（空白・並び順）だけの変更と、依存の版の変更は通る。
+// PACKAGE_JSON.replace(古い, 新しい) は、見本の文字の一部を替えた新しい文字を作る。"..." の中の \" は " 1 文字、\n は改行。3 つは、1 つ足す・書き換える・scripts ごと消す。{head} は、失敗したとき、どの形かを出す。
 fn web_の_package_json_の_scripts_を変えると設定として赤() {
     for head in [
         PACKAGE_JSON.replace(
@@ -1078,6 +1079,7 @@ fn web_の_package_json_の_scripts_を変えると設定として赤() {
 }
 
 #[test]
+// 3 つは、字下げを広げる（書式）、react の版を上げる、devDependencies ごと消す（減らすのは新しい依存ではない）。for head in [a, b, c] は、3 つの文字を 1 つずつ取り出す。
 fn web_の_package_json_の書式と依存の版だけの変更は通る() {
     let spaced = PACKAGE_JSON.replace("  ", "      ");
     let bumped = PACKAGE_JSON.replace("^19.3.0", "^19.4.0");
@@ -1100,6 +1102,7 @@ fn web_の_package_json_の書式と依存の版だけの変更は通る() {
 
 #[test]
 // dependencies と devDependencies のどちらに足しても、allow-new-dependency。ラベルがあれば通る。
+// message.contains(...) は、赤の説明の文に、その名前があるか。run(&repo, &["allow-new-dependency"]) は、ラベルを付けたことにして検査する。
 fn web_の_package_json_に新しい依存を足すと赤() {
     for head in [
         PACKAGE_JSON.replace(
@@ -1131,6 +1134,7 @@ fn web_の_package_json_に新しい依存を足すと赤() {
 
 #[test]
 // web/package.json が無かった base に、新しく置く。scripts も依存も新しいので、2 つのラベルが要る。
+// labels_of が返す並びは、検査の順（設定 → 大きさ → テストの数 → 依存）。
 fn web_の_package_json_を新しく置くと両方のラベルが要る() {
     let repo = TempRepo::new(
         "pkg-new",
@@ -1167,6 +1171,7 @@ fn npm_の依存は_cargo_の依存と別に数え_web_の外の_package_json_�
 
 #[test]
 // JSON として読めない web/package.json は、通さず検査を失敗にする（Cargo.toml と同じ）。
+// check_pr の戻り値は io::Result<PrReport>。is_err() は、Err か。
 fn json_として読めない_package_json_は検査の失敗() {
     let repo = TempRepo::new(
         "pkg-broken",

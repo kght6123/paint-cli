@@ -36,6 +36,7 @@ internal = ["paint-usecase"]
 external = ["httparse", "serde_json"]
 
 # tools/paint-check は別枠。syn と proc-macro2 は Rust のコードを読むため、serde_json はテストで cargo metadata の出力を読むため。
+# serde_json は、PR の検査が web/package.json（scripts と依存の名前）を読むためにも使う（dev-dependencies から dependencies に移した。すでにある名前なので、つられて入る依存は増えない）。
 # toml は Cargo.toml を表として読んで比べるため（行ごとの文字の判定だと書き方を変えるだけで抜けられる）。
 # toml につられて入る推移的な依存: serde_core、serde_spanned、toml_datetime、toml_parser、winnow（人が確認して了承済み）。
 [paint-check]
