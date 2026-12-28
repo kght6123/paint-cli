@@ -1,0 +1,33 @@
+[advisories]
+yanked = "warn"
+unmaintained = "workspace"
+unsound = "workspace"
+ignore = []
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Zlib", "Unicode-3.0"]
+confidence-threshold = 0.8
+include-dev = true
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { crate = "openssl", reason = "外部の C ライブラリに依存しない（DESIGN.md の基本方針）" },
+    { crate = "openssl-sys", reason = "外部の C ライブラリに依存しない（DESIGN.md の基本方針）" },
+    { crate = "native-tls", reason = "OS の TLS（外部のライブラリ）に依存しない。paint serve は 127.0.0.1 だけで待ち受ける" },
+]
+skip = [
+    { crate = "syn@2.0.119", reason = "paint-check（自作の検査）が使う syn 2 と、clap_derive が使う syn 3 の重複。paint-check の syn を 3 に上げるまで" },
+    { crate = "miniz_oxide@0.8.9", reason = "png が使う 0.8 と、png の flate2 が使う 0.9 の重複。png が揃えるまで" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
