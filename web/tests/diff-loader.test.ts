@@ -236,7 +236,7 @@ describe('createDiffLoader（遅れて届く古い応答）', () => {
     });
 });
 
-// 結果の表（results・latest・gaveUp）は、古いものから捨てて、上限（20 組）を超えて増えない。いま見ている組（直前に peek した組）は、捨てない。
+// 結果の表（results・latest・gaveUp）は、古いものから捨てて、上限（20 組）を超えて増えない。直前に peek した 1 組だけは、捨てない（それ以外は、古ければ捨てる）。
 // for (let revision = 1; revision <= 100; revision += 1) は、1 から 100 までくり返す。await vi.waitFor(...) は、結果が届くまで待つ。
 describe('createDiffLoader（覚える数の上限）', () => {
     // fetchDiff.mock.calls.length は、fetchDiff が呼ばれた回数。before に覚えて、あとの回数と比べる。peek を 1 回呼ぶだけで取得が始まる（届くのは非同期）ので、版 1 は捨てられていれば、すぐ数が 1 増える。
