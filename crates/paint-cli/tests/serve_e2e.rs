@@ -1,8 +1,10 @@
 // 本物の paint serve を、空の一時フォルダで動かして、実際に HTTP のリクエストを送って確かめる（E2E）。
 use std::fs;
+// BufRead は、1 行ずつ読む read_line を使うための trait。BufReader は、読み込みをためて行ごとに読めるようにする入れ物。
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+// Child は、起動した別のプログラム（子のプロセス）。Stdio は、標準出力などのつなぎ方（piped は、こちらで読めるようにつなぐ、null は捨てる）。
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -10,6 +12,7 @@ use std::time::Duration;
 const SIZE: u32 = 2;
 
 // paint serve を動かしている間の入れ物。フォルダと、子のプロセスと、待ち受けのポートを持つ。
+// paint serve を動かしている間の入れ物。Drop で、必ず止めて、フォルダも消す。
 struct Served {
     child: Child,
     dir: PathBuf,
@@ -25,6 +28,7 @@ struct Reply {
 
 impl Served {
     // 空のフォルダを作り、init して、paint serve --port 0 を起動する。最初の 1 行（JSON）から、OS が決めたポートを読む。
+    // spawn で子のプロセスを起動し、標準出力の最初の 1 行（JSON）から、OS が選んだポートを読む。take() は、Option の中身を取り出して、元を None にする。
     fn start(label: &str, extra: &[&str]) -> Self {
         let dir = std::env::temp_dir().join(format!("paint-serve-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -42,6 +46,7 @@ impl Served {
             .unwrap_or_else(|error| panic!("起動の 1 行を読めません: {error}"));
         let value: serde_json::Value = serde_json::from_str(line.trim_end())
             .unwrap_or_else(|error| panic!("起動の 1 行が JSON ではありません: {error}: {line}"));
+        // as_u64() は JSON の数を u64 にする（数でなければ None）。and_then で u16 に変える。try_from は、入りきらなければ Err。
         let port = value["port"]
             .as_u64()
             .and_then(|port| u16::try_from(port).ok())
@@ -63,6 +68,7 @@ impl Served {
     }
 
     // 好きな文字を、そのまま送って、返事を最後まで読む（サーバーは返事のあとで接続を閉じる）。
+    // TcpStream::connect で、本物のサーバーにつなぎ、書いた文字をそのまま送る。サーバーは返事のあとで接続を閉じるので、read_to_end で終わりまで読める。
     fn raw(&self, request: &str) -> Reply {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port))
             .unwrap_or_else(|error| panic!("つながりません: {error}"));
@@ -81,6 +87,7 @@ impl Served {
     }
 }
 
+// 値が捨てられるときに自動で動く。kill で子を止め、wait で終わるのを待つ。
 impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -139,6 +146,7 @@ fn write_png(path: &Path) {
 }
 
 // 返事の文字を、状態・見出し・本文に分ける。
+// windows(4) は、4 バイトずつずらして見る。\r\n\r\n（見出しの終わり）の場所を探し、前を見出し、後ろを本文にする。split(' ').nth(1) は、1 行目の 2 番目（状態の番号）。filter_map は、Some の値だけ集める。
 fn parse_reply(bytes: &[u8]) -> Reply {
     let split = bytes
         .windows(4)
@@ -192,6 +200,7 @@ fn collect(root: &Path, path: &Path, entries: &mut Vec<(String, Vec<u8>)>) {
 }
 
 #[test]
+// テストの名前は日本語。for は、Host の組を順に試す。
 fn 許可された_host_の_get_は_200_で画面を返す() {
     let served = Served::start("host-ok", &[]);
 
@@ -265,6 +274,7 @@ fn allow_host_で足した名前だけが通る() {
 }
 
 #[test]
+// [ ... ] の配列を順に試し、405 と Allow の見出しを確かめる。最後に、フォルダの中身が前と同じ（何も書き換わっていない）ことを確かめる。
 fn 書き込みのメソッドは_405_で何も書き換えない() {
     let served = Served::start("methods", &[]);
     let before = snapshot(&served.dir);
@@ -302,6 +312,7 @@ fn head_は_get_と同じ見出しで本文だけが無い() {
 }
 
 #[test]
+// Origin や Access-Control-Request-* を付けたリクエスト（ブラウザの別サイトからの呼び出しに近い形）を、200・405・403・404 になる 5 通りで送り、どの返事にも access-control- で始まる見出しが無いことを確かめる。
 fn どの返事にも_cors_の許可の見出しが付かない() {
     let served = Served::start("cors", &[]);
     let port = served.port;
@@ -415,6 +426,7 @@ fn 起動の_1_行は_127_0_0_1_のアドレスと許可する_host_を出す() 
 }
 
 #[test]
+// --host と、おかしな --allow-host（空・空白・/）と、範囲外のポートは、どれも引数エラー（終了コード2）。
 fn host_を決める引数は無く_おかしな_allow_host_は引数エラー() {
     let dir = std::env::temp_dir().join(format!("paint-serve-args-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
