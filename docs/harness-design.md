@@ -1,6 +1,6 @@
 # ハーネス設計（作り方の決まり）
 
-最終更新: 2026-12-26
+最終更新: 2026-12-29（フロントの土台・`serve`・検査を、mainの今の形に合わせた）
 
 ## 考え方
 人はまず動きと見た目を見る。コードは、読みたいときに読める状態にしておく。
@@ -55,8 +55,9 @@ web/src/
 ### TypeScript
 - `strict: true`、`allowJs: false`
 - **JSのファイルは作らない。** `.js` / `.jsx` / `.mjs` / `.cjs` がリポジトリにあればCIを落とす。設定もスクリプトも `.ts` / `.mts` で書き、Nodeでそのまま動かす
-- `pr-ui-review` スキルの5ファイルは `.mjs` なので、型を付けて `.mts` に直して入れる
-- Oxlintの自作ルールをTypeScriptで読み込めるかは未確認。読めなければ、同じ検査を `.mts` のスクリプトにする
+- `pr-ui-review` スキルの5ファイルは `.mjs` なので、型を付けて `.mts` に直して入れる（まだ入れていない）
+- Oxlintの自作ルールはTypeScriptで書き、`web/lint/paint-plugin.ts` に置く。`import()` と `require`、`window.fetch` のような呼び方、`<Context.Provider>` を止める
+- Oxlintでできない検査（JSのファイル、検査を黙らせるコメント、ストーリーの有無、部品の中の順番）は、`web/checks/` の `.mts` のスクリプトにする
 - ビルドでできるJSはコミットしない
 
 ### CSS
@@ -79,26 +80,26 @@ web/src/
 
 - `useRef` の値は変えても描き直されない。画面に出る値を `useRef` に入れない、描画中に `ref.current` を読み書きしない
 - フォームや送信が出てきたら `useActionState` / `useOptimistic` / `useTransition` を使う
-- 書くAIが禁止に何度も当たらないよう、`docs/react-guide.md` にひな形を先に置く。中身は、SSEを購読するフック（`useSyncExternalStore`）と、それを使う部品1つ（`useReducer` と `use`）。フロントの土台のPRで、検査を通ることを確かめてから載せる
+- 書くAIが禁止に何度も当たらないよう、`docs/react-guide.md` にひな形を先に置く。中身は、SSEを購読するフック（`useSyncExternalStore`）と、それを使う部品1つ（`useReducer` と `use`）。本物のコードは `web/src/hooks/useEventSource.ts` と `web/src/components/organisms/EventLog.tsx` で、検査を通っている
 
 ## 3. テスト
 
 | | ユニット | E2E |
 |---|---|---|
 | バック | `paint-domain` の計算、`paint-usecase`（保存をメモリに差し替え） | 本物の `paint` を空のフォルダで動かし、`init` → 加工 → `export` の画素と終了コードを見る |
-| フロント | 関数とreducerはVitest、部品はStorybookの操作テスト | Playwrightで、本物の `paint serve` を開いて操作する |
+| フロント | 関数とreducerはVitest、部品はStorybookの操作テスト | Playwrightで、本物の `paint serve` を開いて操作する（`web/e2e/`） |
 
 - **テストの名前は全部日本語で書く。** 例: `fn 範囲の外の画素は変わらない()`、`test('履歴を選ぶと、その時点の絵に替わる', ...)`
 - Rustの関数名には空白と「、」が使えず、数字で始められない
 - 日本語を含まない名前は落とす。Rustは自作のチェック、フロントはOxlintの `vitest/valid-title`
-- フロントのE2Eは偽のサーバーを使わない。数は少なく、「開く」「拡大する」「履歴を切り替える」から始める
+- フロントのE2Eは偽のサーバーを使わない。数は少なくする。今は「開く」「拡大する」「履歴を切り替える」「ワイプで比べる」「変更範囲が出る」「現在と比べる」など
 
 ## 4. 縛るルール
 
 | | フォーマッター | 静的解析 |
 |---|---|---|
 | Rust | `cargo fmt` | `cargo clippy --all-targets -- -D warnings` |
-| フロント | `vp check` | `vp check`（型の検査も入り、警告も失敗にする） |
+| フロント | `vp fmt --check` | `vp check`（型の検査も入り、警告も失敗にする） |
 
 `paint-domain` では、`f32::powf` / `sin` / `exp` など（代わりに `libm`）と、ファイル・現在時刻・環境変数（代わりに `paint-infra`）を禁止する。全体で `unsafe` と、テスト以外の `unwrap` を禁止する。
 
@@ -129,27 +130,42 @@ fn fill(input: Input, store: &impl Store) -> Result<Output> {
 - ファイルの中は、読み込み → 定数 → 型 → 関数 の順
 - テストは対象外
 - 方法: ファイルの中の順番はclippyの `arbitrary_source_item_ordering`（`source-item-ordering = ["module"]`）と `items_after_statements`。関数の中は既製のルールが無いので、RustもReactも小さな自作チェックにする。値を受け取らない文を「実行」とみなし、関数の中で作った変数だけを変える文は除く
+- 今あるもの: Rustは `tools/paint-check` が「宣言 → 実行」まで見る。フロントは `web/checks/component-order.mts` が、部品の中の順番と `let x;` だけを見る
 
 ### 抜け道と手抜きを止める
 
 | 止めること | 方法 |
 |---|---|
-| 検査の設定を緩める（`clippy.toml`、`tsconfig.json`、`vite.config.ts`、`check.sh`、CI、ゴールデン画像、`acceptance.json` の条件文） | 触ったPRはCIを赤にし、人がラベルを付けたときだけ通す |
+| 検査の設定を緩める（下の「検査の設定として守るもの」） | 触ったPRはCIを赤にし、人がラベル `allow-config` を付けたときだけ通す |
 | その場で検査を黙らせる（`#[allow]`、`oxlint-disable`、`@ts-ignore`、`any`） | 禁止。どうしても要るRustは、理由つきの `#[expect]` だけ |
-| テストを消す・飛ばす（`#[ignore]`、`.skip`、`.only`） | 禁止。テストの数が減ったPRも、人のラベルが要る |
+| テストを消す・飛ばす（`#[ignore]`、`.skip`、`.only`） | 禁止。テストの数が減ったPRも、人のラベル `allow-test-decrease` が要る |
 | 書きかけ・消し忘れ（`todo!`、`dbg!`、`console.log`） | 禁止 |
-| 大きすぎる関数とPR（関数60行、PR 300行） | 超えたら赤。PRは人のラベルで通せる |
-| 危ない・使えないライブラリ | `cargo-deny` で脆弱性とライセンスを見る。新しい依存を足すPRは、人のラベルが要る |
-| テストが通るだけで何も確かめていない | `cargo-mutants` で、変えた行をわざと壊してもテストが落ちるか見る。`patch` ができてから入れ、最初は結果を載せるだけ |
-| 「できました」と言って確認を飛ばす | Claude Codeのフックで、終わる前に `./check.sh` を必ず流す |
+| 大きすぎる関数とPR（関数60行、PR 300行） | 超えたら赤。PRは人のラベル `allow-large-pr` で通せる |
+| 危ない・使えないライブラリ | `cargo-deny` で脆弱性とライセンスを見る（まだ入れていない）。新しい依存を足すPRは、人のラベル `allow-new-dependency` が要る |
+| テストが通るだけで何も確かめていない | `cargo-mutants` で、変えた行をわざと壊してもテストが落ちるか見る。`patch` ができてから入れ、最初は結果を載せるだけ（まだ入れていない） |
+| 「できました」と言って確認を飛ばす | Claude Codeのフックで、終わる前に `./check.sh` を必ず流す（まだ入れていない） |
 
 - 本当の壁はCI。フックはClaude Codeでしか効かず、編集の禁止もシェルのコマンドで抜けられる
-- わざと違反したコードを用意し、検査がちゃんと赤になるかを確かめる
+- わざと違反したコードを用意し、検査がちゃんと赤になるかを確かめる。Rustは `tools/paint-check/tests/`、フロントは `web/tests/violations/` に置く
 
-`./check.sh` は書式 → 静的解析 → ユニット → ゴールデン画像の順で、1分以内を保つ。E2EとStorybookの撮影はCIだけで流す。
+検査の設定として守るもの（PRの見張り `pr-guard` が、マージ先のブランチの検査を使って見る）:
+
+- Rust: `clippy.toml`、`rustfmt.toml`、`rust-toolchain.toml`、`deny.toml`、`deps-allowed.toml`、`.cargo/config.toml`、`Cargo.toml` の `[lints]` / `[patch]` / `[replace]` / `[profile]`、`tools/paint-check/`
+- フロント: `web/vite.config.ts`、`web/tsconfig.json`、`web/e2e/vitest.config.ts`、`web/lint/`、`web/checks/`、`web/.storybook/`、`web/tests/violations/`、検査そのもののテスト（`web/tests/` の `lint-violations` / `checks` / `order` / `pipeline` の `.test.ts` と `tree.ts`）、`web/package.json` の `scripts` や `engines` など
+- 共通: `check.sh`、`.github/`、`tests/golden/`、`acceptance.json` の `passes` 以外
+
+`./check.sh` は次の順で流し、1分以内を保つ。ゴールデン画像は、入れたら最後に足す。
+
+1. 書式（`cargo fmt`、`vp fmt`）
+2. 画面のビルド（`vp build`）。`paint` に埋め込むので、Rustのビルドより先
+3. 静的解析（`cargo clippy`、`vp check`）
+4. 自作チェック（`paint-check`、`web/checks/`）
+5. テスト（`cargo test`、`vp test`）。`paint` を動かすバックのE2Eも、ここに入る
+
+CIのジョブは、`check`（`./check.sh` と同じ）、`storybook`（ビルドと操作テスト）、`e2e`（本物の `paint serve` を開く）と、PRだけで動く `pr-guard`。ブラウザを使う2つはCIだけで流す。
 
 ## 5. PRで見るもの
-Artifactsタブに3枚のページを載せる。1はフロントの土台を入れてから、2と3は最初から載せる。
+Artifactsタブに3枚のページを載せる。3枚とも、まだ入れていない。
 
 1. 画面の差分: `pr-ui-review` スキル。Storybookを変更前と後で撮影し、画面ごとにチェックを付けて承認する
 2. 絵の差分: ゴールデン画像の before / after / 差分
@@ -172,6 +188,8 @@ PRの説明は固定の4点: できるようになったこと（3行以内）�
 - 難しい書き方（複雑なライフタイム、自作マクロ、凝ったジェネリクス）は避け、使うならPRに理由を書く
 
 ## 7. アップデートに追従する（Dependabot）
+Dependabotの設定は、まだ入れていない。版の固定（ロックファイルと `rust-toolchain.toml`）は入っている。
+
 - 週1回、Cargo・npm・GitHub Actionsを見る
 - マイナーとパッチは1つのPRにまとめ、メジャーは分ける。Storybook関係とTailwind関係は、それぞれ1つの組にする
 - 公開から7日待ってから上げる。セキュリティの更新は待たない
@@ -187,17 +205,18 @@ PRの説明は固定の4点: できるようになったこと（3行以内）�
 - 1PR = 1コマンドか1部品。300行の数え方から、コメントとテストは除く
 
 ## 置くファイル
-`AGENTS.md`（地図だけ、100行以内）、`DESIGN.md`、`acceptance.json`、`check.sh`、`crates/`、`web/`、`tests/golden/`、`docs/`、`scripts/ui-review/`、`.github/`
+`AGENTS.md`（地図だけ、100行以内）、`DESIGN.md`、`acceptance.json`、`check.sh`、`rust-toolchain.toml`、`deps-allowed.toml`、`crates/`、`tools/`（自作の検査）、`web/`、`docs/`、`.github/`。まだ無いもの: `tests/golden/`、`scripts/ui-review/`
 
 ## やらないこと
 文書を見回る常駐エージェント、品質スコア、複数ブラウザのE2E、カバレッジの目標値、重複コードと使っていないコードの検出（困ってから）
 
+## 確かめたこと（2026-12-29、main）
+- この組み合わせは動いていて、`check` / `storybook` / `e2e` の3つのジョブが通る
+- Oxlintの設定とTypeScriptの自作ルール、`vitest/valid-title` での日本語の判定、Vite PlusでのReact CompilerとTailwindの組み合わせも動く
+- 宣言の順番の自作チェックは、RustとReactの両方にある
+
 ## まだ確かめていないこと
-- この組み合わせは、まだ動かしていない。土台のPRで確かめる
-- 小さな例で確かめたのは、clippyのルール（順番・抜け道・消し忘れ・長い関数）、Rustの日本語テスト名、NodeでTypeScriptをそのまま動かすことだけ
-- Oxlintの設定と自作ルール、`vitest/valid-title` での日本語の判定、Vite PlusでのReact CompilerとTailwindの組み合わせは未確認
-- 宣言の順番の自作チェックは、まだ作っていない
-- CIの時間。Storybookを変更前と後で2回作るので長くなる
+- `pr-ui-review` を入れたときのCIの時間。Storybookを変更前と後で2回作るので長くなる
 - 7日、300行、60行、往復2回、1分以内は、この規模に合わせた目安
 
 ## 参考
@@ -212,3 +231,4 @@ PRの説明は固定の4点: できるようになったこと（3行以内）�
 - [Oxlintの自作ルール](https://oxc.rs/docs/guide/usage/linter/js-plugins.html)
 - [cargo-mutants](https://mutants.rs/pr-diff.html)、[cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
 - [Dependabotの設定項目](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference)
+- [Pull request artifacts](https://blog.github.com/changelog/2026-12-15-pull-request-artifacts-public-preview/)
