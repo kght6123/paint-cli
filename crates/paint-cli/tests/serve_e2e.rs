@@ -1028,6 +1028,7 @@ fn events_を開いたままでも_通常の_api_は答え_paint_は書き込め
 }
 
 // 画面の HTML から、script と link が指すファイルの道（/assets/…）を取り出す。
+// split(文字) は、その文字で区切る。skip(1) は、最初の 1 つ（区切りの前）を飛ばす。split('"').next() は、次の " の前まで。unwrap_or("") は、無ければ空の文字。
 fn asset_paths(html: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for marker in ["src=\"", "href=\""] {
@@ -1061,6 +1062,7 @@ fn ルートは埋め込んだ画面の_html_を返し_インラインのスク�
         !text.contains("<style") && !text.contains(" style="),
         "{text}"
     );
+    // <script ごとに区切り、> までの 1 つのタグを見る。skip(1) で、最初（<script の前）を飛ばす。
     for part in text.split("<script").skip(1) {
         let tag = part.split('>').next().unwrap_or("");
 

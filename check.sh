@@ -38,6 +38,7 @@ bash web/check.sh fmt
 
 # vp build は、web/ の画面を web/dist に作る。paint-web の build.rs が、これを読んでバイナリに埋め込む（dist はコミットしない）。
 # cargo が paint-web をコンパイルするより前に流す（順番は vp build → cargo）。dist が無くても cargo build は通るが、空の画面になる。
+# このあと cargo が走る前に dist ができているので、build.rs が表にして、そのままテスト（E2E）で本物の画面を確かめられる。
 step "画面のビルド（web: vp build）"
 bash web/check.sh build
 

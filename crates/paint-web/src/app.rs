@@ -1,6 +1,7 @@
 // 道ごとの返事。Host とメソッドの検査は、ここに来る前に guard が済ませている。
 // crate::api は、同じクレートの api.rs。
 use crate::api::handle;
+// assets は、埋め込んだ画面（assets.rs）。EMBEDDED はその表、serve は道に合うファイルの返事を作る関数。
 use crate::assets::{EMBEDDED, serve};
 // Events は、SSE の設定（events.rs）。
 use crate::events::Events;
@@ -43,6 +44,7 @@ pub fn route<R: ProjectReader>(
         // match の腕に if を付けた形（ガード）。形が合って、さらに条件が true のときだけ選ばれる。path は、中の値の名前。starts_with は、先頭が合うか。
         path if path.starts_with("/api/") => handle(request, open, codec, events),
         // 画面は、埋め込んだ表と文字どおりに合う道だけ返す。合わなければ 404（index.html には落とさない）。
+        // path => ... は、残り全部に合う腕（変数に名前を付けて受ける）。Option の unwrap_or_else(|| ...) は、None のときだけ、関数を呼んで代わりの値を作る。
         path => serve(EMBEDDED, path)
             .unwrap_or_else(|| Response::error(404, "not_found", "その道はありません")),
     }
@@ -86,6 +88,7 @@ mod tests {
 
     #[test]
     fn さかのぼる道は_404_の_json_で_画面のファイルを返さない() {
+        // %2e は . のエンコード。サーバーは道を戻さずに文字どおり扱うので、表に無く 404 になる。
         for path in [
             "/../index.html",
             "/%2e%2e/index.html",

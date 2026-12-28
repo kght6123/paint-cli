@@ -65,6 +65,7 @@ describe('web/check.sh は、Node の準備が無ければ飛ばさず失敗', (
         expect(run.stderr).toContain('PAINT_LINT_VIOLATIONS');
     });
 
+    // runScript(['build'], {}) は、build の段を、node_modules の無い場所で動かす。toContain は、文字を含むか。
     test('build の段も、node_modules が無ければ失敗', () => {
         const run = runScript(['build'], {});
         expect(run.status).toBe(1);
@@ -99,6 +100,7 @@ describe('check.sh と CI の組み込み', () => {
         expect(stages.filter((stage) => stage.includes('web'))).toHaveLength(5);
     });
 
+    // script.indexOf(文) は、文が最初に出る位置（無ければ -1）。小さい方が先に流れる。(text: string) => ... は、文字を受け取る関数。
     test('画面のビルド（vp build）は、paint-web を作る cargo の段より前に流す', () => {
         const at = (text: string) => script.indexOf(text);
         expect(at('bash web/check.sh build')).toBeGreaterThan(0);

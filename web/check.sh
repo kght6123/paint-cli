@@ -16,6 +16,7 @@ fail() {
 # ${1:-} は、引数が無ければ空の文字。case は、値ごとに分けて、実行するコマンドを決める。
 case "${1:-}" in
     fmt) command=(npx vp fmt --check) ;;
+    # build は、画面を web/dist に作る。build) のように ) で終わる行が、case の 1 つの場合。;; が、その場合の終わり。
     build) command=(npx vp build) ;;
     lint) command=(npx vp check) ;;
     own) command=(node checks/run.mts) ;;
