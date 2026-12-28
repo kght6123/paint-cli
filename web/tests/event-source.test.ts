@@ -173,6 +173,7 @@ describe('createEventSourceStore（状態の読み方）', () => {
     });
 });
 
+// 偽の EventSource（SourceLike と同じ形）を作る。new Map<string, (event: Event) => void>() は、出来事の名前から受け口を引く表。null as (() => void) | null は、最初は null で、型は「関数か null」だと言い張る書き方。
 describe('openEventSource（名前つきの出来事も受ける）', () => {
     // 本物の EventSource の代わりの偽物。addEventListener で付けた受け口を、名前ごとに覚える。
     function fakeSource() {
@@ -192,6 +193,7 @@ describe('openEventSource（名前つきの出来事も受ける）', () => {
         return { source, listeners };
     }
 
+    // listeners.get('project')?.(...) は、表から project の受け口を取り出し（無ければ何もしない）、呼ぶ。new MessageEvent('project', { data, lastEventId }) は、サーバーから届いたときと同じ形の出来事を作る。lastEventId が空なのは、paint serve が id: を送らないため（入れ物が local-連番に替える）。
     test('event: project の出来事を、項目として受け取る', () => {
         const { source, listeners } = fakeSource();
         const items: EventItem[] = [];

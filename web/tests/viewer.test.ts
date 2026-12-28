@@ -74,6 +74,7 @@ describe('latestRevision（出来事の並びから、いちばん新しい版�
     });
 });
 
+// parseProject は、API の JSON（unknown）の形を確かめる。valid は正しい形の見本（regions のような余計な項目を含む）。
 describe('parseProject（API の答えを確かめて読む）', () => {
     const checkpoint = {
         id: 'cp-0001',
@@ -90,6 +91,7 @@ describe('parseProject（API の答えを確かめて読む）', () => {
         expect(parseProject(valid)).toEqual({ width: 4, height: 3, project_revision: 5, checkpoints: [checkpoint] });
     });
 
+    // test.each([[名前, 値], ...])('... (%s)', (_name, value) => ...) は、組ごとに同じテストを動かす。_name の _ は、使わない引数の印。{ ...valid, width: '4' } は、valid の項目を取り込み、width だけ文字に替えた、壊れた見本。
     test.each([
         ['null', null],
         ['配列', []],

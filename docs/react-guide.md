@@ -27,6 +27,8 @@
 
 19. **（U2: 閲覧の部品）web/src/hooks/viewer.ts、web/src/samples/sample.ts、web/src/components/molecules/HistoryItem.tsx、organisms/History.tsx・Canvas.tsx と、それぞれの .stories.tsx、web/tests/viewer.test.ts、styles.css の暗い配色:** `type` で形に名前を付ける（`readonly`、`string | null`、ユニオン `A | B`）、reducer（`(state, action) => 次の state`。同じ値なら同じ state を返す）、`unknown` と型の述語 `value is Record<string, unknown>`、`try / catch`、`.map / .filter / .at(-1)`、`[...配列].reverse()`（コピーして逆順）、テンプレート文字列。部品は props の分割代入、`aria-pressed`・`aria-label`、`<figure>` と `<img>`。Tailwind は `flex-col`・`gap-*`・`min-h-0`・`flex-1`・`object-contain`・`shadow-black/60`・`bg-accent/15`（色の濃さ）・`hover:`・`border-transparent`。ストーリーは `getAllByRole`・`toHaveAttribute`・`toHaveBeenLastCalledWith`・`getBoundingClientRect`、`decorators` で外側の箱を足す。Vitest は `test.each`・`toBe` と `toEqual` の違い。
 
+20. **（U3: データの読み込み）web/src/hooks/projectLoader.ts、viewer.ts の `parseProject`、useEventSource.ts の `openEventSource`（`event: project` を受ける）、web/src/components/templates/ViewerLayout.tsx と、それぞれのテスト:** 判別つきユニオン（`{ kind: 'ok' } | { kind: 'error' }`。`kind` を調べると使える項目が決まる）、`Promise<T>` と `.then(成功, 失敗)`（失敗を投げずに値にする）、`new Map<K, V>()`（入れた順を覚える表。古いものから捨てる）、クロージャ（関数が、外の `cache` を覚えたまま使う）、分割代入の名前替え `{ a: b }`、型の述語、`unknown` を確かめてから使う。`ReactNode` で、はめ込む場所を props で受ける。Tailwind は `h-screen`・`justify-between`・`min-w-0`・`shrink-0`・`overflow-y-auto`。テストは `async` / `await`、`Array.from({ length })`、`as` で言い張る偽物、`new MessageEvent(...)`。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |

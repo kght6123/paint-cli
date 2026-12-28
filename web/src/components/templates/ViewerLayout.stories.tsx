@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, within } from 'storybook/test';
 import { ViewerLayout } from './ViewerLayout.tsx';
 
+// meta・satisfies・args は、HistoryItem.stories.tsx で説明済み。canvas と history には、見本の JSX（<p>...</p>）をそのまま渡す。
 const meta = {
     title: 'templates/ViewerLayout',
     component: ViewerLayout,
@@ -17,6 +18,7 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
+// getByRole('heading', { name: 'Paint' }) は見出し（h1）、getByRole('status') は role="status" の要素、'main' は <main>、'complementary' は <aside>。within(要素) で、その中だけを探す。toHaveTextContent は、文字を含むか。
 export const Default: Story = {
     name: '題と接続の様子を上に、絵を主役の場所に、履歴を横に置く',
     play: async ({ canvasElement }) => {
