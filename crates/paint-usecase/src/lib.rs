@@ -2,6 +2,7 @@
 
 // codec は画像の読み込みの trait、store は保存の trait と保存する中身の型、init は init コマンドのユースケース。
 // checkpoint は checkpoint コマンドのユースケース（いまの状態を、新しい id で残す）。
+pub mod apply;
 pub mod checkpoint;
 pub mod codec;
 // diff は diff コマンドのユースケース（2 つのチェックポイントを比べて、読むだけで、見比べる画像を記録する）。
@@ -24,6 +25,7 @@ pub mod record;
 pub mod region;
 // rollback は rollback コマンドのユースケース（チェックポイントの状態へ戻して、新しい id で残す）。
 pub mod rollback;
+mod staging;
 pub mod store;
 // view は view コマンドのユースケース（読むだけで、切り出して拡大・縮小した画像を記録する）。
 pub mod view;
