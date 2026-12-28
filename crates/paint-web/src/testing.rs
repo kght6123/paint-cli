@@ -16,6 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 // 偽物の監視。メモリ上の版が変わると（bump）、目印が変わる。ファイルは見ない。
+// Mutex は、複数のスレッドから 1 つずつ順番に使える入れ物（lock() で借りる）。偽物の版を持つ。
+// Mutex は、複数のスレッドから 1 つずつ順番に使える入れ物（lock() で借りる）。偽物の版を持つ。
 pub struct FakeWatcher {
     revision: Mutex<u64>,
 }
@@ -105,6 +107,8 @@ impl MemorySource {
     }
 }
 
+// new は Arc に入れて返す（複数のスレッドで持ち合うため）。bump は版を 1 つ進める。
+// new は Arc に入れて返す（複数のスレッドで持ち合うため）。bump は版を 1 つ進める。
 impl FakeWatcher {
     #[must_use]
     pub fn new(revision: u64) -> Arc<Self> {
@@ -114,17 +118,23 @@ impl FakeWatcher {
     }
 
     // 版を 1 つ進める（project.json が書き換わったことにする）。
+    // if let Ok(mut revision) = self.revision.lock() は、借りられたときだけ中に入る。*revision += 1 は、借りた値の中身を 1 増やす（* で、借りた先の値を指す）。
+    // if let Ok(mut revision) = self.revision.lock() は、借りられたときだけ中に入る。*revision += 1 は、借りた値の中身を 1 増やす（* で、借りた先の値を指す）。
     pub fn bump(&self) {
         if let Ok(mut revision) = self.revision.lock() {
             *revision += 1;
         }
     }
 
+    // map_or(0, |revision| *revision) は、借りられなければ 0、借りられれば中身。
+    // map_or(0, |revision| *revision) は、借りられなければ 0、借りられれば中身。
     fn current(&self) -> u64 {
         self.revision.lock().map_or(0, |revision| *revision)
     }
 }
 
+// 本物の監視（ファイルの更新時刻）の代わりに、メモリ上の版を目印にする。wait は、2 ミリ秒ごとに確かめる。
+// 本物の監視（ファイルの更新時刻）の代わりに、メモリ上の版を目印にする。wait は、2 ミリ秒ごとに確かめる。
 impl ProjectWatcher for FakeWatcher {
     fn revision(&self) -> Result<u64, Error> {
         Ok(self.current())
@@ -173,6 +183,8 @@ pub fn get(path: &str, query: &str) -> Request {
 
 // 設定の見本（版 4 の偽物の監視）。
 #[must_use]
+// 偽物の監視を持つ Events（既定の間隔）。
+// 偽物の監視を持つ Events（既定の間隔）。
 pub fn events() -> Events {
     Events::new(FakeWatcher::new(4))
 }

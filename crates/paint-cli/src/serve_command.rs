@@ -3,14 +3,17 @@ use crate::failure::Failure;
 // paint-cli は paint-infra も使ってよい（組み立てる場所）。FsReader は、.paint を読むだけで開く部品。
 use paint_infra::fs_store::FsReader;
 use paint_infra::png_codec::PngCodec;
+// MtimeWatcher は、project.json の更新時刻を調べて変更を知る部品（paint-infra）。
 use paint_infra::watcher::MtimeWatcher;
 use paint_usecase::error::Error;
 // handler は、道ごとの返事を作る関数を組み立てる、paint-web の関数。paint-cli から使う。
 use paint_web::app::handler;
+// Events は、paint-web の SSE の設定。
 use paint_web::events::Events;
 use paint_web::server::{Config, Server};
 use serde_json::json;
 use std::path::Path;
+// Arc は、値を複数のスレッドで持ち合う入れ物。
 use std::sync::Arc;
 
 /// paint serve [--allow-host 名前…] [--port 番号]: 閲覧専用の Web プレビューを 127.0.0.1 で起動する。終わるのは、止められたときだけ。
@@ -26,6 +29,7 @@ pub fn run_serve(config: &Config) -> Result<(), Failure> {
     let handler = handler(
         || FsReader::open(Path::new(".")),
         PngCodec,
+        // Arc::new(MtimeWatcher::new(...)) で、本物の監視を作り、paint-web には「ProjectWatcher の約束を満たす何か」として渡す（paint-web は paint-infra を知らない。つなぐのは paint-cli）。
         Events::new(Arc::new(MtimeWatcher::new(Path::new(".")))),
     );
     // map_err(|error| ...) は、失敗のときだけ別のエラー（paint の Error::Internal、終了コード 1）に変える。

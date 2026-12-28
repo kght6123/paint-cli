@@ -24,10 +24,12 @@ pub fn handle<R: ProjectReader>(
     open: &impl Fn() -> Result<R, Error>,
     // &impl ImageCodec は、画像の PNG の読み書きの約束を満たす何かを借りる（本物は paint-infra の PngCodec）。
     codec: &impl ImageCodec,
+    // events は、SSE の設定（変更の監視を含む）を借りる。
     events: &Events,
 ) -> Response {
     // match は、値の形ごとに分ける。結果はどの腕も Result<Response, Error>。_ は、残り全部（知らない道は 404）。
     let answered = match request.path.as_str() {
+        // /api/events は、イベントの流れ（SSE）の返事。Ok(...) は、成功の返事。流すのは、返事を書いたあと、接続ごとのスレッドの中（events.rs）。
         "/api/events" => Ok(stream(events)),
         "/api/project" => project(open),
         "/api/image" => image(request, open, codec),

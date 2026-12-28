@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 // 同時に処理する接続の上限。超えたら、新しい接続にはすぐ 503 を返して閉じる。
 const MAX_CONNECTIONS: usize = 64;
 // 同時に開いておける SSE（イベントの流れ）の上限。1 つが 1 スレッドを長く使うので、普通の接続より少なくする。超えたら 503。
+// pub const は、外にも見せる定数（events.rs のテストが使う）。
 pub const MAX_STREAMS: usize = 8;
 // リクエストの見出しを読み終えるまでの時間の上限（遅い相手でスレッドを使い切られないため）と、1 回の読み書きの待ち時間。
 const HEAD_DEADLINE: Duration = Duration::from_secs(10);
@@ -53,6 +54,7 @@ pub struct Stopper {
 struct Shared {
     active: AtomicUsize,
     stopped: AtomicBool,
+    // SSE（イベントの流れ）を開いている数。普通の接続の数（active）とは別に数える。
     streams: AtomicUsize,
 }
 
@@ -60,6 +62,7 @@ struct Shared {
 // スレッドが終わると Slot が捨てられ、下の Drop で数が戻る。「枠を取ったら必ず返す」を、書き忘れなくす形（RAII）。
 struct Slot {
     shared: Arc<Shared>,
+    // true なら SSE の枠、false なら普通の接続の枠。
     stream: bool,
 }
 
@@ -159,6 +162,7 @@ impl Stopper {
 impl Slot {
     // 枠を 1 つ取る。上限なら None。
     // fetch_add(1, AcqRel) は、原子の値に 1 足して、足す前の値を返す。上限以上なら fetch_sub で戻して None を返す。Some(Self { ... }) は、枠が取れたこと。
+    // then_some(値) は、条件が true のとき Some(値)、false のとき None にする。上限を超えたときは、slot が捨てられて、Drop で数が戻る。
     fn take(shared: &Arc<Shared>, stream: bool) -> Option<Self> {
         let slot = Self {
             shared: Arc::clone(shared),
@@ -170,6 +174,7 @@ impl Slot {
     }
 
     // 数えている場所（普通の接続か、SSE か）。
+    // 枠の種類で、数える場所を選ぶ。戻り値の &AtomicUsize は、借りた原子の整数。if を式として使う。
     fn counter(&self) -> &AtomicUsize {
         if self.stream {
             &self.shared.streams
@@ -178,6 +183,7 @@ impl Slot {
         }
     }
 
+    // 枠の種類で、上限を選ぶ。
     fn limit(&self) -> usize {
         if self.stream {
             MAX_STREAMS
@@ -235,6 +241,7 @@ fn serve_connection(mut stream: TcpStream, guard: &Guard, handler: &Handler, sha
         ),
     };
 
+    // mut は、あとで中身を変える変数。run_follow が、response の follow を取り出して動かす。
     let (mut response, slot) = admit(response, head_only, shared);
 
     if write_response(&mut stream, &response, head_only).is_ok() {
@@ -244,6 +251,7 @@ fn serve_connection(mut stream: TcpStream, guard: &Guard, handler: &Handler, sha
 }
 
 // イベントの流れ（follow）を持つ返事を、流してよいか決める。HEAD は流さない（見出しだけ）。SSE の枠が満杯なら、503 に替える。流すときは、その枠を返す。
+// 返事に follow があるときだけ、流してよいかを決める。(Response, Option<Slot>) は、返す返事と、取れた枠の組。HEAD は、follow を None にして、見出しだけで終える。
 fn admit(
     mut response: Response,
     head_only: bool,
@@ -257,6 +265,7 @@ fn admit(
         return (response, None);
     }
 
+    // SSE の枠が取れれば Some(slot)、満杯なら None。満杯のときは、返事を 503 の JSON に替える。
     match Slot::take(shared, true) {
         Some(slot) => (response, Some(slot)),
         None => (
@@ -267,6 +276,7 @@ fn admit(
 }
 
 // 返事の見出しを書いたあと、イベントの流れを動かす。接続が切れるか、サーバーが止められるまで戻らない。枠は、流れが終わるまで持つ。
+// if let (Some(follow), Some(_slot)) = (response.follow.take(), slot) は、2 つの値の組が両方 Some のときだけ動く。take() は、Option の中身を取り出して、元を None にする。_slot は、使わないが、このブロックの終わりまで持ち、終わりに捨てて枠を返す（名前を付けているので、すぐには捨てられない）。
 fn run_follow(
     response: &mut Response,
     slot: Option<Slot>,

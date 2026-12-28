@@ -1,6 +1,7 @@
 // 道ごとの返事。Host とメソッドの検査は、ここに来る前に guard が済ませている。
 // crate::api は、同じクレートの api.rs。
 use crate::api::handle;
+// Events は、SSE の設定（events.rs）。
 use crate::events::Events;
 use crate::http::{Request, Response};
 // Handler は、server.rs の「道に合う返事を作る関数」の型（Arc<dyn Fn(&Request) -> Response + Send + Sync>）。
@@ -17,6 +18,7 @@ const INDEX_HTML: &str = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta cha
 
 /// 道に合う返事を作る関数を組み立てる。open は、リクエストのたびに保存を（読むだけで）開く関数、codec は PNG の読み書き。どちらも paint-cli が渡す（paint-web は paint-infra を知らない）。
 // <R, O, C> は、3 つの型の引数。下の where で、それぞれが満たす約束を書く。
+// events は、SSE の設定。持ち主ごと受け取って、クロージャの中に移す。
 pub fn handler<R, O, C>(open: O, codec: C, events: Events) -> Handler
 // where は、型の引数の約束を、あとにまとめて書く書き方。
 where

@@ -2,16 +2,21 @@
 // 変更の監視は、paint-usecase の約束（ProjectWatcher）で受け取る。実装（更新時刻のポーリング）は paint-infra にあり、paint-cli が渡す。
 use crate::http::{Response, Stream};
 use paint_usecase::watch::{ProjectWatcher, Stamp};
+// json! は、JSON を書いた形のまま作るマクロ（http.rs で説明済み）。
 use serde_json::json;
+// Arc は、値を複数のスレッドで持ち合う入れ物（server.rs で説明済み）。
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // 変更を確かめる間隔と、何も無いときにコメントを送る間隔（途中のプロキシに切られないため。切断の検出は、確かめる間隔ごと）。
+// Duration::from_secs(15) は 15 秒、from_millis(250) は 250 ミリ秒。
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const TICK: Duration = Duration::from_millis(250);
 
 // SSE の設定。watcher は paint-cli が渡す。
+// Clone を付けると .clone() で複製できる。中の Arc は、複製しても中身は 1 つのまま（持ち主が増えるだけ）。
 #[derive(Clone)]
+// Arc<dyn ProjectWatcher> は、「ProjectWatcher の約束を満たす何か」を Arc に入れたもの（dyn は、実際の型を実行時に決める印）。本物は paint-infra の MtimeWatcher で、paint-cli が渡す。paint-web はそれを知らない。
 pub struct Events {
     pub keep_alive: Duration,
     pub tick: Duration,
@@ -19,6 +24,7 @@ pub struct Events {
 }
 
 // 1 つの接続で、いま覚えている状態。
+// 1 つの接続の途中の状態。stamp は最後に見た目印、revision は最後に知らせた版、last_sent は最後に何か送った時刻。
 struct Follower {
     keep_alive: Duration,
     last_sent: Instant,
@@ -30,6 +36,7 @@ struct Follower {
 
 impl Events {
     #[must_use]
+    // 既定の間隔（250 ミリ秒ごとに確かめ、15 秒何も無ければコメントを送る）で作る。
     pub fn new(watcher: Arc<dyn ProjectWatcher>) -> Self {
         Self {
             keep_alive: KEEP_ALIVE,
@@ -41,12 +48,15 @@ impl Events {
 
 impl Follower {
     // 接続した時点の目印と版を覚えて、最初のイベント（いまの版）を送る。目印を先に取るので、間に起きた変更は、次の確認で見つかる。
+    // Option<Self> を返す。? は Option でも使える（None ならその場で None を返す）。.ok()? は、Result を Option にして、失敗ならそのまま None にする。
     fn start(events: &Events, stream: &mut Stream<'_>) -> Option<Self> {
         let stamp = events.watcher.stamp().ok()?;
         let revision = events.watcher.revision().ok()?;
+        // \n は改行。SSE は、空行（\n\n）がイベントの区切り。retry: 2000 は、切れたときに 2 秒後に再接続する、という知らせ。
         let first = format!("retry: 2000\n\n{}", project_event(revision));
         stream.send(&first).ok()?;
 
+        // 最初のイベントを送れたときだけ、状態を作って返す。Arc::clone(&events.watcher) は、持ち主を 1 人増やす。
         Some(Self {
             keep_alive: events.keep_alive,
             last_sent: Instant::now(),
@@ -58,14 +68,18 @@ impl Follower {
     }
 
     // 1 回ぶん待って、変わっていれば知らせ、何も無ければ間隔ごとにコメントを送る。続けてよければ true。
+    // &mut self は、自分を書き換える借り方。戻り値の bool は、true なら続ける、false なら終わる。
     fn step(&mut self, stream: &mut Stream<'_>) -> bool {
+        // let Ok(値) = 式 else { } は、Err なら else に進む（ここでは false を返して終わる）。wait は、変わるか tick が過ぎるまで待つ。
         let Ok(now) = self.watcher.wait(self.stamp, self.tick) else {
             return false;
         };
+        // 目印が変わっていれば、新しい目印を覚えて、版を確かめて知らせる。
         if now != self.stamp {
             self.stamp = now;
             return self.notify(stream);
         }
+        // elapsed() は、その時刻からの経過時間。: で始まる行は、SSE のコメント（ブラウザは無視する）。何も無くても定期的に書くことで、途中のプロキシに切られず、相手が切れていれば書けずに気づける。
         if self.last_sent.elapsed() >= self.keep_alive {
             self.last_sent = Instant::now();
             return stream.send(": keep-alive\n\n").is_ok();
@@ -75,6 +89,7 @@ impl Follower {
     }
 
     // 版が変わっていれば送る。読めなかったとき（壊れている）は、送らずに続ける。
+    // 版を読み直して、前と違うときだけ送る。読めなかったときは、送らずに続ける。
     fn notify(&mut self, stream: &mut Stream<'_>) -> bool {
         let Ok(revision) = self.watcher.revision() else {
             return true;
@@ -91,6 +106,7 @@ impl Follower {
 
 /// イベントの流れの返事を作る。流すのは、接続ごとのスレッドの中（返事を書いたあと）。
 #[must_use]
+// Response::events(Box::new(move |stream| { ... })) は、返事を作る。Box::new(...) は、クロージャを箱に入れる。move は、外の変数（events）の持ち主をクロージャの中に移す（スレッドの中で後から動かすので、借りたままにできない）。
 pub fn stream(events: &Events) -> Response {
     let events = events.clone();
 
@@ -98,11 +114,13 @@ pub fn stream(events: &Events) -> Response {
         let Some(mut follower) = Follower::start(&events, stream) else {
             return;
         };
+        // {} の中は空。条件（まだ開いている、かつ 1 回ぶん続けられた）が true の間、繰り返す。切断か、止める指示か、書き込みの失敗で抜ける。
         while stream.is_open() && follower.step(stream) {}
     }))
 }
 
 // イベント 1 つ分の文字。
+// event: と data: の 2 行と空行。data は 1 行の JSON（json! で作る）。
 fn project_event(revision: u64) -> String {
     format!(
         "event: project\ndata: {}\n\n",
@@ -112,6 +130,7 @@ fn project_event(revision: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    // テストでは、上の部分を super から使う。
     use super::Events;
     use crate::app::handler;
     use crate::server::{Config, MAX_STREAMS, Server, Stopper};
@@ -126,6 +145,7 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     // 待ち受けを別のスレッドで動かし、偽物の監視を持つ。
+    // 待ち受けを別のスレッドで動かし、偽物の監視（FakeWatcher）を持つ。bump() で版を進めると、変更があったことになる。
     struct Live {
         join: Option<JoinHandle<()>>,
         port: u16,
@@ -134,6 +154,7 @@ mod tests {
     }
 
     impl Live {
+        // handler(open, FakeCodec, events) で、本物と同じ道（paint-web の組み立て）を動かす。open は、メモリ上の保存を返すクロージャ。Ok::<MemorySource, Error>(...) は、成功の型と失敗の型を指定した書き方。
         fn start(tick: Duration, keep_alive: Duration) -> Self {
             let watcher = FakeWatcher::new(4);
             let events = Events {
@@ -187,6 +208,7 @@ mod tests {
     }
 
     // needle が出るまで読む。時間内に出なければ、それまでに読んだ文字を返す。
+    // needle が出るまで読む。deadline までの残り時間を、読む待ち時間にする。checked_duration_since は、過ぎていれば None。Ok(0) | Err(_) は、閉じた、または時間切れ。
     fn read_until(stream: &mut TcpStream, needle: &str, wait: Duration) -> String {
         let deadline = Instant::now() + wait;
         let mut text = String::new();
@@ -212,6 +234,7 @@ mod tests {
     }
 
     #[test]
+    // ends_with は、文字の終わりが合うか。bump() のあとに、次の版（5、6）のイベントが届くことを確かめる。
     fn 接続するといまの版を知らせ_版が変わるたびに新しい版を知らせる() {
         let live = fast();
         let mut stream = live.request("GET");
@@ -244,6 +267,7 @@ mod tests {
     }
 
     #[test]
+    // (0..MAX_STREAMS).map(|_| ...).collect() で、上限ちょうどの接続を開いたままにする。さらに 1 つ開くと 503。drop(held) で、まとめて閉じる。
     fn イベントの接続は上限があり_超えたら_503_で_普通の_api_は答える() {
         let live = fast();
         let held: Vec<TcpStream> = (0..MAX_STREAMS)
@@ -273,6 +297,7 @@ mod tests {
     }
 
     #[test]
+    // 接続を全部閉じたあと、新しい接続が通る（枠が戻っている）まで、繰り返して確かめる。
     fn 相手が切れたら流れを終えて枠を返し_またつなげる() {
         let live = fast();
         let held: Vec<TcpStream> = (0..MAX_STREAMS).map(|_| live.request("GET")).collect();
@@ -290,6 +315,7 @@ mod tests {
     }
 
     #[test]
+    // stopper.stop() のあと、read が Ok(0)（相手が閉じた）になる。matches!(値, 形) は、形に当てはまるかを true か false で返す。
     fn サーバーを止めると流れも終わる() {
         let live = fast();
         let mut stream = live.request("GET");
