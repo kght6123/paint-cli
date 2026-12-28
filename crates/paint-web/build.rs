@@ -34,6 +34,8 @@ fn main() -> io::Result<()> {
         .collect();
 
     // println! で cargo: から始まる行を出すと、cargo への指示になる。rerun-if-changed は、このファイルかフォルダが新しくなったときだけ、build.rs をもう一度動かす指示。
+    // println!("cargo:warning=文") は、cargo build の出力に、警告として文を出す指示。dist が空か無いときだけ出す（画面が埋め込まれないことに気づけるように）。
+    // dist が無いと、rerun-if-changed の道が「無い」ので、cargo は毎回 build.rs を動かし直す。vp build で dist ができると、dist の更新時刻が新しいので、次の cargo build で表が作り直され、画面が埋め込まれる。mv や cp -a などで古い更新時刻のまま dist を戻したときは、touch web/dist をしてから cargo build する。
     if names.is_empty() {
         println!(
             "cargo:warning=web/dist が空か、ありません。画面は埋め込まれません（web/ で vp build してから cargo build をやり直してください）"
