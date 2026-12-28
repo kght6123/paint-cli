@@ -33,9 +33,9 @@ export function wheelFactor(deltaY: number, deltaMode = 0): number {
     return Math.exp(-deltaY * ([1, 16, 400][deltaMode] ?? 1) * WHEEL_STEP);
 }
 
-// !zoom.fit && ... の && は「かつ」。画面に合わせていなくて、4 倍以上のときだけ、画素が見える表示。
-export function isPixelated(zoom: ZoomState): boolean {
-    return !zoom.fit && zoom.scale >= PIXELATED_FROM;
+// 実際の倍率が 4 倍以上のとき、画素が見える表示。実際の倍率は、拡大しているときは scale、画面に合わせた状態のときは fit（表示領域と絵の大きさで決まる倍率。fitScale）。
+export function isPixelated(zoom: ZoomState, fit: number): boolean {
+    return (zoom.fit ? fit : zoom.scale) >= PIXELATED_FROM;
 }
 
 // 画面に合わせていれば、その文字。そうでなければ、倍率を % にした文字（Math.round は四捨五入）。

@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 // useReducer は、画面に出る値を持つフック。fireEvent は、ホイールのような操作を、決めた値で起こす道具。fn() は、呼ばれた回数と引数を覚えるスパイの関数。
 import { useReducer } from 'react';
-import { expect, fireEvent, fn, userEvent, within } from 'storybook/test';
+import { expect, fireEvent, fn, userEvent, waitFor, within } from 'storybook/test';
+import type { Size } from '../../hooks/stage.ts';
 import { FIT, zoomReducer } from '../../hooks/zoom.ts';
 import type { ZoomState } from '../../hooks/zoom.ts';
 import { sampleImage } from '../../samples/sample.ts';
@@ -43,12 +44,12 @@ export const Default: Story = {
 };
 
 // ZoomDemo は、拡大の状態を useReducer で持つ見本の部品（WipeStage.stories.tsx の Demo と同じ作り）。start は、最初の状態。<img> は、舞台いっぱいに置く見本の絵（absolute inset-0 h-full w-full）。
-function ZoomDemo({ start }: { start: ZoomState }) {
+function ZoomDemo({ start, size = { width: 320, height: 200 } }: { start: ZoomState; size?: Size }) {
     const [zoom, dispatch] = useReducer(zoomReducer, start);
 
     return (
         <div className="flex h-72 w-[40rem] flex-col bg-stage">
-            <Stage width={320} height={200} zoom={zoom} onZoom={dispatch}>
+            <Stage width={size.width} height={size.height} zoom={zoom} onZoom={dispatch}>
                 <img alt="見本" src={sampleImage('#3b6fd8', '#e0a23a')} className="absolute inset-0 h-full w-full" />
             </Stage>
         </div>
@@ -88,5 +89,47 @@ export const Drag: Story = {
         ]);
 
         await expect(image.getBoundingClientRect().left - before).toBeCloseTo(40, 0);
+    },
+};
+
+// 小さい絵（64×40）を画面に合わせると、置き場所（640×288）では 7.2 倍。画面に合わせた状態でも、実際の倍率が 4 倍以上なので、画素が見える表示になる（表示領域の大きさは、描いたあとに測るので、waitFor で待つ）。
+export const SmallFit: Story = {
+    name: '小さい絵は、画面に合わせた状態でも、4 倍以上に大きく見えるなら、画素が見える表示になる',
+    render: () => <ZoomDemo start={FIT} size={{ width: 64, height: 40 }} />,
+    play: async ({ canvasElement }) => {
+        const image = within(canvasElement).getByRole('img', { name: '見本' });
+
+        await waitFor(() => expect(getComputedStyle(image).imageRendering).toBe('pixelated'));
+    },
+};
+
+// ResizeObserver を、作られた回数を数える物に差し替える（loaders は、描く前に動く。戻り値が loaded に入る）。拡大ボタンを 3 回押して描き直しても、絵の大きさ（width と height）が同じなら、作り直さない（描き直すたびに作り直すと、測り直しが無駄に走る）。class A extends B は、B を土台に、constructor の中で数を足す。最後に、元に戻す。
+export const Observer: Story = {
+    name: '描き直しても、絵の大きさが同じなら、表示領域を測る仕組みは作り直さない',
+    render: () => <ZoomDemo start={FIT} />,
+    loaders: [
+        () => {
+            const original = window.ResizeObserver;
+            const counter = { created: 0, original };
+            window.ResizeObserver = class extends original {
+                constructor(callback: ResizeObserverCallback) {
+                    super(callback);
+                    counter.created += 1;
+                }
+            };
+
+            return { counter };
+        },
+    ],
+    play: async ({ canvasElement, loaded }) => {
+        const { counter } = loaded as { counter: { created: number; original: typeof ResizeObserver } };
+        const canvas = within(canvasElement);
+
+        await userEvent.click(canvas.getByRole('button', { name: '拡大' }));
+        await userEvent.click(canvas.getByRole('button', { name: '拡大' }));
+        await userEvent.click(canvas.getByRole('button', { name: '拡大' }));
+        window.ResizeObserver = counter.original;
+
+        await expect(counter.created).toBe(1);
     },
 };

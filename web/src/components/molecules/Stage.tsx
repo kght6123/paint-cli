@@ -23,7 +23,7 @@ type Props = {
 export function Stage({ width, height, zoom, onZoom, children }: Props) {
     const gestures = useZoomGestures(width, height, onZoom);
     const place = zoom.fit ? 'relative' : 'absolute left-1/2 top-1/2';
-    const rendering = isPixelated(zoom) ? '[image-rendering:pixelated]' : '';
+    const rendering = isPixelated(zoom, gestures.fit) ? '[image-rendering:pixelated]' : '';
 
     return (
         <div
