@@ -6,21 +6,27 @@ use paint_usecase::error::Error;
 use paint_usecase::{Image, MAX_BYTES};
 
 // JPEG は、SOI（FF D8）のあとに、次の区画の FF が続く。
+// &[u8] の定数。[0xFF, 0xD8, 0xFF] は 3 バイトの配列で、& で借りてスライスにしている。
 const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF];
 // PNG の署名の 8 バイト。
+// b"..." はバイト列。\x89 は 16 進で書いたバイト、\r \n は改行のバイト。
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 // 読むときは PNG か JPEG を見分け、書くときは PNG にする。
+// 中身の無い構造体。ImageCodec の約束を実装するためだけの型で、InputCodec.decode(...) のようにそのまま呼べる。
 pub struct InputCodec;
 
+// impl 約束 for 型 は、型に約束（trait）のメソッドを実装する。約束は paint-usecase の codec.rs で宣言している。
 impl ImageCodec for InputCodec {
     fn decode(&self, bytes: &[u8]) -> Result<Image, Error> {
+        // starts_with は、先頭が同じか。拡張子は見ない。return は関数をここで終える。
         if bytes.starts_with(PNG_MAGIC) {
             return PngCodec.decode(bytes);
         }
         if bytes.starts_with(JPEG_MAGIC) {
             return decode_jpeg(bytes, MAX_BYTES);
         }
+        // どちらでもなければ入力の誤り（終了コード 2）。最後の式なので return は要らない。
         Err(Error::InvalidInput(
             "PNG か JPEG として読めません（先頭のバイトが、どちらの形式でもありません）"
                 .to_string(),
@@ -28,6 +34,7 @@ impl ImageCodec for InputCodec {
     }
 
     fn encode(&self, image: &Image) -> Result<Vec<u8>, Error> {
+        // 書き出しは PNG だけ。PngCodec に任せる。
         PngCodec.encode(image)
     }
 }

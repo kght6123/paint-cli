@@ -2,45 +2,62 @@
 use crate::exif::orientation;
 use paint_usecase::Image;
 use paint_usecase::error::Error;
+// Cursor は、メモリ上のバイト列を「ファイルのように」読めるようにする。
 use std::io::Cursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
+// { } で 2 つの名前を同時に取り込む。zune_jpeg::zune_core は、zune-jpeg が出し直している zune-core。直接の依存にしなくてよい。
 use zune_jpeg::{ImageInfo, JpegDecoder};
 
 /// JPEG のバイト列を、向きを直した画像にする。画像（幅×高さ×4 バイト）が `max_rgba` を超えるときは、画素を作る前に断る。
 /// # Errors
 /// JPEG として読めない・大きすぎる・CMYK など対応していない色の形式・EXIF が壊れている、のとき（どれも入力の誤り）。
+// &[u8] は借りたバイト列。max_rgba は、幅×高さ×4 の上限。
 pub fn decode_jpeg(bytes: &[u8], max_rgba: usize) -> Result<Image, Error> {
     // 出力は RGBA（透明度は 255）にそろえる。グレースケールも、赤・緑・青に同じ値が入る。
+    // default() は既定の設定。.jpeg_set_out_colorspace(...) は、設定を 1 つ変えた新しい値を返す（メソッドをつなげる書き方）。
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    // let mut は、あとで状態が変わる変数（復号は内部の状態を進める）。
     let mut decoder = JpegDecoder::new_with_options(Cursor::new(bytes), options);
     // 見出しを読んでから、色の形式と大きさを取り出す（画素はまだ作らない）。
+    // map_err(invalid) は、失敗の型だけを自作の Error に変える（invalid は下の関数）。
+    // .map(|()| ...) は、成功のときだけクロージャを動かす。|()| は、中身が空（ユニット）の値を受ける引数。見出しを読んだあとの情報だけを取り出している。
     let (colorspace, info) = decoder
         .decode_headers()
         .map_err(invalid)
         .map(|()| (decoder.input_colorspace(), decoder.info()))?;
+    // 対応していない形式と大きすぎる画像は、画素を作る前にここで断る。
     let (width, height) = checked_size(colorspace, info, max_rgba)?;
+    // decode は画素（RGBA の並び）を作る。Vec<u8> を返す。
     let pixels = decoder.decode().map_err(invalid)?;
+    // Image::new の失敗（ImageError）は、? が From で paint の Error に変える。
     let image = Image::new(width, height, pixels)?;
     let direction = orientation(bytes)?;
 
+    // Ok(...) は成功の値。apply の失敗も ? で Error に変える。
     Ok(direction.apply(&image)?)
 }
 
 // 対応する色の形式（カラー・グレースケール）で、画像が上限以内かを確かめて、(幅, 高さ) を返す。
+// Option<ColorSpace> は、色の形式が分かった（Some）か、分からない（None）か。引数は 1 行に 1 つずつ並べている。
 fn checked_size(
     colorspace: Option<ColorSpace>,
     info: Option<ImageInfo>,
     max_rgba: usize,
 ) -> Result<(u32, u32), Error> {
+    // ColorSpace::YCbCr | ... は、どれかに当てはまれば true。Some(...) の中のパターンにも | を書ける。
     let supported = matches!(
         colorspace,
         Some(ColorSpace::YCbCr | ColorSpace::Luma | ColorSpace::RGB)
     );
+    // 同じ名前 info で作り直す（let の作り直し）。None なら内部エラー。
     let info = info.ok_or_else(|| Error::Internal("JPEG の見出しを読めません".to_string()))?;
+    // u32::from は、u16 を u32 に広げる。
     let (width, height) = (u32::from(info.width), u32::from(info.height));
+    // is_ok_and(|x| 条件) は、Ok で、しかも中身が条件を満たすなら true。
     let fits = Image::byte_len(width, height).is_ok_and(|rgba| rgba <= max_rgba);
 
+    // ! は「でない」。{colorspace:?} は、Debug の形（{:?}）で埋める。
     if !supported {
         return Err(Error::InvalidInput(format!(
             "この JPEG の色の形式（{colorspace:?}）には対応していません。対応は、カラー（YCbCr・RGB）とグレースケールです"
@@ -53,6 +70,7 @@ fn checked_size(
 }
 
 // zune-jpeg の失敗を、入力の誤り（終了コード2）にする。
+// {error:?} は、Debug の形で埋める。
 fn invalid(error: zune_jpeg::errors::DecodeErrors) -> Error {
     Error::InvalidInput(format!("JPEG として読めません: {error:?}"))
 }
@@ -65,6 +83,7 @@ mod tests {
     use paint_usecase::error::Error;
 
     // 3×2 ブロック（24×16 画素）。ブロックの値は左上から 10・50・90 / 130・170・210（a〜f）。
+    // [u8; 6] は、u8 が 6 個の配列。
     const LEVELS: [u8; 6] = [10, 50, 90, 130, 170, 210];
 
     // 3×2 ブロックの灰色の JPEG に、向きの EXIF を付ける。
@@ -77,6 +96,7 @@ mod tests {
     }
 
     // 復号した画像を、ブロックの中心の画素の赤の値で、行ごとに並べる。
+    // (0..n).map(|row| ...).collect() は、範囲の各値から要素を作って Vec にする。ブロックの中心（4, 4）の画素の赤を取る。
     fn grid(bytes: &[u8]) -> Vec<Vec<u8>> {
         let image = decode_jpeg(bytes, MAX_BYTES).expect("読める");
         let (width, height) = (image.width() as usize, image.height() as usize);
@@ -128,6 +148,7 @@ mod tests {
 
     #[test]
     fn exif_の八つの向きをどれも反映してから画素にする() {
+        // 8 個の (向き, 期待する行の並び) の組。Vec<Vec<u8>> は、行の Vec の Vec。
         let expected: [(u16, Vec<Vec<u8>>); 8] = [
             (1, vec![vec![10, 50, 90], vec![130, 170, 210]]),
             (2, vec![vec![90, 50, 10], vec![210, 170, 130]]),
@@ -167,6 +188,7 @@ mod tests {
     #[test]
     fn ycck_の_jpeg_も対応していないので入力の誤りになる() {
         // Adobe の区画（APP14）。最後の 1 バイトが 2 なら YCCK。
+        // Adobe の区画（APP14）。最後のバイトが 2 なら YCCK（CMYK の仲間）。
         let adobe = b"Adobe\0\x64\0\0\0\0\x02".to_vec();
         let planes = vec![vec![10], vec![20], vec![30], vec![40]];
         let bytes = jpeg((1, 1), &planes, &[(0xEE, adobe)]);

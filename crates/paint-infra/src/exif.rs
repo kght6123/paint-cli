@@ -1,21 +1,30 @@
 // JPEG の EXIF（APP1）から、向き（Orientation）だけを読む。ほかの項目は読まない。
+// use は他のクレートの名前を使えるようにする。paint-infra は paint-domain に直接つながらないので、向きの型は usecase を通して使う。
 use paint_usecase::Orientation;
 use paint_usecase::error::Error;
 
 // EXIF の区画の先頭の印。
+// const は、プログラムの間ずっと変わらない値。&[u8] はバイトの並びを借りた型。b"..." はバイト列のリテラルで、\0 は値 0 のバイト。
 const EXIF_HEADER: &[u8] = b"Exif\0\0";
 // Orientation のタグの番号。
+// 0x0112 は 16 進数の書き方（10 進で 274）。u16 は 16 ビットの符号なしの整数。
 const ORIENTATION_TAG: u16 = 0x0112;
 
 // TIFF の中身（EXIF の印の後ろ）と、バイト順。
+// 'a は、借りた値がいつまで生きるかの名前（ライフタイム）。bytes は借りたバイト列なので、Tiff は元のバイト列より長く生きられない。
 struct Tiff<'a> {
     big: bool,
     bytes: &'a [u8],
 }
 
+// '_ は、ライフタイムをコンパイラにおまかせする印。
 impl Tiff<'_> {
+    // &self は自分を借りる（読むだけ）。Option<u32> は、読めた（Some）か、範囲の外で読めない（None）か。
     fn long(&self, at: usize) -> Option<u32> {
+        // get(at..) は at から後ろのスライスを返す（範囲の外なら None）。? は None ならその場で関数を抜けて None を返す。
+        // try_into() は、スライスを長さ 4 の配列に変える（長さが違えば Err）。.ok() は Err を None にする。
         let raw: [u8; 4] = self.bytes.get(at..)?.get(..4)?.try_into().ok()?;
+        // Some(...) は値がある印。from_be_bytes は大きい順（先頭が上位）、from_le_bytes は小さい順のバイトを 1 つの数にする。
         Some(if self.big {
             u32::from_be_bytes(raw)
         } else {
@@ -36,19 +45,26 @@ impl Tiff<'_> {
 /// JPEG のバイト列から、EXIF の向きを読む。EXIF が無い、または向きの項目が無ければ `Normal`。
 /// # Errors
 /// EXIF があるのに壊れているとき（バイト順の印・先頭の 42・項目の並びが読めない、向きの型や数が違う、向きが 1〜8 の外）。黙って無視せず、入力の誤りにする。
+// Result<Orientation, Error> は、成功なら向き、失敗なら Error。
 pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
+    // let 形 = 値 else { } は、形が合うときだけ変数に入れ、合わなければ else の中で必ず抜ける。ここでは EXIF が無ければ Ok(Normal) を返す。
     let Some(body) = exif_body(jpeg) else {
         return Ok(Orientation::Normal);
     };
+    // ..2 は先頭から 2 つ。Some(b"II") は「2 バイトが II のとき」というパターン。_ は残り全部。match も式で、値を返す。return は関数をここで終える。
     let big = match body.get(..2) {
         Some(b"II") => false,
         Some(b"MM") => true,
         _ => return Err(broken("バイト順の印がありません")),
     };
+    // Tiff { big, bytes: body } は構造体を作る。big だけ書くと、同じ名前の変数 big を入れる（big: big の省略）。
     let tiff = Tiff { big, bytes: body };
+    // Option 同士を != で比べる。値が無い（None）ときも、42 でないので true になる。
     if tiff.short(2) != Some(42) {
         return Err(broken("先頭の 42 がありません"));
     }
+    // and_then(|x| ...) は、Some のときだけ中の値を使って次の計算をする（|x| 式 はクロージャ、その場で書く無名関数）。
+    // ok_or_else(|| ...) は、None のときだけ誤りを作って Err にする。? はその Err で関数を抜ける。
     let first = tiff
         .long(4)
         .and_then(|offset| usize::try_from(offset).ok())
@@ -57,6 +73,7 @@ pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
         .short(first)
         .ok_or_else(|| broken("項目の数を読めません"))?;
 
+    // usize::from(count) は、小さい整数を usize に広げる（情報は失われない）。
     for index in 0..usize::from(count) {
         let entry = first + 2 + index * 12;
         let tag = tiff
@@ -70,39 +87,52 @@ pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
 }
 
 // 向きの項目（12 バイト）を読む。型は SHORT（3）、数は 1、値は 1〜8。
+// &Tiff は借りた Tiff。Tiff<'_> の '_ は省略してある。
 fn entry_orientation(tiff: &Tiff, entry: usize) -> Result<Orientation, Error> {
     let kind = tiff.short(entry + 2);
     let count = tiff.long(entry + 4);
     let value = tiff
         .short(entry + 8)
         .ok_or_else(|| broken("向きの項目が途中で切れています"))?;
+    // || は「または」。
     if kind != Some(3) || count != Some(1) {
         return Err(broken("向きの型か数が違います"));
     }
+    // 最後の式が戻り値。format! は文字列を作るマクロで、{value} は変数 value をそのまま埋める。&format!(...) は、その文字列を借りて渡す。
     Orientation::from_exif(value)
         .ok_or_else(|| broken(&format!("向きの値 {value} は 1〜8 の外です")))
 }
 
 // 最初の EXIF の区画（APP1）の、印の後ろ。SOS（画素の本体）か EOI に着くまでの区画を順にたどる。見つからなければ None。
+// 戻り値の Option<&[u8]> は、jpeg の一部を借りたスライス。ライフタイムは省略されていて、引数 jpeg と同じ長さ生きる。
 fn exif_body(jpeg: &[u8]) -> Option<&[u8]> {
+    // get(2..) は先頭の 2 バイト（SOI の印）を飛ばしたスライス。rest を後ろへ進めながら区画をたどる。
     let mut rest = jpeg.get(2..)?;
+    // loop は、break か return まで繰り返す。
     loop {
+        // スライスのパターン。先頭が 0xFF で、続く 3 バイトに名前を付ける。.. は残り全部。形が合わなければ else で抜ける。marker・high・low は借りた値（&u8）。
         let [0xFF, marker, high, low, ..] = rest else {
             return None;
         };
+        // 0xD9 は EOI（終わり）、0xDA は SOS（画素の本体の始まり）。そこまで来たら EXIF は無い。
         if matches!(marker, 0xD9 | 0xDA) {
             return None;
         }
+        // *high は、借りた値の中身を取り出す。2 バイトを大きい順で 1 つの数にする。
         let length = usize::from(u16::from_be_bytes([*high, *low]));
+        // 区画の長さは、長さの 2 バイト自身を含む。4..length + 2 で、印と長さの 4 バイトを除いた中身を借りる。
         let body = rest.get(4..length + 2)?;
+        // 0xE1 は APP1。starts_with は先頭が同じか。XMP も APP1 なので、先頭の印で EXIF だけを選ぶ。
         if *marker == 0xE1 && body.starts_with(EXIF_HEADER) {
             return body.get(EXIF_HEADER.len()..);
         }
+        // 次の区画へ進む。rest は let mut なので付け替えられる。
         rest = rest.get(length + 2..)?;
     }
 }
 
 // EXIF が壊れているときの誤り（入力の誤り、終了コード2）。
+// &str は借りた文字列。Error::InvalidInput は入力の誤り（終了コード 2）。
 fn broken(reason: &str) -> Error {
     Error::InvalidInput(format!("JPEG の EXIF が壊れています: {reason}"))
 }
@@ -115,6 +145,7 @@ mod tests {
     use paint_usecase::error::Error;
 
     // EXIF の区画を持つ JPEG（1 ブロックの灰色）。
+    // jpeg(...) は test_jpeg.rs の補助。(1, 1) は 1×1 ブロック、&[vec![100]] は成分 1 つの値、&[(0xE1, body)] は SOI の直後に入れる区画。
     fn with_exif(body: Vec<u8>) -> Vec<u8> {
         jpeg((1, 1), &[vec![100]], &[(0xE1, body)])
     }
@@ -128,6 +159,7 @@ mod tests {
 
     #[test]
     fn exif_の向きを小さい順のバイト順でも大きい順でも読める() {
+        // 配列の中の bool を順に取り出して、2 つのバイト順を試す。
         for big in [false, true] {
             let bytes = with_exif(exif_body(6, big));
 
@@ -139,6 +171,7 @@ mod tests {
     fn 向きの項目が無い_exif_は向き_1_になる() {
         // IFD0 の項目の数を 0 にする（印 6 + バイト順 2 + 42 の 2 + 場所 4 = 14 バイト目から数 2 バイト）。
         let mut body = exif_body(6, false);
+        // body[n] は n 番目のバイト。添字は 0 から数える。ここでは、項目の数の下位バイトを 0 にする。
         body[14] = 0;
 
         assert_eq!(orientation(&with_exif(body)), Ok(Orientation::Normal));
@@ -146,6 +179,7 @@ mod tests {
 
     #[test]
     fn exif_より前に_xmp_の_app1_があっても_exif_を読む() {
+        // 区画は、先頭の印で種類が分かる。これは XMP（EXIF ではない）の APP1。
         let xmp = b"http://ns.adobe.com/xap/1.0/\0<x/>".to_vec();
         let bytes = jpeg(
             (1, 1),
@@ -161,6 +195,7 @@ mod tests {
         for value in [0, 9, 300] {
             let result = orientation(&with_exif(exif_body(value, false)));
 
+            // let 形 = 値 else { } は、形が合わなければ else で抜ける。ここでは panic! で落とす。
             let Err(Error::InvalidInput(message)) = result else {
                 panic!("入力の誤りになるはずです: {result:?}");
             };
@@ -178,6 +213,7 @@ mod tests {
 
         let result = orientation(&with_exif(body));
 
+        // matches!(値, 形 if 条件) は、形に当てはまり、さらに条件も満たすときだけ true。m は誤りの中の文字。
         assert!(matches!(result, Err(Error::InvalidInput(m)) if m.contains("バイト順")));
     }
 
