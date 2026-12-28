@@ -13,12 +13,15 @@ export type DiffLoader = {
     readonly subscribe: (listener: () => void) => () => void;
 };
 
+// 読み直す回数の上限。間隔は、1 回ごとに倍にする（retryMs、2 倍、4 倍）。
 const MAX_RETRIES = 3;
 
+// HTTP の失敗（status つき）の Error を作る。Object.assign(a, b) は、a に b の項目を足して a を返す。status が無い失敗は、接続の失敗（fetch が投げる TypeError など）。
 export function httpError(message: string, status: number): Error & { readonly status: number } {
     return Object.assign(new Error(message), { status });
 }
 
+// 読み直してよい失敗か。接続の失敗（status が無い）と 5xx（サーバー側の一時的な失敗）だけ。4xx（頼み方が悪い）と、形が違う（200 なのに読めない）は、読み直しても同じ。'status' in error は、error にその項目があるか。
 function retryable(error: unknown): boolean {
     if (!(error instanceof Error) || !('status' in error) || typeof error.status !== 'number') return true;
 

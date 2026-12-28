@@ -31,6 +31,7 @@ export const Default: Story = {
     },
 };
 
+// bbox が小さい（1×1 画素 = 置き場所では 4×4px）とき、枠の線が箱の内側にあると、中の絵を隠す。枠は箱の外側に描く（border でなく outline）。getComputedStyle は、描かれた結果の CSS。
 export const Small: Story = {
     name: '小さい変更範囲でも、枠の線は箱の外側に描き、中の絵を隠さない',
     args: { bbox: { x: 8, y: 8, w: 1, h: 1 } },

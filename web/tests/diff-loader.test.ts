@@ -53,6 +53,7 @@ describe('createDiffLoader（比べた結果の読み込み）', () => {
     });
 });
 
+// 失敗のあと、結果は「失敗」のまま見せ続け（undefined に戻さないので、表示がちらつかない）、時間をおいて読み直す。読み直しが成功したら、結果が成功に替わる。
 describe('createDiffLoader（失敗の読み直し）', () => {
     test('5xx は、間隔を伸ばして読み直し、失敗の表示を消さずに、成功したら替える', async () => {
         vi.useFakeTimers();

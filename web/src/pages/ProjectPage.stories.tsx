@@ -360,6 +360,7 @@ export const Bbox: Story = {
     },
 };
 
+// 前の絵（cp-0001）を半分の大きさ（160×100）にして、後ろ（cp-0002、320×200）と比べる。台紙は大きいほう（320×200）で、diff の canvas と同じなので、枠は、後ろの絵の 25% の位置・50% の大きさに重なる。getBoundingClientRect は、画面上の位置と大きさ。
 export const BboxSizes: Story = {
     name: '大きさが違う 2 枚を比べても、変更範囲の枠は台紙（大きいほう）に対する割合の位置に出る',
     play: async ({ canvasElement, loaded }) => {
