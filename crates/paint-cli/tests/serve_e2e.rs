@@ -811,19 +811,26 @@ fn serve_中でも_paint_は書き込め_api_は新しい版を返す() {
 }
 
 // 1 つの読み取りの結果が、壊れていないかを調べる。壊れていれば理由を返す。絵は全面が単色（赤・緑・青のどれか）で、半端に書き換わった画像は混ざらない。
-// &mut u64 は、書き換えてよい借り方（前に見た版を覚えておく）。Option<String> は、壊れていれば Some(理由)、問題なしなら None。? は Option でも使え、None ならその場で None を返す。as_u64()? は、数でなければ None で終わる（読めなかった分は、別の確認で見つかる）。pixels.get(..4)? は、最初の 4 バイト（1 画素）。chunks(4) は 4 バイトずつに区切り、all(|pixel| pixel == first) は、全部の画素が最初と同じ（全面が単色）か。older.then(|| ...) は、older が真のときだけ Some(...) を作る（bool の then）。
+// &mut u64 は、書き換えてよい借り方（前に見た版を覚えておく）。Option<String> は、壊れていれば Some(理由)、問題なしなら None。? は Option でも使え、None ならその場で None を返す。let Some(x) = 式 else { ... } は、式が Some のときだけ x に取り出し、None なら else の中（ここでは Some(理由) を返して終わる）。as_u64() は、数でなければ None。pixels.get(..4) は、最初の 4 バイト（1 画素）で、足りなければ None。どちらも、読めないときは「壊れている」と返す。chunks(4) は 4 バイトずつに区切り、all(|pixel| pixel == first) は、全部の画素が最初と同じ（全面が単色）か。older.then(|| ...) は、older が真のときだけ Some(...) を作る（bool の then）。
 fn broken_reason(path: &str, reply: &Reply, last_revision: &mut u64) -> Option<String> {
     if reply.status != 200 {
         return Some(format!("{path}: 状態 {}（{}）", reply.status, reply.text()));
     }
     if path.starts_with("/api/project") {
-        let revision = json_body(reply)["project_revision"].as_u64()?;
+        let Some(revision) = json_body(reply)["project_revision"].as_u64() else {
+            return Some(format!("{path}: 版が数ではありません"));
+        };
         let older = revision < *last_revision;
         *last_revision = revision;
         return older.then(|| format!("{path}: 版が戻りました（{revision}）"));
     }
     let pixels = png_pixels(&reply.body);
-    let first = pixels.get(..4)?;
+    let Some(first) = pixels.get(..4) else {
+        return Some(format!(
+            "{path}: 画素が足りません（{} バイト）",
+            pixels.len()
+        ));
+    };
     let solid = pixels.chunks(4).all(|pixel| pixel == first);
     let known = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
         .iter()
@@ -831,6 +838,66 @@ fn broken_reason(path: &str, reply: &Reply, last_revision: &mut u64) -> Option<S
 
     (path.starts_with("/api/image") && !(solid && known))
         .then(|| format!("{path}: 半端な画素が混ざっています"))
+}
+
+// 1 つの小さな PNG の本文を作る。color は画素の並び（RGBA か灰色）。
+fn png_bytes(color: png::ColorType, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 1, 1);
+    encoder.set_color(color);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .unwrap_or_else(|error| panic!("ヘッダを書けません: {error}"));
+    writer
+        .write_image_data(data)
+        .unwrap_or_else(|error| panic!("画素を書けません: {error}"));
+    drop(writer);
+
+    out
+}
+
+// 偽の返事（状態 200）を作る。
+fn ok_reply(body: Vec<u8>) -> Reply {
+    Reply {
+        body,
+        headers: Vec::new(),
+        status: 200,
+    }
+}
+
+#[test]
+fn 版が数でない_project_の返事は_壊れていると判定する() {
+    let reply = ok_reply(br#"{"project_revision":"5"}"#.to_vec());
+    let mut last = 0;
+
+    let reason = broken_reason("/api/project", &reply, &mut last);
+
+    assert!(reason.is_some(), "数でない版が通った: {reason:?}");
+}
+
+#[test]
+fn 画素が_1_つに満たない絵は_壊れていると判定する() {
+    let reply = ok_reply(png_bytes(png::ColorType::Grayscale, &[7]));
+    let mut last = 0;
+
+    let reason = broken_reason("/api/image?cp=current", &reply, &mut last);
+
+    assert!(reason.is_some(), "画素が足りない絵が通った: {reason:?}");
+}
+
+#[test]
+fn 正しい返事は_壊れていると判定しない() {
+    let red = ok_reply(png_bytes(png::ColorType::Rgba, &[255, 0, 0, 255]));
+    let project = ok_reply(br#"{"project_revision":3}"#.to_vec());
+    let mut last = 2;
+
+    assert_eq!(
+        broken_reason("/api/image?cp=current", &red, &mut last),
+        None
+    );
+    assert_eq!(broken_reason("/api/project", &project, &mut last), None);
+    assert_eq!(last, 3);
 }
 
 // stop が立つまで、path を読み続ける。数と、壊れていた理由を返す。
