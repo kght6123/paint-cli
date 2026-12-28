@@ -30,11 +30,23 @@ impl Served {
     // 空のフォルダを作り、init して、paint serve --port 0 を起動する。最初の 1 行（JSON）から、OS が決めたポートを読む。
     // spawn で子のプロセスを起動し、標準出力の最初の 1 行（JSON）から、OS が選んだポートを読む。take() は、Option の中身を取り出して、元を None にする。
     fn start(label: &str, extra: &[&str]) -> Self {
+        Self::start_in(label, extra, false)
+    }
+
+    // 履歴つき: 赤い 2×2 の絵を init し、範囲 r1（全面）を作って cp-0001（赤）、緑に塗って cp-0002（緑）を残してから起動する。
+    fn start_with_history(label: &str) -> Self {
+        Self::start_in(label, &[], true)
+    }
+
+    fn start_in(label: &str, extra: &[&str], history: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("paint-serve-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("作れません: {error}"));
         write_png(&dir.join("in.png"));
         run_paint(&dir, &["init", "--from", "in.png"]);
+        if history {
+            make_history(&dir);
+        }
         let mut child = spawn_serve(&dir, extra);
         let stdout = child
             .stdout
@@ -117,6 +129,43 @@ fn run_paint(dir: &Path, args: &[&str]) {
         .output()
         .unwrap_or_else(|error| panic!("paint を起動できません: {error}"));
     assert!(output.status.success(), "paint {args:?} が失敗しました");
+}
+
+// 履歴を作る。範囲 r1 は画像の全面。
+fn make_history(dir: &Path) {
+    run_paint(
+        dir,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "0,0 2,0 2,2 0,2",
+            "--feather",
+            "0",
+        ],
+    );
+    run_paint(dir, &["checkpoint", "赤"]);
+    run_paint(dir, &["fill", "--region", "r1", "--color", "#00ff00"]);
+    run_paint(dir, &["checkpoint", "緑"]);
+}
+
+// PNG の本文を、画素（RGBA）にする。PNG の署名で始まらなければ、テストを落とす。
+fn png_pixels(body: &[u8]) -> Vec<u8> {
+    assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "PNG ではありません");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(body))
+        .read_info()
+        .unwrap_or_else(|error| panic!("PNG を読めません: {error}"));
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    reader
+        .next_frame(&mut pixels)
+        .unwrap_or_else(|error| panic!("画素を読めません: {error}"));
+    pixels
+}
+
+// 本文を JSON として読む。
+fn json_body(reply: &Reply) -> serde_json::Value {
+    serde_json::from_slice(&reply.body)
+        .unwrap_or_else(|error| panic!("JSON ではありません: {error}: {}", reply.text()))
 }
 
 // paint serve を、標準出力をつないで起動する（標準エラーは捨てる）。
@@ -472,4 +521,190 @@ fn プロジェクトが無ければ終了コード3で起動しない() {
 
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn api_project_は幅と高さと版と履歴と範囲を返す() {
+    let served = Served::start_with_history("api-project");
+
+    let reply = served.get("/api/project");
+    let value = json_body(&reply);
+
+    assert_eq!(reply.status, 200);
+    assert!(
+        reply
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("application/json"))
+    );
+    assert_eq!(value["width"], 2);
+    assert_eq!(value["height"], 2);
+    assert!(value["project_revision"].as_u64().is_some_and(|n| n >= 4));
+    let ids: Vec<&str> = value["checkpoints"]
+        .as_array()
+        .map(|list| list.iter().filter_map(|cp| cp["id"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(ids, ["cp-0001", "cp-0002"]);
+    assert_eq!(value["checkpoints"][0]["name"], "赤");
+    assert_eq!(value["checkpoints"][1]["width"], 2);
+    assert_eq!(value["regions"][0]["id"], "r1");
+    assert_eq!(value["regions"][0]["feather"], 0.0);
+    assert_eq!(
+        value["regions"][0]["polygon"],
+        serde_json::json!([[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]])
+    );
+}
+
+#[test]
+fn api_image_はその時点の絵を_png_で返す() {
+    let served = Served::start_with_history("api-image");
+
+    let current = served.get("/api/image?cp=current");
+    let first = served.get("/api/image?cp=cp-0001");
+    let second = served.get("/api/image?cp=cp-0002");
+
+    for reply in [&current, &first, &second] {
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.header("content-type"), Some("image/png"));
+    }
+    assert_eq!(png_pixels(&current.body), [0, 255, 0, 255].repeat(4));
+    assert_eq!(png_pixels(&first.body), [255, 0, 0, 255].repeat(4));
+    assert_eq!(png_pixels(&second.body), [0, 255, 0, 255].repeat(4));
+}
+
+#[test]
+fn api_diff_は既存の_diff_の_json_を返し_パスは含めない() {
+    let served = Served::start_with_history("api-diff");
+
+    let reply = served.get("/api/diff?from=cp-0001&to=cp-0002");
+    let value = json_body(&reply);
+
+    assert_eq!(reply.status, 200);
+    assert_eq!(value["from"]["checkpoint_id"], "cp-0001");
+    assert_eq!(value["to"]["checkpoint_id"], "cp-0002");
+    assert_eq!(value["changed_pixels"], 4);
+    assert_eq!(
+        value["bbox"],
+        serde_json::json!({ "x": 0, "y": 0, "w": 2, "h": 2 })
+    );
+    assert_eq!(
+        value["canvas"],
+        serde_json::json!({ "width": 2, "height": 2 })
+    );
+    assert_eq!(value["size_changed"], false);
+    assert!(value["max_channel_diff"]["r"].is_number());
+    assert!(value.get("images").is_none());
+    assert!(!reply.text().contains(".paint"));
+}
+
+#[test]
+fn api_diff_image_は比較画像を_png_で返す() {
+    let served = Served::start_with_history("api-diff-image");
+
+    let before = served.get("/api/diff-image?from=cp-0001&to=cp-0002&kind=before");
+    let after = served.get("/api/diff-image?from=cp-0001&to=cp-0002&kind=after");
+    let absdiff = served.get("/api/diff-image?from=cp-0001&to=cp-0002&kind=absdiff");
+    let bbox = served.get("/api/diff-image?from=cp-0001&to=cp-0002&kind=bbox");
+
+    for reply in [&before, &after, &absdiff, &bbox] {
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.header("content-type"), Some("image/png"));
+    }
+    assert_eq!(png_pixels(&before.body), [255, 0, 0, 255].repeat(4));
+    assert_eq!(png_pixels(&after.body), [0, 255, 0, 255].repeat(4));
+}
+
+#[test]
+fn 存在しないチェックポイントは_404_で_json_のエラー() {
+    let served = Served::start_with_history("api-404");
+    let paths = [
+        "/api/image?cp=cp-9999",
+        "/api/diff?from=cp-0001&to=cp-9999",
+        "/api/diff?from=cp-9999&to=cp-0001",
+        "/api/diff-image?from=cp-0001&to=cp-9999&kind=before",
+    ];
+
+    for path in paths {
+        let reply = served.get(path);
+
+        assert_eq!(reply.status, 404, "{path}");
+        assert_eq!(json_body(&reply)["error"]["kind"], "not_found", "{path}");
+    }
+}
+
+#[test]
+fn 引数が足りない_おかしい_api_は_400_で_json_のエラー() {
+    let served = Served::start_with_history("api-400");
+    let paths = [
+        "/api/image",
+        "/api/image?cp=",
+        "/api/image?cp=../../etc/passwd",
+        "/api/image?cp=cp-0001%2f..",
+        "/api/diff?from=cp-0001",
+        "/api/diff?to=cp-0001",
+        "/api/diff-image?from=cp-0001&to=cp-0002",
+        "/api/diff-image?from=cp-0001&to=cp-0002&kind=other",
+        "/api/image?cp=cp-0001&cp=current",
+    ];
+
+    for path in paths {
+        let reply = served.get(path);
+
+        assert_eq!(reply.status, 400, "{path}");
+        assert_eq!(
+            json_body(&reply)["error"]["kind"],
+            "invalid_input",
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn api_を何度呼んでも_フォルダの中は変わらず_diffs_も作らない() {
+    let served = Served::start_with_history("api-readonly");
+    let before = snapshot(&served.dir);
+
+    for path in [
+        "/api/project",
+        "/api/image?cp=current",
+        "/api/image?cp=cp-0001",
+        "/api/diff?from=cp-0001&to=cp-0002",
+        "/api/diff-image?from=cp-0001&to=cp-0002&kind=bbox",
+    ] {
+        assert_eq!(served.get(path).status, 200, "{path}");
+    }
+
+    assert_eq!(snapshot(&served.dir), before);
+    assert!(!served.dir.join(".paint/diffs").exists());
+}
+
+#[test]
+fn api_にも_host_の検証と書き込みの拒否が効く() {
+    let served = Served::start_with_history("api-guard");
+    let port = served.port;
+
+    let bad_host = served.get_with_host("/api/project", "evil.example");
+    let post = served.raw(&format!(
+        "POST /api/project HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\n\r\n{{}}"
+    ));
+    let delete = served.raw(&format!(
+        "DELETE /api/image?cp=cp-0001 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    ));
+
+    assert_eq!(bad_host.status, 403);
+    assert_eq!(post.status, 405);
+    assert_eq!(delete.status, 405);
+}
+
+#[test]
+fn serve_中でも_paint_は書き込め_api_は新しい版を返す() {
+    let served = Served::start_with_history("api-live");
+    let before = json_body(&served.get("/api/project"))["project_revision"]
+        .as_u64()
+        .unwrap_or(0);
+
+    run_paint(&served.dir, &["checkpoint", "あと"]);
+    let after = json_body(&served.get("/api/project"));
+
+    assert!(after["project_revision"].as_u64().unwrap_or(0) > before);
+    assert_eq!(after["checkpoints"].as_array().map(Vec::len), Some(3));
 }

@@ -15,6 +15,13 @@ pub struct DiffRequest {
     pub to: String,
 }
 
+// 比べた結果と、見比べる 4 枚の画像。記録（保存）はしていない。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Compared {
+    pub info: DiffInfo,
+    pub pngs: DiffPngs,
+}
+
 // 範囲（region）の違い。id ごとに、足された・消えた・中身（多角形かぼかし）が変わったものの id を、project.json の並び順で持つ。
 // Default は、既定値（空の並び 3 つ）を作れるようにする derive。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -85,6 +92,23 @@ pub fn diff(
     request: &DiffRequest,
 ) -> Result<SavedDiff, Error> {
     // &impl ProjectReader は「読む約束を満たす値を借りる」。書く約束（Store）は受け取らないので、project.json などは書き換えられない。
+    let compared = compare_checkpoints(source, codec, request)?;
+    let dir = sink.save_diff(&compared.pngs, &compared.info)?;
+
+    Ok(SavedDiff {
+        dir,
+        info: compared.info,
+    })
+}
+
+/// 2 つのチェックポイントを比べて、結果と 4 枚の画像を返す。何も書かない（記録の約束も受け取らない）。`paint serve` の読み取り API も、これを使う。
+/// # Errors
+/// `diff` の、保存に失敗したとき以外と同じ。
+pub fn compare_checkpoints(
+    source: &impl ProjectReader,
+    codec: &impl ImageCodec,
+    request: &DiffRequest,
+) -> Result<Compared, Error> {
     let project = source.read_project()?;
     // 2 つとも、blob を読む前に探す。無ければ、何も読まずに断る。
     let from = find(&project, &request.from)?;
@@ -107,9 +131,8 @@ pub fn diff(
         tiles: compared.bbox.map_or(0, tile_count),
         to: side(&to.id, to.project_revision, &to.image),
     };
-    let dir = sink.save_diff(&pngs, &info)?;
 
-    Ok(SavedDiff { dir, info })
+    Ok(Compared { info, pngs })
 }
 
 // blob を読んで、ハッシュを確かめてから画像にする。
@@ -169,7 +192,7 @@ fn region_changes(from: &[Region], to: &[Region]) -> RegionChanges {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiffInfo, DiffPngs, DiffRequest, DiffSink, diff};
+    use super::{DiffInfo, DiffPngs, DiffRequest, DiffSink, compare_checkpoints, diff};
     use crate::codec::ImageCodec;
     use crate::error::Error;
     use crate::store::{Checkpoint, ImageRef, Project, ProjectReader, Region};
@@ -313,6 +336,23 @@ mod tests {
             from: from.to_string(),
             to: to.to_string(),
         }
+    }
+
+    #[test]
+    fn 比べるだけの関数は_記録せずに結果と画像を返す() {
+        let compared =
+            compare_checkpoints(&source(), &FakeCodec, &request("cp-0001", "cp-0002")).unwrap();
+
+        assert_eq!(compared.info.changed_pixels, 2);
+        assert_eq!(compared.info.from.id, "cp-0001");
+        assert!(!compared.pngs.before.is_empty() && !compared.pngs.after.is_empty());
+    }
+
+    #[test]
+    fn 比べるだけの関数も_無いチェックポイントは対象なしにする() {
+        let result = compare_checkpoints(&source(), &FakeCodec, &request("cp-0001", "cp-9999"));
+
+        assert!(matches!(result, Err(Error::NotFound(_))));
     }
 
     #[test]

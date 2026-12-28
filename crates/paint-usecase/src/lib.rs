@@ -3,6 +3,8 @@
 // codec は画像の読み込みの trait、store は保存の trait と保存する中身の型、init は init コマンドのユースケース。
 // checkpoint は checkpoint コマンドのユースケース（いまの状態を、新しい id で残す）。
 pub mod apply;
+// browse は、paint serve が使う閲覧用の読み取り（いまの状態かチェックポイントの絵を PNG にする）。
+pub mod browse;
 pub mod checkpoint;
 pub mod codec;
 // diff は diff コマンドのユースケース（2 つのチェックポイントを比べて、読むだけで、見比べる画像を記録する）。
@@ -36,6 +38,7 @@ pub mod view;
 // paint-infra は paint-domain に直接つながらない（依存の向きの決まり）ので、画像の型は usecase を通して使う。
 // fill の色の型と、色の文字の読み書きも、同じ理由でここから出す。
 pub use paint_domain::fill::{ColorError, Rgba, format_color, parse_color};
+pub use paint_domain::hash::blake3_hex;
 pub use paint_domain::image::{Image, ImageError, MAX_BYTES};
 // view の引数の型も、paint-cli が domain に直接つながらないように、ここから出す。
 // patch external の貼る長方形（Place）も、同じ理由でここから出す。
