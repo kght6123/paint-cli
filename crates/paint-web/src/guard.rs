@@ -41,6 +41,7 @@ impl Guard {
             ));
         }
         // contains は、並びの中に同じ値があるか。as_str() は、String を &str として借りる。&request.method.as_str() の & は、contains が借りた値を欲しがるため。
+        // Host の次に Origin を調べる。ブラウザは、別のサイトのページから送るリクエストに Origin（送り元のサイト）を付ける。EventSource や fetch でこのサーバーを呼ばれても、許可リストに無い送り元なら 403 にする。
         if !self.origin_allowed(request) {
             return Some(Response::error(
                 403,
@@ -66,6 +67,7 @@ impl Guard {
 
     // 他のサイトのページからのリクエスト（ブラウザが Origin か Sec-Fetch-Site で知らせる）を断る。Origin が無く Sec-Fetch-Site も無い（curl など）か、同じ出所（same-origin）か、アドレスバーからの直接の移動（none）は通す。
     // Origin があれば、Host と同じ許可リストに合うこと（null は合わない）。same-site は、Origin が合うときだけ。cross-site と、知らない値は断る。見出しが重なっているときも断る。
+    // match request.origins.as_slice() は、並びの形で分ける。[] は 0 個、[origin] はちょうど 1 個、_ は 2 個以上。return false は、match の腕の中から関数を抜ける。Option<bool> の None は「Origin が無い」、Some(true / false) は「合う / 合わない」。
     fn origin_allowed(&self, request: &Request) -> bool {
         let origin_ok = match request.origins.as_slice() {
             [] => None,
@@ -73,10 +75,14 @@ impl Guard {
             _ => return false,
         };
 
+        // 同じ並びのパターンを、Sec-Fetch-Site にも使う。入れ子の match で、値の文字（as_str）ごとに分ける。
         match request.fetch_sites.as_slice() {
+            // unwrap_or(true) は、None（Origin が無い）なら true。Some のときは中の値（合うかどうか）。
             [] => origin_ok.unwrap_or(true),
             [site] => match site.as_str() {
+                // | は「どれかに当てはまれば」。same-origin は同じ出所、none はアドレスバーなどからの直接の移動。
                 "same-origin" | "none" => origin_ok.unwrap_or(true),
+                // same-site は、同じ登録ドメインの別のオリジン（例: localhost の別のポート）。Origin が合うときだけ通す。Option どうしも == で比べられる。
                 "same-site" => origin_ok == Some(true),
                 _ => false,
             },
@@ -85,12 +91,14 @@ impl Guard {
     }
 
     // Origin は「http か https」+ :// + 許可リストのどれか（道や末尾の / があれば合わない）。
+    // to_ascii_lowercase() で小文字にして比べる。strip_prefix("http://") は、先頭が合えば残りを Some で返す。or_else(|| ...) は、None のときだけ次の案（https://）を試す。
     fn origin_matches(&self, origin: &str) -> bool {
         let lower = origin.to_ascii_lowercase();
         let authority = lower
             .strip_prefix("http://")
             .or_else(|| lower.strip_prefix("https://"));
 
+        // is_some_and(|x| 条件) は、Some のときだけ条件を調べる（None なら false）。any(|host| host == authority) は、許可リストのどれかと同じか。道や末尾の / が付いていると、同じにならない。
         authority.is_some_and(|authority| self.allowed.iter().any(|host| host == authority))
     }
 
@@ -110,18 +118,22 @@ impl Guard {
 /// --allow-host の値を確かめて、小文字にした形（ホスト名、またはホスト名:ポート）で返す。ホスト名は、`.` で区切った 1〜63 文字の部分（英数字と `-`。`-` で始まらず終わらない）で、全体は 253 文字まで。ポートは 1〜65535 の数字だけ（先頭の 0 は外す）。
 /// # Errors
 /// 空・使えない文字・形のおかしいホスト名・範囲の外のポートのとき。
+// /// の説明の下に足した説明。Result<String, String> は、成功なら整えた文字、失敗ならエラーの文。match の結果を、(ホスト名, ポートの文字 or 無し) の組にして受け取る。
 pub fn parse_allow_host(text: &str) -> Result<String, String> {
     let (name, port) = match text.split_once(':') {
         Some((name, port)) => (name, Some(port)),
         None => (text, None),
     };
+    // Option<&str> の map(parse_port) は、Some のときだけポートを読む（結果は Option<Result<u16, String>>）。transpose() は、Option<Result<..>> を Result<Option<..>, ..> に入れ替える（ポートが無い場合は Ok(None)）。
     let port = port.map(parse_port).transpose();
+    // 名前の形を先に確かめる。
     if !valid_name(name) {
         return Err(format!(
             "ホスト名（英数字・.・-、各部分は 63 文字まで）か、ホスト名:ポート にしてください: {text:?}"
         ));
     }
 
+    // ポートの結果で分ける。Ok(Some(port)) は「ポートがあって正しい」、Ok(None) は「ポートが無い」、Err は読めなかった。format!("{}:{port}", ...) で、先頭の 0 を外した数に直して返す。
     match port {
         Ok(Some(port)) => Ok(format!("{}:{port}", name.to_ascii_lowercase())),
         Ok(None) => Ok(name.to_ascii_lowercase()),
@@ -130,6 +142,7 @@ pub fn parse_allow_host(text: &str) -> Result<String, String> {
 }
 
 // ポート: 数字だけ（符号や空白は不可）で、1〜65535。
+// text.parse::<u16>() は、文字を 0〜65535 の整数にする（::<u16> は型の指定）。ok() で Result を Option にし、filter で条件に合わないものを None にして、ok_or_else で、None のときだけエラーの文を作る。+1 や空白は、digits の確かめで外す。
 fn parse_port(text: &str) -> Result<u16, String> {
     let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
 
@@ -140,6 +153,7 @@ fn parse_port(text: &str) -> Result<u16, String> {
 }
 
 // ホスト名: `.` で区切った部分が、どれも 1〜63 文字の英数字と `-` で、`-` で始まらず終わらない。
+// split('.') は . で区切る。all(|label| ...) は、全部の部分が条件を満たすか。starts_with / ends_with は、先頭 / 末尾の文字を調べる。.. や a..b は、空の部分ができるので断られる。
 fn valid_name(name: &str) -> bool {
     name.len() <= 253
         && name.split('.').all(|label| {
@@ -295,6 +309,7 @@ mod tests {
     }
 
     // 許可された Host のリクエストに、Origin と Sec-Fetch-Site を付ける。
+    // テスト用の補助関数。許可された Host のリクエストに、Origin と Sec-Fetch-Site を付ける。同じ名前 request で関数も変数も使える（関数と変数は別の名前の置き場）。
     fn from_site(origins: &[&str], fetch_sites: &[&str]) -> Request {
         let mut request = request("GET", &["127.0.0.1:8787"]);
         request.origins = origins.iter().map(ToString::to_string).collect();
@@ -331,6 +346,7 @@ mod tests {
     }
 
     #[test]
+    // [ ... ] の配列を順に試す。{origin:?} は、Debug の形（引用符つき）で出す。空の文字も試す。
     fn 許可リストに無い_origin_と_null_は_403() {
         let guard = Guard::new(8787, &[]);
         let origins = [
@@ -392,6 +408,7 @@ mod tests {
     }
 
     #[test]
+    // filter_map(|request| guard.check(request)) は、Some の値だけ集める。検査の順番が Host → Origin → メソッドであることを、返事の種類（forbidden_origin / forbidden_host）で確かめる。
     fn 出所の検査はメソッドの検査より先で_host_の検査より後() {
         let guard = Guard::new(8787, &[]);
         let mut post = from_site(&["http://evil.example"], &[]);
@@ -410,6 +427,7 @@ mod tests {
     }
 
     #[test]
+    // &"a".repeat(64) は、長すぎる部分（64 文字）。& で借りて、&str の並びに混ぜる。
     fn allow_host_は正しいホスト名とポートだけ() {
         assert_eq!(
             parse_allow_host("a-b.c1.example"),
