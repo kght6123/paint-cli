@@ -92,6 +92,30 @@ export const Drag: Story = {
     },
 };
 
+// '[MouseRight>]' は右ボタン、'[MouseMiddle>]' は中ボタンを押したまま。ドラッグで移動を始めるのは、主ボタン（左ボタン、ペン、タッチ。button が 0）だけ。右・中ボタンで動かしても、絵は動かない。
+// `{ keys: ..., target, coords }` を並べた配列を、userEvent.pointer に渡す（Drag と同じ形）。別のボタンの押す・動かす・離すを順に続ける。toBeCloseTo(before, 0) は、動く前の位置とほぼ同じか。
+export const DragOtherButtons: Story = {
+    name: '右ボタンと中ボタンのドラッグでは、絵が動かない',
+    render: () => <ZoomDemo start={{ fit: false, scale: 2, x: 0, y: 0 }} />,
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+        const image = canvas.getByRole('img', { name: '見本' });
+        const before = image.getBoundingClientRect().left;
+        const view = canvas.getByRole('group', { name: '絵の表示' });
+
+        await userEvent.pointer([
+            { keys: '[MouseRight>]', target: view, coords: { clientX: 200, clientY: 100 } },
+            { coords: { clientX: 240, clientY: 100 } },
+            { keys: '[/MouseRight]' },
+            { keys: '[MouseMiddle>]', target: view, coords: { clientX: 200, clientY: 100 } },
+            { coords: { clientX: 240, clientY: 100 } },
+            { keys: '[/MouseMiddle]' },
+        ]);
+
+        await expect(image.getBoundingClientRect().left).toBeCloseTo(before, 0);
+    },
+};
+
 // 小さい絵（64×40）を画面に合わせると、置き場所（640×288）では 7.2 倍。画面に合わせた状態でも、実際の倍率が 4 倍以上なので、画素が見える表示になる（表示領域の大きさは、描いたあとに測るので、waitFor で待つ）。
 export const SmallFit: Story = {
     name: '小さい絵は、画面に合わせた状態でも、4 倍以上に大きく見えるなら、画素が見える表示になる',

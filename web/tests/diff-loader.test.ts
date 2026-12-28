@@ -235,3 +235,62 @@ describe('createDiffLoader（遅れて届く古い応答）', () => {
         expect(loader.peek('cp-0001', 'current', 7)).toEqual({ kind: 'ok', diff: fresh });
     });
 });
+
+// 結果の表（results・latest・gaveUp）は、古いものから捨てて、上限（20 組）を超えて増えない。直前に peek した 1 組だけは、捨てない（それ以外は、古ければ捨てる）。
+// for (let revision = 1; revision <= 100; revision += 1) は、1 から 100 までくり返す。await vi.waitFor(...) は、結果が届くまで待つ。
+describe('createDiffLoader（覚える数の上限）', () => {
+    // fetchDiff.mock.calls.length は、fetchDiff が呼ばれた回数。before に覚えて、あとの回数と比べる。peek を 1 回呼ぶだけで取得が始まる（届くのは非同期）ので、版 1 は捨てられていれば、すぐ数が 1 増える。
+    test('版を 100 回進めても、古い結果は捨てられ、いま見ている組は残る', async () => {
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
+        const loader = createDiffLoader(fetchDiff);
+        for (let revision = 1; revision <= 100; revision += 1) {
+            loader.peek('cp-0001', 'current', revision);
+            await vi.waitFor(() => expect(loader.peek('cp-0001', 'current', revision)).toEqual({ kind: 'ok', diff }));
+        }
+        const before = fetchDiff.mock.calls.length;
+
+        expect(loader.peek('cp-0001', 'current', 100)).toEqual({ kind: 'ok', diff });
+        expect(fetchDiff).toHaveBeenCalledTimes(before);
+        loader.peek('cp-0001', 'current', 1);
+        expect(fetchDiff).toHaveBeenCalledTimes(before + 1);
+    });
+
+    test('最近の 20 組は捨てない', async () => {
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(async () => diff);
+        const loader = createDiffLoader(fetchDiff);
+        for (let revision = 1; revision <= 100; revision += 1) {
+            loader.peek('cp-0001', 'current', revision);
+            await vi.waitFor(() => expect(loader.peek('cp-0001', 'current', revision)).toEqual({ kind: 'ok', diff }));
+        }
+        const before = fetchDiff.mock.calls.length;
+
+        for (let revision = 81; revision <= 100; revision += 1) {
+            loader.peek('cp-0001', 'current', revision);
+        }
+
+        expect(fetchDiff).toHaveBeenCalledTimes(before);
+    });
+
+    // vi.fn<(from: string, to: string) => ...>(async (from) => ...) は、引数の型を決めた偽の関数。fetchDiff.mock.calls は、呼ばれたときの引数の並びの並びで、.filter(([from]) => from === 'cp-0001') は、各回の最初の引数が 'cp-0001' のものだけに絞る（([from]) は、配列の最初の要素を取り出す分割代入）。String(index).padStart(4, '0') は、数を 4 桁になるまで 0 で埋める（2 → '0002'）。toHaveLength(n) は、並びの長さが n か。
+    test('捨てた組の読み直しは続けず、捨てた組の結果で表を増やさない', async () => {
+        vi.useFakeTimers();
+        const fetchDiff = vi.fn<(from: string, to: string) => Promise<DiffInfo>>(async (from) => {
+            if (from === 'cp-0001') throw httpError('つながりません', 503);
+
+            return diff;
+        });
+        const loader = createDiffLoader(fetchDiff, 100);
+        loader.peek('cp-0001', 'cp-0002', 1);
+        await vi.advanceTimersByTimeAsync(0);
+        for (let index = 2; index <= 30; index += 1) {
+            loader.peek(`cp-${String(index).padStart(4, '0')}`, 'cp-0002', 1);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        const before = fetchDiff.mock.calls.filter(([from]) => from === 'cp-0001').length;
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(fetchDiff.mock.calls.filter(([from]) => from === 'cp-0001')).toHaveLength(before);
+        expect(loader.peek('cp-0001', 'cp-0002', 1)).toBeUndefined();
+    });
+});

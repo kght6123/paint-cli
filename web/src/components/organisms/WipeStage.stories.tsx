@@ -71,6 +71,32 @@ export const Drag: Story = {
     },
 };
 
+// 右ボタンと中ボタンでは、つまみを動かさない（主ボタンだけがドラッグを始める）。'[MouseRight>]' は右ボタンを押したまま、'[MouseMiddle>]' は中ボタンを押したまま。
+// start と end は、位置（clientX と clientY）の組。同じ組を右・中ボタンの 2 回の操作で使い回す。つまみは動かないので、aria-valuenow は最初の '50' のまま。
+export const DragOtherButtons: Story = {
+    name: '右ボタンと中ボタンのドラッグでは、境目が動かない',
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+        const slider = canvas.getByRole('slider', { name: '前後の境目' });
+        const stage = canvas.getByRole('img', { name: '後: 現在' }).getBoundingClientRect();
+        const center = slider.getBoundingClientRect();
+        const y = center.top + center.height / 2;
+        const start = { clientX: center.left + center.width / 2, clientY: y };
+        const end = { clientX: stage.left + stage.width * 0.25, clientY: y };
+
+        await userEvent.pointer([
+            { keys: '[MouseRight>]', target: slider, coords: start },
+            { coords: end },
+            { keys: '[/MouseRight]' },
+            { keys: '[MouseMiddle>]', target: slider, coords: start },
+            { coords: end },
+            { keys: '[/MouseMiddle]' },
+        ]);
+
+        await expect(slider).toHaveAttribute('aria-valuenow', '50');
+    },
+};
+
 // slider.focus() は、つまみを選んだ状態にする。userEvent.keyboard('{ArrowRight}{ArrowRight}') は、右矢印を 2 回押す（5% × 2 で 60）。{Home} は左端（0）。
 export const Keyboard: Story = {
     name: 'キーボードの矢印で、境目を 5% ずつ動かす',
