@@ -26,8 +26,10 @@ mod tests {
     // テスト用の補助関数。vec![...] で、Host が 1 つの並びを作る。
     fn get(path: &str) -> Request {
         Request {
+            fetch_sites: Vec::new(),
             hosts: vec!["127.0.0.1:1".to_string()],
             method: "GET".to_string(),
+            origins: Vec::new(),
             path: path.to_string(),
             query: String::new(),
         }
