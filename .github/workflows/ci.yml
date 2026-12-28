@@ -56,13 +56,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      # e2e ジョブと同じ npm のキャッシュ（~/.npm を、package-lock.json が同じなら使い回す）。
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: web のライブラリを入れる
         working-directory: web
         run: npm ci --ignore-scripts
-      # Playwright が動かす Chromium と、Linux で動くのに要る部品を入れる。npm ci で入った playwright と同じ版の Chromium が入る。
+      # e2e ジョブと同じ作り（actions/cache は SHA 固定）。Chromium は、package-lock.json（playwright の版）が同じなら、前回の置き場（~/.cache/ms-playwright）を戻す。キーの名前は、ジョブごとに分けている（e2e-chromium と storybook-chromium）。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: storybook-chromium-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+      # Playwright が動かす Chromium と、Linux で動くのに要る部品を入れる。npm ci で入った playwright と同じ版の Chromium が入る。戻したときも動くが、取り込み済みなら何もしない（OS の部品の --with-deps だけ入れ直す）。
       - name: Chromium を入れる
         working-directory: web
         run: npx playwright install --with-deps chromium
