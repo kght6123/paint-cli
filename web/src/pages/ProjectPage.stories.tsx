@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { createDiffLoader } from '../hooks/diffLoader.ts';
+// DiffInfo は、比べた結果の型。createDiffLoader は、比べた結果の入れ物を作る関数（偽の取得を渡す）。
 import type { DiffInfo } from '../hooks/diff.ts';
 import { createProjectLoader } from '../hooks/projectLoader.ts';
 import type { LoaderOptions } from '../hooks/projectLoader.ts';
@@ -28,6 +29,7 @@ function projectAt(revision: number, extra: ProjectInfo['checkpoints'] = []): Pr
 }
 
 // 見本の比べた結果。80,50 から 160×100 の範囲が変わった（320×200 の絵の、左から 25%・上から 25%・幅と高さが 50%）。
+// 見本の比べた結果。
 const CHANGED: DiffInfo = {
     changed_pixels: 1200,
     bbox: { x: 80, y: 50, w: 160, h: 100 },
@@ -336,6 +338,7 @@ export const WipeUnavailable: Story = {
 };
 
 // 前と後ろにチェックポイントを選ぶと、/api/diff の bbox が、絵の上に枠で出る（80/320 = 25%）。差が無ければ「変更なし」、現在との比較は API が受けないので、その旨を出す。
+// toEqual([...]) は、配列の中身が等しいか。frame.style.left は、要素に直接書かれた style の値（% のまま）。userEvent.selectOptions で後ろを選ぶと、前（既定は最新のチェックポイント）との比較が始まる。
 export const Bbox: Story = {
     name: '2 つのチェックポイントを比べると、変更範囲を枠で重ね、変更の数を出す',
     play: async ({ canvasElement, loaded }) => {
@@ -358,6 +361,7 @@ export const Bbox: Story = {
     },
 };
 
+// fixture.server.diff を、差が無い結果（bbox が null）に替えてから開く。findByText('変更なし', {}, { timeout: 4000 }) は、4 秒まで待つ（第 2 引数は設定なし、第 3 引数が待ち時間）。queryByRole は、無ければ null。
 export const NoChange: Story = {
     name: '差が無いときは、枠を出さず、変更なしと出す',
     play: async ({ canvasElement, loaded }) => {

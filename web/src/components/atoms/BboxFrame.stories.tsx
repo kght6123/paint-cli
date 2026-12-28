@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, within } from 'storybook/test';
 import { BboxFrame } from './BboxFrame.tsx';
 
+// meta・satisfies・args・decorators は、Canvas.stories.tsx で説明済み。relative h-40 w-64 は、枠の置き場所（高さ 10rem = 160px、幅 16rem = 256px）。
 const meta = {
     title: 'atoms/BboxFrame',
     component: BboxFrame,
@@ -19,6 +20,7 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
+// toHaveStyle は、描かれた結果の CSS（計算された値）を確かめる。% の位置は、256px × 12.5% = 32px、160px × 25% = 40px、幅 256px × 50% = 128px、高さ 160px × 50% = 80px。
 export const Default: Story = {
     name: '変更範囲を、置き場所（256×160）に対する割合の位置と大きさの枠で重ねる',
     play: async ({ canvasElement }) => {

@@ -17,6 +17,7 @@ const container = document.getElementById('root');
 // store は SSE（/api/events）の入れ物、loader は版ごとのプロジェクトの読み込み。部品の外（モジュールの一番上）で 1 回だけ作る。部品の中で作ると、描き直すたびに作り直して、接続も読み込みもやり直しになる。'/api/events' は paint serve の SSE の道。
 const store = createEventSourceStore('/api/events');
 const loader = createProjectLoader(fetchProject);
+// diffs は、比べた結果の入れ物。loader と同じく、部品の外で 1 回だけ作る。
 const diffs = createDiffLoader(fetchDiff);
 
 // 箱が無ければ、ここで止める（throw は、エラーを投げて処理を中断する）。この後ろでは container が null ではない。

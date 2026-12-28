@@ -63,6 +63,7 @@ export const Pick: Story = {
     },
 };
 
+// args の overlay と note に、見本の枠と説明を渡す。<BboxFrame bbox={{ x: 8, ... }} /> の {{ }} は、外が「式」、内が「オブジェクト」。getByText('変更 10 画素') は、その文字の要素。
 export const WithDiff: Story = {
     name: '枠と説明を渡すと、重ねた絵の上と下に出す',
     args: {

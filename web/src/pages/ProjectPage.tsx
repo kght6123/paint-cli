@@ -3,6 +3,7 @@ import { Suspense, use, useDeferredValue, useReducer, useSyncExternalStore } fro
 // Dispatch<操作の型> は、useReducer が返す dispatch 関数の型。
 import type { Dispatch } from 'react';
 // pages は、下の段（organisms・templates）を全部読める。
+// BboxFrame は atom（変更範囲の枠）。describeDiff は、比べた結果の説明の文字（hooks/diff.ts）。useDiff は、比べた結果を読むフック（hooks/diffLoader.ts）。
 import { BboxFrame } from '../components/atoms/BboxFrame.tsx';
 import { Button } from '../components/atoms/Button.tsx';
 import { Canvas } from '../components/organisms/Canvas.tsx';
@@ -28,6 +29,7 @@ const STATUS_LABELS: Record<EventStatus, string> = { connecting: '接続中', op
 type Props = {
     store: EventSourceStore;
     loader: ProjectLoader;
+    // diffs は、比べた結果の入れ物（main.tsx で作る）。
     diffs: DiffLoader;
     resolveImage?: (selected: string, revision: number) => string;
 };
@@ -41,11 +43,14 @@ type WipeViewProps = {
     resolveImage: (selected: string, revision: number) => string;
 };
 
+// 枠・説明の部品が受け取る値。from と to は、比べる 2 つのチェックポイントの id。
 type DiffProps = { diffs: DiffLoader; from: string; to: string };
 
+// 説明の文字のクラス。text-center は中央揃え、text-sm は小さめの文字、text-mute は控えめな色。
 const NOTE = 'text-center text-sm text-mute';
 
 // 比べた結果の枠。届くまで・差が無い（bbox が null）とき・読み込みに失敗したときは、何も出さない。
+// result?.kind は、result が undefined（まだ届いていない）なら undefined、あれば kind（?. は viewer.ts で説明済み）。条件 ? <A /> : null は、条件が真なら A、偽なら何も出さない（null）。
 function DiffFrame({ diffs, from, to }: DiffProps) {
     const result = useDiff(diffs, from, to);
 
@@ -55,6 +60,7 @@ function DiffFrame({ diffs, from, to }: DiffProps) {
 }
 
 // 比べた結果の説明（変更なし、変更の数など）。届くまでは「比べています」、失敗したときは、その理由。
+// 入れ子の 条件 ? A : 条件 ? B : C は、上から順に調べる。届いていなければ「比べています」、成功なら describeDiff の文字、失敗ならその理由。
 function DiffNote({ diffs, from, to }: DiffProps) {
     const result = useDiff(diffs, from, to);
     const text =
@@ -64,6 +70,7 @@ function DiffNote({ diffs, from, to }: DiffProps) {
 }
 
 // 枠と説明を作る。/api/diff はチェックポイントの id だけを受けるので、現在との比較では、読まずに、そのことを伝える。
+// 早めの return で、現在との比較のときを先に返す。返すのは { overlay, note } のオブジェクトで、WipeView が {...diffParts(...)} と、ComparePanel の props に広げて渡す。<DiffFrame diffs={diffs} from={from} to={to} /> は、部品を置く。
 function diffParts({ diffs, from, to }: DiffProps) {
     if (from === CURRENT || to === CURRENT) {
         return { overlay: null, note: <p className={NOTE}>現在との比較では、変更範囲を出せません</p> };
@@ -96,6 +103,7 @@ function WipeView({ project, wipe, dispatch, diffs, resolveImage }: WipeViewProp
             width={size.width}
             height={size.height}
             ratio={wipe.ratio}
+            // {...式} は、オブジェクトの項目（overlay と note）を、props として全部渡す。
             {...diffParts({ diffs, from: before, to: wipe.after })}
             // onBefore などの () => dispatch(...) は、選んだ・動かしたとき、reducer に操作を送る、その場で書いた関数。
             onBefore={(id) => dispatch({ type: 'before', id })}

@@ -39,6 +39,8 @@
 
 25. **（V1: ワイプで比べる画面）web/src/hooks/wipe.ts の `compareOptions`、web/src/components/molecules/CheckpointSelect.tsx、organisms/ComparePanel.tsx、templates/ViewerLayout.tsx の `actions`、web/src/pages/ProjectPage.tsx の `WipeView` と `ProjectView`、それぞれのストーリーとテスト:** `<select>` と `<option>`（`value` と `onChange`、`event.target.value`）、分割代入の rest（`{ a, b, ...rest }` と `{...rest}` で残りを渡す）、`a ?? b ?? c`、`.at(-1)?.id`、`({ ... })`（オブジェクトを返すアロー関数）、`[{ ... }, ...配列]`、`Dispatch<操作の型>`、`actions = null`（書かなかったときの既定値）、`aria-pressed` と `disabled`。見る絵と、ワイプの状態は、読み込みの失敗をまたいで覚えておくため `ProjectBody` が持ち、`ProjectView`（読み込めたときの画面）へ渡す。ストーリーは `userEvent.selectOptions`、`toHaveValue`、`toBeDisabled`、`toHaveBeenCalledWith`。
 
+26. **（V2: 変更範囲の枠）web/src/hooks/diff.ts、diffLoader.ts、web/src/components/atoms/BboxFrame.tsx、organisms/WipeStage.tsx と ComparePanel.tsx の `overlay` / `note`、web/src/pages/api.ts の `fetchDiff`、ProjectPage.tsx の `DiffFrame` / `DiffNote` / `diffParts`、それぞれのストーリーとテスト:** 型の述語（`value is Bbox`）と `.every`、`Array.isArray`、`x?.kind`（無ければ `undefined`）、入れ子の `条件 ? A : 条件 ? B : C`、`new Map<K, V | undefined>()`（値が `undefined` = 取得中）と `.has` / `.get` / `.set` / `.delete`、`new Set<() => void>()` と `forEach`、クロージャで入れ物の中に結果を閉じ込める、`useSyncExternalStore(subscribe, () => peek(...))`（見るだけで取得が始まり、届いたら知らせて描き直す）、`{...オブジェクト}`（項目を props として全部渡す）、`encodeURIComponent`、割合（%）で位置と大きさを決める `style`。Tailwind は `border-2`・`border-dashed`・`border-amber-300`・`pointer-events-none`。`/api/diff` の `regions` は、数でなく領域の id の並び（`added`・`changed`・`removed`）。比べた結果は `use` + `Suspense` でなく `useSyncExternalStore` で読む（ストーリーを順に流すと、`Suspense` の再描き直しが届かないことがあったため）。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |

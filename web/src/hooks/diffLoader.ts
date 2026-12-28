@@ -1,15 +1,20 @@
+// useSyncExternalStore は、外の値を読むフック（EventLog.tsx で説明済み）。
 import { useSyncExternalStore } from 'react';
 import type { DiffInfo } from './diff.ts';
 
+// 結果は、成功（ok）か失敗（error）。kind の文字で見分ける判別つきユニオン（projectLoader.ts で説明済み）。
 export type DiffResult =
     | { readonly kind: 'ok'; readonly diff: DiffInfo }
     | { readonly kind: 'error'; readonly message: string };
 
+// peek は「この組の結果を見る。まだ無ければ undefined を返し、取得を始める」、subscribe は、結果が変わったとき呼ぶ関数を登録して、「やめる関数」を返す。
 export type DiffLoader = {
     readonly peek: (from: string, to: string) => DiffResult | undefined;
     readonly subscribe: (listener: () => void) => () => void;
 };
 
+// 比べた結果の入れ物を作る。fetchDiff は、本物なら pages/api.ts の fetchDiff、テストなら偽物。retryMs = 2000 は、渡されなければ 2000 ミリ秒（引数の既定値）。
+// new Map<キー, 値>() は、キーから値を引く表。値の型に undefined を許し、「取得中」を、キーがあって値が undefined で表す。new Set<() => void>() は、知らせる先の関数の集まり。キーは `前 後ろ` の文字（組ごとに 1 つ）。クロージャ（関数が外の results や listeners を覚えて使う）で、入れ物の中に閉じ込める。
 export function createDiffLoader(
     fetchDiff: (from: string, to: string) => Promise<DiffInfo>,
     retryMs = 2000,
@@ -17,10 +22,12 @@ export function createDiffLoader(
     const results = new Map<string, DiffResult | undefined>();
     const listeners = new Set<() => void>();
 
+    // forEach((listener) => listener()) は、集まりの 1 つずつを呼ぶ。購読している全員に知らせる。
     function notify() {
         listeners.forEach((listener) => listener());
     }
 
+    // 結果を表に入れて、知らせる。失敗（kind が ok でない）のときだけ、setTimeout で retryMs たってから表から消して、もう一度知らせる（消えると、次に peek したとき読み直す）。早めの return で、成功のときは、ここで終わる。
     function settle(key: string, result: DiffResult) {
         results.set(key, result);
         notify();
@@ -31,6 +38,7 @@ export function createDiffLoader(
         }, retryMs);
     }
 
+    // 表に組が無ければ、取得中（undefined）として入れて、取得を始める。fetchDiff(...).then(成功のとき, 失敗のとき) は、projectLoader.ts の settle と同じ形。(error: unknown) は、何が投げられたか分からない値で、Error ならそのメッセージを使う（error instanceof Error ? ... : ...）。results.get(key) は、表の値（無ければ undefined）。同じ組には、同じ結果を返し続ける。
     function peek(from: string, to: string): DiffResult | undefined {
         const key = `${from} ${to}`;
         if (!results.has(key)) {
@@ -48,6 +56,7 @@ export function createDiffLoader(
         return results.get(key);
     }
 
+    // listeners.add は、集まりに足す。返す () => { ... } は、やめる関数（delete で集まりから外す）。
     function subscribe(listener: () => void) {
         listeners.add(listener);
 
@@ -59,6 +68,7 @@ export function createDiffLoader(
     return { peek, subscribe };
 }
 
+// useDiff は、部品から使うフック。useSyncExternalStore(subscribe, getSnapshot) の getSnapshot として、() => diffs.peek(from, to) を渡す。結果が変わると、知らせを受けて描き直す。値は表に覚えてあるので、変わらない間は同じ値を返す。
 /** 2 つのチェックポイントを比べた結果。届くまでは undefined。見るだけで、取得が始まる */
 export function useDiff(diffs: DiffLoader, from: string, to: string): DiffResult | undefined {
     return useSyncExternalStore(diffs.subscribe, () => diffs.peek(from, to));
