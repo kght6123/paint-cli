@@ -841,6 +841,7 @@ fn broken_reason(path: &str, reply: &Reply, last_revision: &mut u64) -> Option<S
 }
 
 // 1 つの小さな PNG の本文を作る。color は画素の並び（RGBA か灰色）。
+// png::Encoder::new(&mut out, 1, 1) は、out（バイト列）に 1×1 の PNG を書く入れ物。&mut は書き換えてよい借り方。drop(writer) は、writer を捨てて書き終える（out の借りを返す）。png::ColorType と BitDepth は、画素の並びと 1 色あたりのビット数。
 fn png_bytes(color: png::ColorType, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, 1, 1);
@@ -857,7 +858,7 @@ fn png_bytes(color: png::ColorType, data: &[u8]) -> Vec<u8> {
     out
 }
 
-// 偽の返事（状態 200）を作る。
+// 偽の返事（状態 200）を作る。headers: Vec::new() は、中身が空の並び。
 fn ok_reply(body: Vec<u8>) -> Reply {
     Reply {
         body,
@@ -866,6 +867,7 @@ fn ok_reply(body: Vec<u8>) -> Reply {
     }
 }
 
+// br#"..."# は、バイト列の生の文字列（中の " をそのまま書ける）。.to_vec() は、借りたバイト列から Vec<u8> を作る。is_some() は Some か。{reason:?} は、中身をデバッグの形で埋め込む。
 #[test]
 fn 版が数でない_project_の返事は_壊れていると判定する() {
     let reply = ok_reply(br#"{"project_revision":"5"}"#.to_vec());
@@ -886,6 +888,7 @@ fn 画素が_1_つに満たない絵は_壊れていると判定する() {
     assert!(reason.is_some(), "画素が足りない絵が通った: {reason:?}");
 }
 
+// assert_eq!(a, b) は a と b が等しいか。None と比べるので、Option<String> が PartialEq を持つことを使う。
 #[test]
 fn 正しい返事は_壊れていると判定しない() {
     let red = ok_reply(png_bytes(png::ColorType::Rgba, &[255, 0, 0, 255]));
