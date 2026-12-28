@@ -74,3 +74,37 @@ jobs:
       - name: 操作テスト（test-storybook）
         working-directory: web
         run: npm run test-storybook -- --reporter=verbose
+
+  # ジョブ3: 本物の paint serve を Chromium で開く E2E（web/e2e）。手元の check.sh には入れず、CI だけで流す。
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Rust を入れる
+        run: |
+          version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$version" ] || { echo "rust-toolchain.toml の channel を読めません" >&2; exit 1; }
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          rustup default "$version"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: web のライブラリを入れる
+        working-directory: web
+        run: npm ci --ignore-scripts
+      - name: Chromium を入れる
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      # 画面を web/dist に作ってから paint を作る（build.rs が dist を読んで、バイナリに埋め込む）。
+      - name: 画面を作る
+        working-directory: web
+        run: npm run build
+      - name: paint を作る
+        run: cargo build -p paint-cli
+      # PAINT_BIN を決めないと、e2e は target/debug/paint を使う。
+      - name: E2E
+        working-directory: web
+        run: npm run e2e

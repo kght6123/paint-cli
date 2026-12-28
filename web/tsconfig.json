@@ -20,6 +20,7 @@
         "lint/**/*.ts",
         "checks/**/*.mts",
         "tests/*.ts",
+        "e2e/**/*.ts",
         "vite.config.ts",
         ".storybook/**/*.ts",
         ".storybook/**/*.tsx"
