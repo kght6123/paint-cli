@@ -8,7 +8,7 @@ use paint_usecase::{Place, Point, parse_color};
 use serde_json::{Map, Value};
 
 // type は型の別名。長い型の名前を短く呼ぶ。
-type Fields = Map<String, Value>;
+pub(crate) type Fields = Map<String, Value>;
 
 /// ops.ndjson を読む。1 行が 1 つの操作で、空白だけの行は飛ばす。行番号は 1 から数える。
 /// # Errors
@@ -51,6 +51,10 @@ pub(crate) fn object_line(line: &[u8]) -> Result<Fields, String> {
 // op の名前で、読み方を選ぶ。
 pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
     // is_some_and は「あって、条件も満たす」。type は省いてもよい。
+    // ログを --blobs なしで渡したときは、直し方を出す。
+    if fields.get("type").is_some_and(|kind| kind == "header") {
+        return Err("ログを再生するには --blobs を付けてください".to_string());
+    }
     if fields.get("type").is_some_and(|kind| kind != "op") {
         return Err("type は \"op\" だけです".to_string());
     }

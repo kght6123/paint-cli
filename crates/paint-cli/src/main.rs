@@ -116,6 +116,9 @@ enum Command {
 // file は名前なしの位置で受け取る（paint apply ops.ndjson）。
 struct ApplyArgs {
     #[arg(long)]
+    // --blobs があると、file を再生するログとして読む。
+    blobs: Option<PathBuf>,
+    #[arg(long)]
     dry_run: bool,
     #[arg(long)]
     expected_revision: Option<u64>,
@@ -348,6 +351,7 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
 // 引数を組み立ての型に移して呼ぶ。
 fn run_apply(args: ApplyArgs) -> Result<(), Failure> {
     let command = ApplyCommand {
+        blobs: args.blobs,
         dry_run: args.dry_run,
         expected_revision: args.expected_revision,
         file: args.file,
