@@ -69,6 +69,7 @@ export function keyRatio(key: string, ratio: number): number | undefined {
     return moves[key];
 }
 
+// スライダーが読み上げる文（aria-valuetext）。前の絵（左）は ratio、後ろの絵（右）は残り。
 export function wipeText(ratio: number): string {
     const before = Math.round(ratio * 100);
 

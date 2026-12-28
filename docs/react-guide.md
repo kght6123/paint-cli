@@ -37,6 +37,8 @@
 
 24. **（V1: ワイプの舞台）web/src/hooks/wipe.ts、stage.ts、useWipeDrag.ts、web/src/components/molecules/Stage.tsx、organisms/WipeStage.tsx と、それぞれのストーリーとテスト:** `switch (action.type)` と `case`（種類ごとの行き先。`case` の中の `const` は `{ }` で囲む）、`Math.min` / `Math.max` で割合を収める、`Record<string, number>` の表を `moves[key]` で引く（無ければ `undefined`）、`CSSProperties` と `style`（境目のようにドラッグで変わる値と、絵の縦横比のようにクラスで書けない値だけ）、`useRef`（画面に出ない値。つかんだ位置のずれ）、`PointerEvent` / `KeyboardEvent`、`setPointerCapture`（ポインターが外へ出ても動きを受け続ける）、`getBoundingClientRect()`、名前が `use` で始まる自作のフック、`{...drag}`（属性をまとめて渡す）、`role="slider"` と `aria-valuenow`。Tailwind は `absolute inset-0`・`pointer-events-none`・`select-none`・`-translate-x-1/2`・`touch-none`・`focus-visible:ring-2`・`[container-type:size]`（クラスで項目を直接書く）。CSS の `cqw` / `cqh`（`container-type: size` の箱の幅・高さの 1%）で、絵を縦横比を保って舞台に収める。ストーリーは `userEvent.pointer`（押す・動かす・離す）と `userEvent.keyboard`。
 
+25. **（V1 修正 1 回目: 大きさが違う 2 枚）web/src/hooks/stage.ts の `Size`・`canvasOf`・`layerStyle` と `fitStyle` の 0 の扱い、hooks/wipe.ts の `PageUp` / `PageDown` と `wipeText`、components/organisms/WipeStage.tsx、そのストーリーとテスト:** 2 枚の大きさが違うときは、引き伸ばさず、DESIGN §5 の diff と同じ決まりで重ねる（台紙 = 幅も高さも大きいほう、左上を合わせ、足りない所は透明）。台紙の大きさは `Math.max`、絵は `left: 0; top: 0` と、台紙に対する割合の `width` と `height`（`style`）で置く。前の絵を切り取る `clipPath` は、台紙いっぱいの覆いに掛ける（絵が小さくても、境目は台紙の割合）。`Number.isFinite(割り算の結果)` は、0 で割った `Infinity` と `NaN` を見分ける（`Infinity * 100cqh` は無効な CSS）。`aria-valuetext` は、スライダーが読み上げる文。`PageUp` と `PageDown` は、矢印の 2 倍（10%）動かす。ストーリーは、`Demo` の props を `args` で替える（`Sizes`）、`el.style.width`、`toBeCloseTo(値, 0)`。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |

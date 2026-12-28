@@ -82,6 +82,7 @@ describe('keyRatio（キーで境目を動かす）', () => {
     });
 });
 
+// スライダーの aria-valuetext（読み上げる文）。数字だけでなく、何が何%か分かる。
 describe('wipeText（境目の読み上げる文）', () => {
     test('前の絵と後ろの絵が、それぞれ何%見えているか', () => {
         expect(wipeText(0.25)).toBe('前の絵 25%、後ろの絵 75%');

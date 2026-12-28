@@ -81,6 +81,7 @@ export const Keyboard: Story = {
     },
 };
 
+// PageUp は 10% 大きく動く。aria-valuetext は、読み上げる文（何が何%か）。toHaveAttribute で、その文を確かめる。
 export const Page: Story = {
     name: 'PageUp と PageDown で 10% ずつ動き、読み上げる文に前後の割合が出る',
     play: async ({ canvasElement }) => {
@@ -96,6 +97,7 @@ export const Page: Story = {
     },
 };
 
+// args は、Demo に渡す props。前の絵を、後ろの半分の大きさ（160×100）にする。台紙は大きいほう（320×200）で、前の絵は引き伸ばさず左上に置く。img の style.width と style.height は、台紙に対する割合（50%）。
 export const Sizes: Story = {
     name: '大きさが違う 2 枚は、引き伸ばさず左上を合わせ、台紙は大きいほうにする',
     args: { beforeSize: { width: 160, height: 100 } },
