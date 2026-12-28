@@ -23,6 +23,7 @@ afterAll(async () => {
     await browser.close();
 });
 
+// afterEach の関数は、テストの情報（task）を受け取る。失敗したテストでは、paint serve の標準エラーを出す（process.stderr.write は、標準エラーへ書く）。開いたタブを全部閉じ（pages.splice(0) は、配列の中身を全部取り出して空にする）、paint serve を止める。
 afterEach(async ({ task }) => {
     if (task.result?.state === 'fail') process.stderr.write(`${served?.stderr() ?? ''}\n`);
     await Promise.all(pages.splice(0).map((page) => page.close()));

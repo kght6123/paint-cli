@@ -59,6 +59,10 @@ function firstLine(child: ChildProcess, errors: () => string): Promise<string> {
     });
 }
 
+// 準備の順番: 一時フォルダを作る → 単色の PNG を書く → paint init → 範囲 r1（多角形、ぼかしなし）→ チェックポイント「下描き」→ paint serve --port 0（0 は、OS が空きポートを選ぶ）を起動。
+// stdio: ['ignore', 'pipe', 'pipe'] は、標準入力を使わず、標準出力と標準エラーを読めるようにつなぐ（標準エラーは、失敗したときの理由に使う）。
+// 途中で失敗したときは、try { ... } catch (error) { ... } の catch で、子を止め、一時フォルダを消してから、throw error で、同じエラーを投げ直す（片付けが残らない）。child?.kill() の ?. は、子がまだ無ければ何もしない。
+// JSON.parse(...) as { port: number } は、読んだ JSON を、port を持つ型として扱う（as は型の言い換え。paint serve の出力の形は、Rust 側のテストで確かめてある）。stop は、子を止め（kill）、一時フォルダを消す（force は無くても失敗にしない、recursive は中も全部）。stderr は、子がこれまでに標準エラーに出した文字。
 /** 空のフォルダに、青い 64×40 の絵を init し、範囲 r1 とチェックポイント「下描き」を作ってから、本物の paint serve を空きポートで起動する */
 export async function startServe(): Promise<Served> {
     const dir = mkdtempSync(join(tmpdir(), 'paint-e2e-'));
