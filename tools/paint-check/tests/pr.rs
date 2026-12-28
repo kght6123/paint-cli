@@ -3,7 +3,9 @@ use paint_check::pr::{PrReport, check_pr};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+// atomic は、複数のスレッドが同時に触っても壊れない数。AtomicUsize は usize（0 以上の整数）の数、Ordering は「ほかのスレッドにどう見えるか」の指定。
 use std::sync::atomic::{AtomicUsize, Ordering};
+// thread は、スレッド（同時に進む処理）を作る道具。
 use std::thread;
 
 // ルートの Cargo.toml の見本。依存の表（serde）と [workspace.lints] を持つ。
@@ -15,6 +17,7 @@ const ACCEPTANCE: &str =
     "{\n  \"criteria\": [\n    {\"id\": \"A1\", \"text\": \"x\", \"passes\": false}\n  ]\n}\n";
 
 // TempRepo の場所に付ける連番。スレッドをまたいで、同じ番号が出ない。
+// static は、プログラム全体で 1 つだけある値（const は使うたびに複製されるが、static は同じ場所を指す）。AtomicUsize::new(0) は、0 から始まる数。
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 // 一時の git リポジトリ。new で、base を main に commit し、feature ブランチに head を commit する。Drop で、失敗しても消す。
@@ -24,7 +27,9 @@ impl TempRepo {
     // label は、テストごとに別のフォルダにするための名前。base と head は (ファイル名, 中身) の並び。
     fn new(label: &str, base: &[(&str, &str)], head: &[(&str, &str)]) -> Self {
         // 同じ名前（label）を、いくつかのスレッドが同時に使っても、場所が重ならないように、連番も付ける。
+        // fetch_add(1, ..) は、数を 1 増やして、増やす前の値を返す。この 2 つが 1 回の不可分な操作なので、2 つのスレッドが同じ値を受け取ることはない。Ordering::Relaxed は、順番の保証は要らず、数が壊れないことだけ求める指定。
         let number = COUNTER.fetch_add(1, Ordering::Relaxed);
+        // format! の {label} と {number} は、変数を埋め込む。{} は、後ろに並べた値（プロセス番号）を入れる。
         let root = std::env::temp_dir().join(format!(
             "paint-check-pr-{label}-{}-{number}",
             std::process::id()
@@ -33,6 +38,7 @@ impl TempRepo {
         fs::create_dir_all(&root).unwrap_or_else(|error| panic!("作れません: {error}"));
         let repo = Self(root);
 
+        // 名前とメールは、init のあとに git config で書く代わりに、git を動かすたびに環境変数で渡す（下の git を参照）。
         repo.git(&["init", "-q", "-b", "main"]);
         repo.commit(base, "base");
         repo.git(&["checkout", "-q", "-b", "feature"]);
@@ -49,8 +55,10 @@ impl TempRepo {
         let status = Command::new("git")
             .current_dir(&self.0)
             // 名前と署名の設定は、git config で 1 つずつ書かずに、動かすたびに渡す（git の起動を 3 回減らす）。
+            // -c 名前=値 は、この 1 回だけ git の設定を変える。commit.gpgsign=false は、commit に署名しない設定（手元の設定に左右されない）。
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
+            // envs は、環境変数を（名前, 値）の組の並びでまとめて渡す。GIT_AUTHOR_* と GIT_COMMITTER_* は、commit に書く名前とメール。
             .envs([
                 ("GIT_AUTHOR_NAME", "t"),
                 ("GIT_AUTHOR_EMAIL", "t@example.com"),
@@ -90,11 +98,17 @@ fn run(repo: &TempRepo, labels: &[&str]) -> PrReport {
 
 // items を 1 つずつ別のスレッドで f に渡し、全部が終わるまで待つ。1 つが落ちる（assert! が外れる）と、全体が落ちる。
 // 1 つのテストの中で、いくつもの一時リポジトリ（git を何度も動かす）を順に作る繰り返しを、同時に進めて、待ち時間を短くする。
+// <T: Send, const N: usize> は、型の引数 T（1 つの項目の型。: Send は「別のスレッドへ渡せる型」という条件）と、定数の引数 N（配列の長さ）。[T; N] は、T が N 個並んだ配列。
+// impl Fn(T) + Sync は、「T を 1 つ受け取るクロージャで、複数のスレッドから同時に呼んでよいもの」。
 fn each<T: Send, const N: usize>(items: [T; N], f: impl Fn(T) + Sync) {
+    // &f は、クロージャを借りる。借りた参照は、下の move のクロージャにコピーして持たせられる（クロージャ本体は 1 つのまま、全スレッドで共有する）。
     let f = &f;
 
+    // thread::scope は、中で作ったスレッドが全部終わるまで待ってから戻る。ふつうの thread::spawn と違い、この関数の変数を借りたままスレッドに渡せる。1 つのスレッドが落ちると、scope も落ちる。
     thread::scope(|scope| {
+        // 配列を for で回すと、項目の持ち主が item に移る（借りずに受け取る）。
         for item in items {
+            // spawn は、クロージャを新しいスレッドで動かす。move は、item と f をクロージャの中へ持ち込む印。
             scope.spawn(move || f(item));
         }
     });
@@ -157,7 +171,7 @@ fn 検査の設定ファイルを触ると赤() {
 
 #[test]
 // web/ の検査の設定（型・lint・自作の検査・Storybook・E2E の設定と、違反の見本とそのテスト）も、緩めると検査が弱くなるので、設定として数える。
-// for name in [ ... ] は、配列の文字を 1 つずつ取り出して繰り返す。TempRepo::new の 3 つ目の引数 &[(name, 中身)] は、そのファイルだけを足した PR。assert_eq!(a, b, "{name}") の 3 つ目は、失敗したときに出す文（どのファイルか）。
+// each([ ... ], |name| { ... }) は、配列の文字を 1 つずつ別のスレッドで同時に動かす（以前の for name in [ ... ] と同じ確認を、同時に進める）。|name| { ... } は、1 つの項目を受け取るクロージャで、本体の最後の }); までが 1 項目分の確認。TempRepo::new の 3 つ目の引数 &[(name, 中身)] は、そのファイルだけを足した PR。assert_eq!(a, b, "{name}") の 3 つ目は、失敗したときに出す文（どのファイルか）。
 fn web_の検査の設定を触ると赤() {
     each(
         [
@@ -1130,7 +1144,7 @@ fn web_の_package_json_の_scripts_を変えると設定として赤() {
 }
 
 #[test]
-// 3 つは、字下げを広げる（書式）、react の版を上げる、devDependencies ごと消す（減らすのは新しい依存ではない）。for head in [a, b, c] は、3 つの文字を 1 つずつ取り出す。
+// 3 つは、字下げを広げる（書式）、react の版を上げる、devDependencies ごと消す（減らすのは新しい依存ではない）。each([a, b, c], |head| { ... }) は、3 つの文字を 1 つずつ別のスレッドで動かす。
 fn web_の_package_json_の書式と依存の版だけの変更は通る() {
     let spaced = PACKAGE_JSON.replace("  ", "      ");
     let bumped = PACKAGE_JSON.replace("^19.3.0", "^19.4.0");
@@ -1265,7 +1279,7 @@ fn package_findings(label: &str, base: &str, head: &str) -> Vec<(&'static str, S
 
 #[test]
 // overrides・peerDependencies・optionalDependencies・bundleDependencies・bundledDependencies に足した名前も、新しい依存。
-// for (table, value) in [(a, b), ...] は、組の配列を 1 つずつ取り出し、2 つの名前に分けて受ける（分割代入）。found[0].0 は、組の 1 つ目（ラベル）、found[0].1 は 2 つ目（説明）。
+// each([(a, b), ...], |(table, value)| { ... }) は、組の配列を 1 つずつ別のスレッドで動かし、クロージャの引数で組を 2 つの名前に分けて受ける（分割代入）。found[0].0 は、組の 1 つ目（ラベル）、found[0].1 は 2 つ目（説明）。
 fn web_の_package_json_の他の依存の表に足しても新しい依存として赤() {
     each(
         [
@@ -1291,7 +1305,7 @@ fn web_の_package_json_の他の依存の表に足しても新しい依存と�
 
 #[test]
 // すでにある依存の値を、semver の範囲でないもの（別のパッケージ・git・ファイル・URL・owner/repo）に替えると、新しい依存。
-// 入れ子の for は、値 × 表の組を全部試す。if table == "dependencies" { A } else { B } は、値を返す式で、置き換える前の版の文字を選ぶ。
+// each は値ごとのスレッドで、中の for は表の 2 つを順に試す（値 × 表の組を全部試す）。if table == "dependencies" { A } else { B } は、値を返す式で、置き換える前の版の文字を選ぶ。
 fn 依存の値を_semver_の範囲でないものに替えると新しい依存として赤() {
     each(
         [
