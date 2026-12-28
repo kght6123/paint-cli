@@ -217,6 +217,7 @@ describe('createDiffLoader（遅れて届く古い応答）', () => {
     test('版 5 の応答が版 6 の応答より後に届いても、版 6 の結果が残る', async () => {
         const old: DiffInfo = { ...diff, changed_pixels: 5 };
         const fresh: DiffInfo = { ...diff, changed_pixels: 6 };
+        // Array<(value: DiffInfo) => void> は、「結果を渡すと約束を果たす関数」の並び。new Promise((resolve) => resolvers.push(resolve)) は、果たす関数 resolve を並びに取っておき、テストの側から好きな順に呼ぶ（resolvers[1]?.(fresh) の ?. は、無ければ呼ばない）。
         const resolvers: Array<(value: DiffInfo) => void> = [];
         const fetchDiff = vi.fn<() => Promise<DiffInfo>>(
             () => new Promise<DiffInfo>((resolve) => resolvers.push(resolve)),
