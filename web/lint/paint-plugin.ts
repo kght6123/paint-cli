@@ -1,6 +1,7 @@
 // 自作の Oxlint ルール。ここで初めて、TypeScript で書いたルールを vp lint が読めることを確かめている。
 // definePlugin は、ルールの束を作る関数。defineRule は、ルール 1 つを作る関数。
 import { definePlugin, defineRule } from 'vite-plus/lint/plugins';
+import type { ESTree } from 'vite-plus/lint/plugins';
 
 // <Context.Provider> と <Context.Consumer> を止める。名前がコンテキストごとに違うので、react/forbid-elements の名前の一覧では足りない。
 const noContextElement = defineRule({
@@ -37,21 +38,82 @@ const noDynamicImport = defineRule({
     create(context) {
         // context.options[0] は、vite.config の ['error', { ... }] の { ... }。?? は、無ければ右の値を使う。as は、型をこう見なす書き方。
         const options = (context.options[0] ?? { modules: [] }) as { modules: string[] };
+        const requireMessage = 'require は使えません。import で読み込んでください。';
         return {
             // ImportExpression は、import('react') のような、関数のように呼ぶ import。
             ImportExpression(node) {
-                // Literal は、'react' のような書いた文字そのもの。変数（import(x)）は、中身が分からないので見ない。
                 const source = node.source;
-                if (source.type !== 'Literal' || typeof source.value !== 'string') return;
-                if (!options.modules.includes(source.value)) return;
-                const message = `${source.value} は動的な読み込みでも使えません。名前を指定した import { ... } from で読み込んでください。`;
+                // 'react' と `react`（式の無いテンプレート文字）は読める。変数（import(x)）は、中身が分からないので見ない。
+                const name =
+                    source.type === 'Literal' && typeof source.value === 'string'
+                        ? source.value
+                        : source.type === 'TemplateLiteral' && source.expressions.length === 0
+                          ? source.quasis[0].value.cooked
+                          : undefined;
+                if (name === undefined || name === null || !options.modules.includes(name)) return;
+                const message = `${name} は動的な読み込みでも使えません。名前を指定した import { ... } from で読み込んでください。`;
                 context.report({ node, messageId: 'banned', data: { message } });
             },
-            // CallExpression は、名前(...) の形の呼び出し。callee が呼ぶ側の名前。
+            // CallExpression は、名前(...) の形の呼び出し。callee が呼ぶ側。
+            // require(...)、module.require(...)、createRequire(...)(...) の形を止める。
             CallExpression(node) {
-                if (node.callee.type !== 'Identifier' || node.callee.name !== 'require') return;
-                const message = 'require は使えません。import で読み込んでください。';
-                context.report({ node, messageId: 'banned', data: { message } });
+                const callee = node.callee;
+                const isRequire = callee.type === 'Identifier' && callee.name === 'require';
+                const isModuleRequire =
+                    callee.type === 'MemberExpression' &&
+                    callee.property.type === 'Identifier' &&
+                    callee.property.name === 'require';
+                const isCreateRequire = callee.type === 'Identifier' && callee.name === 'createRequire';
+                if (!isRequire && !isModuleRequire && !isCreateRequire) return;
+                context.report({ node, messageId: 'banned', data: { message: requireMessage } });
+            },
+        };
+    },
+});
+
+// window.fetch のような、global を通した API の呼び出しを止める。no-restricted-properties は、object が名前 1 つのときしか見ない。
+// 先頭が window・globalThis・self・navigator・document のどれかで、途中が window・navigator・defaultView などだけの鎖を、global の鎖とみなす。
+// options は { names: 止める名前 }。window['fetch'] と、const { fetch } = window の書き方も止める。
+const GLOBAL_CHAIN = new Set(['window', 'globalThis', 'self', 'navigator', 'document', 'defaultView', 'top', 'parent']);
+
+// 鎖の途中の名前。window.navigator なら navigator、window['fetch'] なら fetch。
+function keyName(node: ESTree.Node): string | undefined {
+    if (node.type === 'Identifier') return node.name;
+    return node.type === 'Literal' && typeof node.value === 'string' ? node.value : undefined;
+}
+
+function isGlobalChain(node: ESTree.Node): boolean {
+    if (node.type === 'ChainExpression') return isGlobalChain(node.expression);
+    if (node.type === 'Identifier') return GLOBAL_CHAIN.has(node.name);
+    if (node.type !== 'MemberExpression') return false;
+    return GLOBAL_CHAIN.has(keyName(node.property) ?? '') && isGlobalChain(node.object);
+}
+
+const noGlobalApi = defineRule({
+    meta: { messages: { banned: '{{ message }}' }, schema: [{ type: 'object' }] },
+    create(context) {
+        const options = (context.options[0] ?? { names: [], message: '' }) as { names: string[]; message: string };
+        const report = (node: ESTree.Node, text: string) =>
+            context.report({
+                node,
+                messageId: 'banned',
+                data: { message: `${text} は使えません。${options.message}` },
+            });
+        return {
+            MemberExpression(node) {
+                const name = keyName(node.property);
+                if (name === undefined || !options.names.includes(name) || !isGlobalChain(node.object)) return;
+                report(node, context.sourceCode.getText(node).replace(/\?\./g, '.'));
+            },
+            // const { fetch } = window; のように、分けて取り出す書き方。
+            VariableDeclarator(node) {
+                if (node.id.type !== 'ObjectPattern' || !node.init || !isGlobalChain(node.init)) return;
+                for (const property of node.id.properties) {
+                    const name = property.type === 'Property' ? keyName(property.key) : undefined;
+                    if (name !== undefined && options.names.includes(name)) {
+                        report(property, `${context.sourceCode.getText(node.init)} から ${name} を取り出す書き方`);
+                    }
+                }
             },
         };
     },
@@ -60,5 +122,9 @@ const noDynamicImport = defineRule({
 // export default は、このファイルが渡す部品。meta.name は、規則の名前の頭（paint/...）になる。
 export default definePlugin({
     meta: { name: 'paint' },
-    rules: { 'no-context-element': noContextElement, 'no-dynamic-import': noDynamicImport },
+    rules: {
+        'no-context-element': noContextElement,
+        'no-dynamic-import': noDynamicImport,
+        'no-global-api': noGlobalApi,
+    },
 });
