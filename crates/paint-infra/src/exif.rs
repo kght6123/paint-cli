@@ -75,7 +75,10 @@ pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
 
     // usize::from(count) は、小さい整数を usize に広げる（情報は失われない）。
     for index in 0..usize::from(count) {
-        let entry = first + 2 + index * 12;
+        let entry = first
+            .checked_add(2)
+            .and_then(|start| start.checked_add(index.checked_mul(12)?))
+            .ok_or_else(|| broken("項目の場所が大きすぎます"))?;
         let tag = tiff
             .short(entry)
             .ok_or_else(|| broken("項目が途中で切れています"))?;
@@ -104,31 +107,29 @@ fn entry_orientation(tiff: &Tiff, entry: usize) -> Result<Orientation, Error> {
 }
 
 // 最初の EXIF の区画（APP1）の、印の後ろ。SOS（画素の本体）か EOI に着くまでの区画を順にたどる。見つからなければ None。
-// 戻り値の Option<&[u8]> は、jpeg の一部を借りたスライス。ライフタイムは省略されていて、引数 jpeg と同じ長さ生きる。
 fn exif_body(jpeg: &[u8]) -> Option<&[u8]> {
-    // get(2..) は先頭の 2 バイト（SOI の印）を飛ばしたスライス。rest を後ろへ進めながら区画をたどる。
     let mut rest = jpeg.get(2..)?;
-    // loop は、break か return まで繰り返す。
     loop {
-        // スライスのパターン。先頭が 0xFF で、続く 3 バイトに名前を付ける。.. は残り全部。形が合わなければ else で抜ける。marker・high・low は借りた値（&u8）。
-        let [0xFF, marker, high, low, ..] = rest else {
+        let marked = without_padding(rest);
+        let [0xFF, marker, high, low, ..] = marked else {
             return None;
         };
-        // 0xD9 は EOI（終わり）、0xDA は SOS（画素の本体の始まり）。そこまで来たら EXIF は無い。
         if matches!(marker, 0xD9 | 0xDA) {
             return None;
         }
-        // *high は、借りた値の中身を取り出す。2 バイトを大きい順で 1 つの数にする。
         let length = usize::from(u16::from_be_bytes([*high, *low]));
-        // 区画の長さは、長さの 2 バイト自身を含む。4..length + 2 で、印と長さの 4 バイトを除いた中身を借りる。
-        let body = rest.get(4..length + 2)?;
-        // 0xE1 は APP1。starts_with は先頭が同じか。XMP も APP1 なので、先頭の印で EXIF だけを選ぶ。
+        let body = marked.get(4..length + 2)?;
         if *marker == 0xE1 && body.starts_with(EXIF_HEADER) {
             return body.get(EXIF_HEADER.len()..);
         }
-        // 次の区画へ進む。rest は let mut なので付け替えられる。
-        rest = rest.get(length + 2..)?;
+        rest = marked.get(length + 2..)?;
     }
+}
+
+// 区画の前の詰め物の 0xFF（FF FF E1 のように続く）を読み飛ばして、印の 0xFF から始まる並びにする。
+fn without_padding(bytes: &[u8]) -> &[u8] {
+    let fills = bytes.iter().take_while(|&&byte| byte == 0xFF).count();
+    bytes.get(fills.saturating_sub(1)..).unwrap_or_default()
 }
 
 // EXIF が壊れているときの誤り（入力の誤り、終了コード2）。
@@ -188,6 +189,34 @@ mod tests {
         );
 
         assert_eq!(orientation(&bytes), Ok(Orientation::Rotate180));
+    }
+
+    #[test]
+    fn 区画の前に詰め物の_ff_があっても向きを読める() {
+        for padding in 1..=3 {
+            let mut bytes = with_exif(exif_body(6, false));
+            // SOI（2 バイト）の直後に、詰め物の 0xFF を足す。
+            for _ in 0..padding {
+                bytes.insert(2, 0xFF);
+            }
+
+            assert_eq!(
+                orientation(&bytes),
+                Ok(Orientation::Rotate90),
+                "{padding} 個"
+            );
+        }
+    }
+
+    #[test]
+    fn 項目の場所が巨大でも落ちずに誤りにする() {
+        // 項目の場所（印 6 + バイト順 2 + 42 の 2 = 10 バイト目から 4 バイト）を最大にする。
+        let mut body = exif_body(6, false);
+        body[10..14].copy_from_slice(&[0xFF; 4]);
+
+        let result = orientation(&with_exif(body));
+
+        assert!(matches!(result, Err(Error::InvalidInput(m)) if m.contains("EXIF")));
     }
 
     #[test]
