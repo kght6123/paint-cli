@@ -183,6 +183,7 @@ fn wake(addr: SocketAddr) {
 
 // 満杯のときの返事。受け付けのスレッドを止めないよう、書く時間は短くする。
 // mut stream: TcpStream は、持ち主ごと受け取り、中身を変える（書く）。関数の最後で捨てられ、接続が閉じる。
+// finish_now は、待たない後始末（http.rs）。受け付けのスレッドは、503 を書いたら、相手が閉じるのを待たずに戻る。
 fn reject_busy(mut stream: TcpStream) {
     let response = Response::error(503, "busy", "接続が多すぎます。少し待ってからもう一度");
     // set_write_timeout は、書く待ち時間を決める。1 秒で書けなければ、受け付けのスレッドを止めずに諦める。
@@ -372,6 +373,7 @@ mod tests {
             .map(|_| TcpStream::connect(("127.0.0.1", running.port)).expect("つながるはず"))
             .collect();
         let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", running.port);
+        // String::new() は空の文字。warm は、受け付けが満杯を数え終わったことを確かめる試し打ち。
         let mut warm = String::new();
         let start = Instant::now();
         while !warm.starts_with("HTTP/1.1 503") && start.elapsed() < Duration::from_secs(5) {
@@ -382,15 +384,18 @@ mod tests {
             .expect("決められるはず");
         open.write_all(request.as_bytes()).expect("送れるはず");
         let mut first = [0_u8; 12];
+        // read_exact は、入れ物がいっぱいになるまで読む。足りなければ失敗（expect で止まる）。
         open.read_exact(&mut first).expect("503 が届くはず");
 
         let started = Instant::now();
         let next = running.send(&request);
+        // elapsed() は、started からの経過の時間（Duration）。
         let waited = started.elapsed();
 
         assert_eq!(&first, b"HTTP/1.1 503");
         assert!(next.starts_with("HTTP/1.1 503"));
         assert!(
+            // Duration どうしは < で比べられる。次の行の {waited:?} は、Debug の形で出す。
             waited < Duration::from_millis(500),
             "待たされた: {waited:?}"
         );

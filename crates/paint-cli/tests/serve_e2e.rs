@@ -467,6 +467,7 @@ fn host_を決める引数は無く_おかしな_allow_host_は引数エラー()
 // 別のサイトからの呼び出しは、見出しの Origin や Sec-Fetch-Site で見分けて 403 にする（EventSource で枠を取られないように、/api/events も）。
 fn 別のサイトからの呼び出しは_403_で本文を返さない() {
     let served = Served::start("origin", &[]);
+    // (道, 足す見出し, 何を確かめるか) の 3 つ組の配列。[型; 7] は、7 個の配列。
     let cases: [(&str, &str, &str); 7] = [
         ("/", "Origin: http://evil.example", "別のサイト"),
         (
@@ -489,12 +490,14 @@ fn 別のサイトからの呼び出しは_403_で本文を返さない() {
         ),
     ];
 
+    // for (a, b, c) in 配列 は、3 つ組をその場で分けて受け取る。format! の {extra} のように、変数の名前をそのまま {} の中に書ける。
     for (path, extra, label) in cases {
         let reply = served.raw(&format!(
             "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}\r\nConnection: close\r\n\r\n",
             served.port
         ));
         assert_eq!(reply.status, 403, "{label}");
+        // assert! の最後の文字は、失敗したときに出す説明。どの場合かが分かる。
         assert!(reply.text().contains("forbidden_origin"), "{label}");
         assert!(
             reply.header("access-control-allow-origin").is_none(),
@@ -508,6 +511,7 @@ fn 別のサイトからの呼び出しは_403_で本文を返さない() {
 fn 同じ出所と許可した名前の_origin_は通る() {
     let served = Served::start("origin-ok", &["--allow-host", "paint.example.ts.net"]);
     let port = served.port;
+    // クロージャ（その場で書く無名関数）を変数に入れる。served を借りて使うので、あとで何度も呼べる。
     let send = |host: &str, extra: &str, method: &str| {
         served
             .raw(&format!(
@@ -516,6 +520,7 @@ fn 同じ出所と許可した名前の_origin_は通る() {
             .status
     };
 
+    // 1 回ごとに、Host・足す見出し・メソッドを変えて送り、状態の数だけを受け取る。
     let own = send(
         &format!("127.0.0.1:{port}"),
         &format!("Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n"),
@@ -543,6 +548,7 @@ fn 同じ出所と許可した名前の_origin_は通る() {
     );
     let post = send(&format!("127.0.0.1:{port}"), "", "POST");
 
+    // [200; 4] は、200 が 4 つ並んだ配列。配列どうしも assert_eq! で比べられる。
     assert_eq!([own, local, named, direct], [200; 4]);
     assert_eq!(wrong, 403);
     assert_eq!(post, 405);
