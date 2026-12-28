@@ -95,14 +95,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      # actions/cache は、SHA で固定している（v6.1.0。gh api で確かめた）。key が同じなら、前回の中身を戻す。cargo は、取り込んだ crate（registry・git）と、ビルドの結果（target）を、Cargo.lock と rust-toolchain.toml が同じなら使い回す。
+      # actions/cache は、SHA で固定している（v6.1.0。gh api で確かめた）。key が同じなら、前回の中身を戻す。cargo は、取り込んだ crate（registry・git）と、ビルドの結果（target）を使い回す。target は、実行のたびに中身が変わるので、key の最後に github.sha（コミットの SHA）を付けて、毎回新しく保存し、restore-keys（key の前の部分が同じ、いちばん新しいもの）で、前回の分を戻す（SHA を付けないと、最初に保存した古い target が、ずっと戻ってしまう）。
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: e2e-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: e2e-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: e2e-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
       - name: web のライブラリを入れる
         working-directory: web
         run: npm ci --ignore-scripts

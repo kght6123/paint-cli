@@ -12,7 +12,13 @@ import { crc32, deflateSync } from 'node:zlib';
 const PAINT = process.env.PAINT_BIN ?? join(import.meta.dirname, '..', '..', 'target', 'debug', 'paint');
 
 // 起動した paint serve の入れ物。url は開く道、run は、同じフォルダで paint を動かして出力を返す関数（...args: string[] は、引数を何個でも受けて配列にする rest 引数）、stop は、止めて一時フォルダを消す関数。
-export type Served = { url: string; run: (...args: string[]) => string; stop: () => void; stderr: () => string };
+export type Served = {
+    url: string;
+    dir: string;
+    run: (...args: string[]) => string;
+    stop: () => Promise<void>;
+    stderr: () => string;
+};
 
 // PNG の 1 ブロックを作る。形は 長さ（4 バイト）・種類（4 文字）・中身・CRC（4 バイト）。Buffer は、バイト（0〜255）の並び。Buffer.concat は、つなぐ。writeUInt32BE(数) は、4 バイトの整数を、大きい桁から書く（Big Endian）。
 function chunk(type: string, data: Buffer): Buffer {
@@ -44,33 +50,48 @@ function solidPng(width: number, height: number, rgba: number[]): Buffer {
     ]);
 }
 
+const ERRORS_LIMIT = 8192;
+
 // 起動の 1 行を読む。new Promise((resolve, reject) => { ... }) は、あとで値が届く約束を、自分で作る書き方。resolve(値) で成功、reject(エラー) で失敗にする。
-// child.stdout?.on('data', ...) は、子の標準出力に文字が届くたびに動く。届いた分を text にためて、改行（\n）まで届いたら、その 1 行を返す（1 回の data に 1 行が丸ごと入るとは限らないため）。paint serve は、起動すると最初の 1 行に JSON（{"port": 番号, ...}）を出す。
+// onData は、子の標準出力に文字が届くたびに動く関数。届いた分を text にためて、改行（\n）まで届いたら、その 1 行を返す（1 回の data に 1 行が丸ごと入るとは限らないため）。返すとき、child.stdout.off('data', onData) で、この関数を外し、resume() で、あとの出力を読み捨てる（読まないと、パイプがいっぱいになって、子が止まる）。paint serve は、起動すると最初の 1 行に JSON（{"port": 番号, ...}）を出す。
 // 起動に失敗して終わったとき（'exit'）は、reject で約束を失敗にする。errors() は、それまでに子が標準エラーに出した文字で、失敗の理由として、エラーに付ける。
 function firstLine(child: ChildProcess, errors: () => string): Promise<string> {
     return new Promise((resolve, reject) => {
         let text = '';
-        child.stdout?.on('data', (data) => {
+        const onData = (data: Buffer) => {
             text += String(data);
-            if (text.includes('\n')) resolve(text.split('\n')[0] ?? '');
-        });
+            if (!text.includes('\n')) return;
+            child.stdout?.off('data', onData);
+            child.stdout?.resume();
+            resolve(text.split('\n')[0] ?? '');
+        };
+        child.stdout?.on('data', onData);
         child.once('error', reject);
         child.once('exit', () => reject(new Error(`paint serve が、起動の 1 行を出す前に終わりました\n${errors()}`)));
     });
 }
 
+async function terminate(child: ChildProcess | undefined): Promise<void> {
+    if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+    child.kill();
+    await exited;
+    clearTimeout(timer);
+}
+
 // 準備の順番: 一時フォルダを作る → 単色の PNG を書く → paint init → 範囲 r1（多角形、ぼかしなし）→ チェックポイント「下描き」→ paint serve --port 0（0 は、OS が空きポートを選ぶ）を起動。
-// stdio: ['ignore', 'pipe', 'pipe'] は、標準入力を使わず、標準出力と標準エラーを読めるようにつなぐ（標準エラーは、失敗したときの理由に使う）。
-// 途中で失敗したときは、try { ... } catch (error) { ... } の catch で、子を止め、一時フォルダを消してから、throw error で、同じエラーを投げ直す（片付けが残らない）。child?.kill() の ?. は、子がまだ無ければ何もしない。
-// JSON.parse(...) as { port: number } は、読んだ JSON を、port を持つ型として扱う（as は型の言い換え。paint serve の出力の形は、Rust 側のテストで確かめてある）。stop は、子を止め（kill）、一時フォルダを消す（force は無くても失敗にしない、recursive は中も全部）。stderr は、子がこれまでに標準エラーに出した文字。
+// stdio: ['ignore', 'pipe', 'pipe'] は、標準入力を使わず、標準出力と標準エラーを読めるようにつなぐ（標準エラーは、失敗したときの理由に使う。errors は、後ろの ERRORS_LIMIT 文字だけ残す: slice(-n) は、後ろから n 文字）。
+// 途中で失敗したときは、try { ... } catch (error) { ... } の catch で、子を止め、終わるのを待ってから一時フォルダを消し、throw error で、同じエラーを投げ直す（片付けが残らない）。子が終わる前にフォルダを消すと、子がまだ書いている途中で消えるので、待つ。
+// JSON.parse(...) as { port: number } は、読んだ JSON を、port を持つ型として扱う（as は型の言い換え。paint serve の出力の形は、Rust 側のテストで確かめてある）。stop は、子を止め（terminate）、一時フォルダを消す（force は無くても失敗にしない、recursive は中も全部）。stderr は、子がこれまでに標準エラーに出した文字。
 /** 空のフォルダに、青い 64×40 の絵を init し、範囲 r1 とチェックポイント「下描き」を作ってから、本物の paint serve を空きポートで起動する */
 export async function startServe(): Promise<Served> {
     const dir = mkdtempSync(join(tmpdir(), 'paint-e2e-'));
     const run = (...args: string[]) => execFileSync(PAINT, args, { cwd: dir, encoding: 'utf8' });
-    const errors: string[] = [];
+    let errors = '';
     let child: ChildProcess | undefined;
-    const stop = () => {
-        child?.kill();
+    const stop = async () => {
+        await terminate(child);
         rmSync(dir, { force: true, recursive: true });
     };
 
@@ -80,12 +101,12 @@ export async function startServe(): Promise<Served> {
         run('region', 'add', '--polygon', '8,8 40,8 40,30 8,30', '--feather', '0');
         run('checkpoint', '下描き');
         child = spawn(PAINT, ['serve', '--port', '0'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-        child.stderr?.on('data', (data) => errors.push(String(data)));
-        const { port } = JSON.parse(await firstLine(child, () => errors.join(''))) as { port: number };
+        child.stderr?.on('data', (data) => (errors = `${errors}${data}`.slice(-ERRORS_LIMIT)));
+        const { port } = JSON.parse(await firstLine(child, () => errors)) as { port: number };
 
-        return { url: `http://127.0.0.1:${port}/`, run, stop, stderr: () => errors.join('') };
+        return { url: `http://127.0.0.1:${port}/`, dir, run, stop, stderr: () => errors };
     } catch (error) {
-        stop();
+        await stop();
         throw error;
     }
 }

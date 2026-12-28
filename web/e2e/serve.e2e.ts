@@ -1,4 +1,5 @@
 // playwright は、本物のブラウザを動かすライブラリ（Storybook のテストと同じ版）。chromium.launch() は、Chromium を、画面を出さずに起動する。Browser と Page は、ブラウザと、開いたタブの型。
+import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import type { Browser, Locator, Page } from 'playwright';
 // vitest の beforeAll / afterAll は、全テストの前・後に 1 回、afterEach は、各テストのあとに動く。test は 1 つのテスト（名前は日本語）、expect は「こうなるはず」の確かめ。
@@ -27,7 +28,7 @@ afterAll(async () => {
 afterEach(async ({ task }) => {
     if (task.result?.state === 'fail') process.stderr.write(`${served?.stderr() ?? ''}\n`);
     await Promise.all(pages.splice(0).map((page) => page.close()));
-    served?.stop();
+    await served?.stop();
     served = undefined;
 });
 
@@ -156,4 +157,13 @@ test('変更範囲が出る: paint fill で変えてチェックポイントを�
     [8, 8, 32, 22].forEach((expected, index) =>
         expect(Math.abs((pixels[index] ?? 0) - expected)).toBeLessThanOrEqual(1),
     );
+});
+
+test('後片付け: 止めると、paint serve が終わり、一時フォルダも消える', async () => {
+    const running = await startServe();
+
+    await running.stop();
+
+    expect(existsSync(running.dir)).toBe(false);
+    await expect(fetch(running.url)).rejects.toThrow('fetch failed');
 });
