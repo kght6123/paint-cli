@@ -15,6 +15,7 @@ const ROOT = join(import.meta.dirname, '..');
 const VIOLATIONS = 'tests/violations';
 const IMPORTS = 'eslint(no-restricted-imports)';
 // 止まるはずの規則の名前と、エラー文（message か help）に入るはずの文字。名前だけでなく文字も見て、狙った規則で止まったことを確かめる。
+// [code: string, text: string] は、名前つきのタプル（長さが決まった配列）。
 type Expected = [code: string, text: string];
 const API = 'API を呼んでよいのは pages だけ';
 const BANNED_REACT = '使う関数の名前を書いて読み込んで';
@@ -108,6 +109,8 @@ function errorsOf(file: string): Diagnostic[] {
 }
 
 // 表に無いファイルは「react から名前を1つ読み込む」見本。読み込む名前が、エラー文に入るはず。
+// 正規表現 /.../.exec(文) は、合った所を返す（無ければ null）。`?.` は、null でなければ中身を読む。
+// \w+ は、英数字の並び。(...) で囲んだ所が、[1] に入る。
 function expectedOf(file: string): Expected {
     const named = /import \{ (\w+) \} from 'react'/.exec(readFileSync(join(ROOT, VIOLATIONS, file), 'utf8'));
     return CASES[file] ?? [IMPORTS, named?.[1] ?? file];
@@ -117,6 +120,7 @@ describe('わざと違反したファイルは、全部赤になる', () => {
     test.each(badFiles)('%s は、決めた規則と、決めたエラー文で止まる', (file) => {
         const [code, text] = expectedOf(file);
         const hits = errorsOf(file).filter((d) => d.code === code);
+        // 同じ規則の指摘の message と help をつなぎ、その中に text が入っているかを見る。
         expect(hits.map((d) => `${d.message} ${d.help ?? ''}`).join('\n')).toContain(text);
     });
 

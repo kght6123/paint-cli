@@ -66,6 +66,7 @@ const LAYERS = ['atoms', 'molecules', 'organisms', 'templates', 'pages'] as cons
 type Layer = (typeof LAYERS)[number];
 
 // フォルダの index 読み込み（'../molecules'）も止めるため、フォルダ自体と、その下の両方を書く。
+// group に 2 つ書くと、どちらかに合えば止まる。'**/名前' は、フォルダ自体（'../molecules' の index 読み込み）、'**/名前/**' は、その下のファイル。
 function folderPattern(name: string, message: string): RestrictedPattern {
     return { group: [`**/${name}`, `**/${name}/**`], message };
 }
@@ -79,6 +80,7 @@ const API_PATTERN: RestrictedPattern = {
 const API_NAMES = ['fetch', 'XMLHttpRequest', 'EventSource', 'WebSocket'];
 const API_GLOBALS = API_NAMES.map((name) => ({ name, message: API_PATTERN.message }));
 // window.fetch のようなメンバーの書き方も止める。
+// ['window', ...].flatMap(...) は、object ごとに作った配列を、1 本につなぐ。no-restricted-properties は、object.property の書き方を止める。
 const API_PROPERTIES = ['window', 'globalThis', 'self'].flatMap((object) =>
     API_NAMES.map((property) => ({ object, property, message: API_PATTERN.message })),
 );
@@ -106,6 +108,7 @@ function upperPatterns(layer: Layer): RestrictedPattern[] {
 // 止めてくれないのは、importNames つきの path（import('react') は、どの名前を使うか分からない）と、require('...')。
 // その 2 つを paint/no-dynamic-import で止める。
 function importRule(patterns: RestrictedPattern[]): DummyRuleMap {
+    // new Set(配列) は、重複を取り除く。[...集合] で、配列に戻す。path.importNames は、あれば真（無ければ undefined で偽）。
     const modules = [...new Set(REACT_PATHS.filter((path) => path.importNames).map((path) => path.name))];
     return {
         'no-restricted-imports': ['error', { paths: RESTRICTED_PATHS, patterns }],

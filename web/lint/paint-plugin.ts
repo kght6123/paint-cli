@@ -29,21 +29,25 @@ const noContextElement = defineRule({
     },
 });
 
-// export default は、このファイルが渡す部品。meta.name は、規則の名前の頭（paint/...）になる。
 // import('react') と require('...') を止める。no-restricted-imports は、importNames つきの path の動的な読み込みと、require を見ない。
 // options は { modules: 止める読み込み先 }。ほかの動的な読み込み（段・API）は、no-restricted-imports が止める。
 const noDynamicImport = defineRule({
+    // schema は、規則が受け取る設定（options）の形。書かないと、設定を渡したときにエラーになる。
     meta: { messages: { banned: '{{ message }}' }, schema: [{ type: 'object' }] },
     create(context) {
+        // context.options[0] は、vite.config の ['error', { ... }] の { ... }。?? は、無ければ右の値を使う。as は、型をこう見なす書き方。
         const options = (context.options[0] ?? { modules: [] }) as { modules: string[] };
         return {
+            // ImportExpression は、import('react') のような、関数のように呼ぶ import。
             ImportExpression(node) {
+                // Literal は、'react' のような書いた文字そのもの。変数（import(x)）は、中身が分からないので見ない。
                 const source = node.source;
                 if (source.type !== 'Literal' || typeof source.value !== 'string') return;
                 if (!options.modules.includes(source.value)) return;
                 const message = `${source.value} は動的な読み込みでも使えません。名前を指定した import { ... } from で読み込んでください。`;
                 context.report({ node, messageId: 'banned', data: { message } });
             },
+            // CallExpression は、名前(...) の形の呼び出し。callee が呼ぶ側の名前。
             CallExpression(node) {
                 if (node.callee.type !== 'Identifier' || node.callee.name !== 'require') return;
                 const message = 'require は使えません。import で読み込んでください。';
@@ -53,6 +57,7 @@ const noDynamicImport = defineRule({
     },
 });
 
+// export default は、このファイルが渡す部品。meta.name は、規則の名前の頭（paint/...）になる。
 export default definePlugin({
     meta: { name: 'paint' },
     rules: { 'no-context-element': noContextElement, 'no-dynamic-import': noDynamicImport },

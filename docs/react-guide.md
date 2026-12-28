@@ -11,6 +11,7 @@
 5. **web/src/main.tsx:** 画面の入口。JSX、部品（大文字で始まる関数）、`className` と Tailwind のクラス、`createRoot`、`StrictMode`、`throw`。
 6. **web/index.html、web/src/styles.css:** HTML の骨組みと、Tailwind v4 の `@import 'tailwindcss'`、`@theme`（独自の色）。
 7. **web/tests/lint-violations.test.ts:** 違反ファイルが全部赤になるかを確かめるテスト。`describe` / `test` / `expect`、`test.each`、`spawnSync`、`Record<K, V>`、`??`、`flatMap`、正規表現。
+8. **（修正 1 回目）web/lint/rules.ts と paint-plugin.ts の足した部分:** フォルダ自体の読み込み（`'../molecules'`）を止める `folderPattern`、`window.fetch` を止める `no-restricted-properties`（`flatMap`）、`import('react')` と `require` を止める自作ルール（`ImportExpression`、`CallExpression`、`schema` と `options`、`as` で型を見なす）。テストは `[code, text]` のタプルの表で、エラー文まで照合する（`?.`、`exec`）。
 
 ## よく出てくる記号
 
@@ -32,6 +33,11 @@
 
 DB を触るコードは、この PR にはありません。
 
+## 仕様として決めたこと
+- **同じ段どうしの読み込みは止めない。** `./Other` も `../atoms/Other`（atoms の中から）も通る。`no-restricted-imports` のパターンでは、`./Other` と `../atoms/Other` を見分けられず、片方だけ止めると書き方で結果が変わってしまうため、そろえた。止めるのは「自分より上の段」だけ（`web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx`）。
+- **`import()` は、Oxlint の `no-restricted-imports` が段・API・名前を指定しない path を止める。** `importNames` つきの path（`react`、`react-dom`）の `import('react')` と、`require` だけは自作ルール `paint/no-dynamic-import` で止める。
+- **環境変数 `PAINT_LINT_VIOLATIONS=1` は、違反ファイルのテストだけが付ける。** 付けたまま `vp check` を動かすと、型の検査が切れて型の誤りを見逃す（確認済み）。`check.sh` と CI では付けない。
+
 ## JSON と、わざと違反したファイル
 - `web/package.json`、`web/tsconfig.json`、`web/package-lock.json` は JSON でコメントを書けないので、説明を付けていません。`package.json` の `overrides` は、`vite` を Vite Plus が作った版に差し替える設定（`npm:...@版`）です。`tsconfig.json` の `strict: true` は型の検査を厳しくする設定、`allowJs: false` は JS のファイルを読ませない設定です。
-- `web/tests/violations/` の約 60 個のファイルは、禁止の書き方をわざと 1 つずつ書いた見本です。説明は付けていません（1 ファイル 3 行ほどで、`ok/` の下は通ってよい見本）。普段の `vp check` では検査されず、`web/tests/lint-violations.test.ts` だけが読みます。
+- `web/tests/violations/` の87 個のファイルは、禁止の書き方をわざと 1 つずつ書いた見本です。説明は付けていません（1 ファイル 3 行ほどで、`ok/` の下は通ってよい見本）。普段の `vp check` では検査されず、`web/tests/lint-violations.test.ts` だけが読みます。
