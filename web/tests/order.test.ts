@@ -79,6 +79,7 @@ describe('いろいろな書き方の部品も、順番を見る', () => {
         expect(found(direct)).toHaveLength(1);
     });
 
+    // memo(forwardRef(() => ...)) は、包みの中がまた包み。中の関数の本体まで、順番を見る。
     test('memo(forwardRef(...)) のように二重に包んだ部品も見る', () => {
         const double = `export const Counter = memo(forwardRef(() => {\n${VALUE}${HOOK}${RETURN}}));\n`;
         const direct = `export default React.memo(forwardRef(function () {\n${VALUE}${HOOK}${RETURN}}));\n`;

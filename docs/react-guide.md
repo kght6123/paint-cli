@@ -18,6 +18,7 @@
 12. **（その2）web/checks/component-order.mts:** 部品の中の順番と `let x;` の禁止。`import ts from 'typescript'`（構文木）、`as const`、`type` と `readonly`、ユニオン型（`A | undefined`）、型ガード（`ts.isXxx`）、`?.`、`let`、`slice` / `findIndex` / `forEach`、ビット演算 `&`、`void 式`。
 13. **（その2）web/check.sh、web/tests/tree.ts、checks.test.ts、order.test.ts、pipeline.test.ts:** 段ごとの入口（bash の `case`、配列、`"${command[@]}"`）と、わざと違反した木を一時フォルダに作って検査するテスト。`afterEach`、`Record`、`test.each`、`spawnSync`、`matchAll`。
 14. **（その2・修正 1 回目）web/checks/files.mts、no-js.mts、no-suppress.mts、stories.mts、component-order.mts の足した部分:** 除外するフォルダの絞り込み（`SKIPPED_ANYWHERE` と `SKIPPED_AT_TOP`）、正規表現の `i`（大文字小文字を区別しない）、シンボリックリンクを名前だけ見る（`isSymbolicLink`）、ストーリーの中身の確認（`(?!default\b)` は「あとが default ではない」）、1 つの文に並ぶ宣言（`some`）、`export default` と `memo(...)` で包んだ部品（`ts.isExportAssignment`、`unwrap`）。テストは `symlinkSync` でリンクを作る。
+15. **（その2・修正 2 回目）web/checks/component-order.mts、stories.mts、no-suppress.mts の足した部分:** `unwrap` が自分を呼んで、`memo(forwardRef(...))` の二重の包みをほどく（再帰）。ストーリーの名前つき export は、`(const|let|function|async\s+function|class)` の正規表現で、値の export だけを数える（`export type`・`export {}`・`export * from` は数えない）。`.TS`・`.Tsx` のような大文字の拡張子は、正規表現の `i` で見る。
 
 ## よく出てくる記号
 
@@ -51,9 +52,9 @@ DB を触るコードは、この PR にはありません。
 - **環境変数 `PAINT_LINT_VIOLATIONS=1` は、違反ファイルのテストだけが付ける。** 付けたまま `vp check` を動かすと、型の検査が切れて型の誤りを見逃す（確認済み）。`check.sh` と CI では付けない。
 
 ## 自作の検査（その2）で決めたこと
-- **ストーリーが要る部品:** `web/src/components/{atoms,molecules,organisms,templates}/` と `web/src/pages/` の `.tsx`。`.stories.tsx`・`.test.tsx`・`web/tests/` の中は要らない（`web/src/components/atoms/tests/` のような、ほかの場所の `tests/` は、ふつうのフォルダとして見る）。`hooks/` と `main.tsx` も要らない。ストーリーの中身は、`export default` と、名前つきの `export` が 1 つ以上要る（空のファイルは赤）。
-- **文字検索の対象:** リポジトリ全体の `.ts .tsx .mts .cts`。`web/tests/violations/`（わざと違反した見本）だけ見ない。止める文字は `oxlint-disable`・`eslint-disable`・`@ts-ignore`・`@ts-nocheck`・`@ts-expect-error`。JS のファイルの拡張子は、大文字小文字を区別せず（`.JS` も）、名前が JS のシンボリックリンクも見つける。`node_modules` と `.git` はどこでも、`target` と `dist` はリポジトリの一番上と `web/` の直下だけ見ない。自作の検査のソースは、止める文字を2つに割って書き、自分を見つけないようにしている。
-- **部品の順番の検査（最小）:** 大文字で始まる関数で、中に JSX があるものを部品とみなす（`function`・`const 名前 = 関数`・`export default` の無名の関数・`memo(...)`／`forwardRef(...)` で包んだもの）。1 つの文に宣言が並ぶ `const a = 1, b = useX();` も、どれかがフックならフックとして見る。本体の `const` と `function` を「フックの呼び出し → ほかの値 → 関数」に分け、後ろの種類のあとに前の種類が来たら赤。`return` より後ろの文も赤。`let x;`（値なしの let）は、`web/` の `src`・`lint`・`checks` の全部の `.ts .tsx .mts` で赤。
+- **ストーリーが要る部品:** `web/src/components/{atoms,molecules,organisms,templates}/` と `web/src/pages/` の `.tsx`。`.stories.tsx`・`.test.tsx`・`web/tests/` の中は要らない（`web/src/components/atoms/tests/` のような、ほかの場所の `tests/` は、ふつうのフォルダとして見る）。`hooks/` と `main.tsx` も要らない。ストーリーの中身は、`export default` と、名前つきの値の `export`（`const`・`let`・`function`・`class`）が 1 つ以上要る（空のファイルは赤。`export type`・`export {}`・`export * from` は数えない）。
+- **文字検索の対象:** リポジトリ全体の `.ts .tsx .mts .cts`。`web/tests/violations/`（わざと違反した見本）だけ見ない。止める文字は `oxlint-disable`・`eslint-disable`・`@ts-ignore`・`@ts-nocheck`・`@ts-expect-error`。JS のファイルの拡張子と、検査する `.ts` などの拡張子は、大文字小文字を区別せず（`.JS`・`.Tsx` も）、名前が JS のシンボリックリンクも見つける。`node_modules` と `.git` はどこでも、`target` と `dist` はリポジトリの一番上と `web/` の直下だけ見ない。自作の検査のソースは、止める文字を2つに割って書き、自分を見つけないようにしている。
+- **部品の順番の検査（最小）:** 大文字で始まる関数で、中に JSX があるものを部品とみなす（`function`・`const 名前 = 関数`・`export default` の無名の関数・`memo(...)`／`forwardRef(...)` で包んだもの。二重の包みも）。1 つの文に宣言が並ぶ `const a = 1, b = useX();` も、どれかがフックならフックとして見る。本体の `const` と `function` を「フックの呼び出し → ほかの値 → 関数」に分け、後ろの種類のあとに前の種類が来たら赤。`return` より後ろの文も赤。`let x;`（値なしの let）は、`web/` の `src`・`lint`・`checks` の全部の `.ts .tsx .mts` で赤。
 - **`./check.sh` の web の段:** `web/check.sh <fmt|lint|own|unit>` を、書式・静的解析・自作チェック・ユニットの各段で呼ぶ。Node の準備が無ければ、警告して飛ばさず失敗にする。
 
 ## JSON と、わざと違反したファイル

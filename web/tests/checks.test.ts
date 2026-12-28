@@ -67,6 +67,7 @@ describe('検査を黙らせるコメントは赤', () => {
         expect(checkNoSuppress(root)).toHaveLength(1);
     });
 
+    // 拡張子が大文字でも（.TS・.Tsx・.MTS）、正規表現の i で見つかる。
     test.each(['web/src/a.TS', 'web/src/b.Tsx', 'web/src/c.MTS'])(
         '%s のように大文字が混じっていても、見つける',
         (path) => {
@@ -158,6 +159,7 @@ describe('ストーリーの中身が足りなければ赤', () => {
         expect(checkStories(root)).toEqual([]);
     });
 
+    // 部品が Button.Tsx でも、ストーリーの名前は Button.stories.tsx（小文字）で求める。
     test('部品の拡張子が大文字でも、ストーリーを求める', () => {
         const found = checkStories(makeTree({ [`${LAYERS[0]}/Button.Tsx`]: 'x\n' }));
         expect(found).toHaveLength(1);
