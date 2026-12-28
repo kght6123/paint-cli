@@ -8,4 +8,6 @@ version.workspace = true
 workspace = true
 
 [dependencies]
+httparse.workspace = true
 paint-usecase.workspace = true
+serde_json.workspace = true
