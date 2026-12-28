@@ -1,4 +1,6 @@
 // CompareOption は選択肢の型（hooks/wipe.ts）。organisms は、molecules（CheckpointSelect）と、同じ段の WipeStage を読める。
+// ReactNode は、JSX の中に置けるもの全部の型。
+import type { ReactNode } from 'react';
 import { canvasOf, type Size } from '../../hooks/stage.ts';
 import type { CompareOption } from '../../hooks/wipe.ts';
 import { CheckpointSelect } from '../molecules/CheckpointSelect.tsx';
@@ -19,12 +21,15 @@ type Props = {
     onBefore: (id: string) => void;
     onAfter: (id: string) => void;
     onRatio: (ratio: number) => void;
+    // overlay は絵の上に重ねる枠（WipeStage に渡す）、note は絵の下に出す説明。どちらも書かなくてもよい。
+    overlay?: ReactNode;
+    note?: ReactNode;
 };
 
 /** 2 つのチェックポイントを選んで、ワイプで比べる画面 */
-// { options, before, after, onBefore, onAfter, ...stage } は、受け取った props から名前を取り出し、残り全部（...stage）を stage にまとめる（分割代入の rest）。残りは、そのまま WipeStage に {...stage} で渡す。
+// { options, before, after, onBefore, onAfter, note = null, ...stage } は、受け取った props から名前を取り出し、残り全部（...stage）を stage にまとめる（分割代入の rest）。残りは、そのまま WipeStage に {...stage} で渡す。
 // <section> は、まとまりを表す要素。h-full は高さいっぱい、gap-3 は子の隙間、p-6 は余白、flex gap-4 は選ぶ欄を横に並べる。text-center は文字を中央に。{stage.beforeLabel} ・ ... は、{ } の中の値が文字として出る。
-export function ComparePanel({ options, before, after, onBefore, onAfter, ...stage }: Props) {
+export function ComparePanel({ options, before, after, onBefore, onAfter, note = null, ...stage }: Props) {
     // 下に出す大きさは、2 枚を重ねる台紙の大きさ（canvasOf。幅も高さも大きいほう）。
     const canvas = canvasOf(stage.beforeSize, stage.afterSize);
 
@@ -38,6 +43,7 @@ export function ComparePanel({ options, before, after, onBefore, onAfter, ...sta
             <p className="text-center text-sm text-mute">
                 {stage.beforeLabel} ・ {stage.afterLabel} ・ {canvas.width}×{canvas.height}
             </p>
+            {note}
         </section>
     );
 }

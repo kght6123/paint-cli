@@ -1,4 +1,6 @@
 // useWipeDrag は、つまみの操作（hooks/useWipeDrag.ts）。organisms は、下の段の molecules（Stage）と hooks を読める。
+// ReactNode は、JSX の中に置けるもの全部の型（ViewerLayout.tsx で説明済み）。
+import type { ReactNode } from 'react';
 import type { Size } from '../../hooks/stage.ts';
 import { canvasOf, layerStyle } from '../../hooks/stage.ts';
 import { useWipeDrag } from '../../hooks/useWipeDrag.ts';
@@ -15,6 +17,8 @@ type Props = {
     afterSize: Size;
     ratio: number;
     onRatio: (ratio: number) => void;
+    // overlay は、絵の上に重ねるもの（変更範囲の枠など）。書かなくてもよい（?）。
+    overlay?: ReactNode;
 };
 
 // 2 枚の絵に共通のクラス。pointer-events-none は、マウスや指の操作を受けない（下のつまみが受ける）、absolute は、舞台の中に重ねる（位置と大きさは style の layerStyle が決める）、max-w-none は、幅を親の幅までに抑える決まりを外す、select-none は、文字や絵を選択できなくする。
@@ -28,6 +32,7 @@ const HANDLE =
 // つまみは role="slider"（スライダーとして読み上げる）。aria-valuemin・aria-valuemax・aria-valuenow は、最小・最大・いまの値（0 から 100 の %）。aria-valuetext は、読み上げる文（数字だけでは何の % か分からないため）。Math.round は四捨五入。tabIndex={0} は、キーで選べるようにする。
 // {...drag} は、drag の中身（onPointerDown など）を全部、属性として渡す（スプレッド）。left は境目の位置（%）。中の <div> は、つまみの真ん中の細い線（mx-auto は左右の余白を自動 = 中央、w-0.5 は幅 2px、bg-white は白、shadow は影）。
 /** 前の絵（左）と後ろの絵（右）を境目で重ねる。境目は、つまみのドラッグか矢印キーで動かす */
+// overlay = null は、渡されなかったときの既定値。{overlay} で、後ろの絵と前の絵の上、つまみの下に置く（つまみが操作を受けられるよう、枠は操作を受けない）。
 export function WipeStage({
     beforeSrc,
     afterSrc,
@@ -37,6 +42,7 @@ export function WipeStage({
     afterSize,
     ratio,
     onRatio,
+    overlay = null,
 }: Props) {
     const drag = useWipeDrag(ratio, onRatio);
     const canvas = canvasOf(beforeSize, afterSize);
@@ -50,6 +56,7 @@ export function WipeStage({
             >
                 <img src={beforeSrc} alt={beforeLabel} className={IMAGE} style={layerStyle(beforeSize, canvas)} />
             </div>
+            {overlay}
             <div
                 role="slider"
                 aria-label="前後の境目"

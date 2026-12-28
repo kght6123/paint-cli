@@ -123,6 +123,6 @@ function parseJson(text: string): unknown {
 
 // value is Record<string, unknown> は「型の述語」。true を返したとき、呼んだ側で value を Record<string, unknown>（文字の名前から値を引くオブジェクト）として扱ってよい、とコンパイラに伝える。
 // !== null が要るのは、typeof null が 'object' になるため。
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
 }

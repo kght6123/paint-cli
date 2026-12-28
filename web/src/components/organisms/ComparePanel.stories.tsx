@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
+import { BboxFrame } from '../atoms/BboxFrame.tsx';
 import { compareOptions } from '../../hooks/wipe.ts';
 import { SAMPLE_CHECKPOINTS, sampleImage } from '../../samples/sample.ts';
 import { ComparePanel } from './ComparePanel.tsx';
@@ -58,5 +59,20 @@ export const Pick: Story = {
 
         await userEvent.selectOptions(canvas.getByRole('combobox', { name: '後ろ' }), 'cp-0003');
         await expect(args.onAfter).toHaveBeenCalledWith('cp-0003');
+    },
+};
+
+// args の overlay と note に、見本の枠と説明を渡す。<BboxFrame bbox={{ x: 8, ... }} /> の {{ }} は、外が「式」、内が「オブジェクト」。getByText('変更 10 画素') は、その文字の要素。
+export const WithDiff: Story = {
+    name: '枠と説明を渡すと、重ねた絵の上と下に出す',
+    args: {
+        overlay: <BboxFrame bbox={{ x: 8, y: 10, w: 32, h: 20 }} canvas={{ width: 320, height: 200 }} />,
+        note: <p>変更 10 画素</p>,
+    },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+
+        await expect(canvas.getByRole('img', { name: '変更範囲' })).toBeVisible();
+        await expect(canvas.getByText('変更 10 画素')).toBeVisible();
     },
 };

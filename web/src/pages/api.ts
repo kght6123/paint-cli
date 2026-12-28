@@ -1,4 +1,8 @@
 // pages は、API を呼んでよい唯一の段（atoms〜templates は fetch も API のファイルの読み込みも禁止）。parseProject は、答えの形を確かめる関数（hooks/viewer.ts）。
+// parseDiff は、API の答えの形を確かめる関数（hooks/diff.ts）。DiffInfo は、その型。
+import { parseDiff } from '../hooks/diff.ts';
+import type { DiffInfo } from '../hooks/diff.ts';
+import { httpError } from '../hooks/diffLoader.ts';
 import { parseProject } from '../hooks/viewer.ts';
 import type { ProjectInfo } from '../hooks/viewer.ts';
 
@@ -14,4 +18,15 @@ export async function fetchProject(): Promise<ProjectInfo> {
     if (project === undefined) throw new Error('プロジェクトの形が想定と違います');
 
     return project;
+}
+
+// fetch(`...${式}...`) は、テンプレート文字列で道を作る。encodeURIComponent は、記号を %XX にして、URL に入れても壊れない文字にする。ほかは fetchProject と同じ形（response.ok、throw new Error、await response.json()）。
+/** GET /api/diff?from=&to= を読む。2 つのチェックポイントを比べた結果（変更範囲 bbox など）。失敗や形の違いは、メッセージつきの例外にする */
+export async function fetchDiff(from: string, to: string): Promise<DiffInfo> {
+    const response = await fetch(`/api/diff?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    if (!response.ok) throw httpError(`変更範囲を読み込めませんでした（${response.status}）`, response.status);
+    const diff = parseDiff(await response.json());
+    if (diff === undefined) throw httpError('変更範囲の形が想定と違います', response.status);
+
+    return diff;
 }

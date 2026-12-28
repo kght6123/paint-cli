@@ -3,11 +3,16 @@ import { Suspense, use, useDeferredValue, useReducer, useSyncExternalStore } fro
 // Dispatch<操作の型> は、useReducer が返す dispatch 関数の型。
 import type { Dispatch } from 'react';
 // pages は、下の段（organisms・templates）を全部読める。
+// BboxFrame は atom（変更範囲の枠）。describeDiff は、比べた結果の説明の文字（hooks/diff.ts）。useDiff は、比べた結果を読むフック（hooks/diffLoader.ts）。
+import { BboxFrame } from '../components/atoms/BboxFrame.tsx';
 import { Button } from '../components/atoms/Button.tsx';
 import { Canvas } from '../components/organisms/Canvas.tsx';
 import { ComparePanel } from '../components/organisms/ComparePanel.tsx';
 import { History } from '../components/organisms/History.tsx';
 import { ViewerLayout } from '../components/templates/ViewerLayout.tsx';
+import { describeDiff } from '../hooks/diff.ts';
+import { useDiff } from '../hooks/diffLoader.ts';
+import type { DiffLoader } from '../hooks/diffLoader.ts';
 import type { EventStatus } from '../hooks/eventLog.ts';
 import type { ProjectLoader } from '../hooks/projectLoader.ts';
 import { useEventSource } from '../hooks/useEventSource.ts';
@@ -24,6 +29,8 @@ const STATUS_LABELS: Record<EventStatus, string> = { connecting: '接続中', op
 type Props = {
     store: EventSourceStore;
     loader: ProjectLoader;
+    // diffs は、比べた結果の入れ物（main.tsx で作る）。
+    diffs: DiffLoader;
     resolveImage?: (selected: string, revision: number) => string;
 };
 
@@ -32,11 +39,51 @@ type WipeViewProps = {
     project: ProjectInfo;
     wipe: WipeState;
     dispatch: Dispatch<WipeAction>;
+    diffs: DiffLoader;
     resolveImage: (selected: string, revision: number) => string;
 };
 
+// 枠・説明の部品が受け取る値。from と to は、比べる 2 つのチェックポイントの id。
+type DiffProps = { diffs: DiffLoader; from: string; to: string };
+
+// 説明の文字のクラス。text-center は中央揃え、text-sm は小さめの文字、text-mute は控えめな色。
+const NOTE = 'text-center text-sm text-mute';
+
+// 比べた結果の枠。届くまで・差が無い（bbox が null）とき・読み込みに失敗したときは、何も出さない。
+// result?.kind は、result が undefined（まだ届いていない）なら undefined、あれば kind（?. は viewer.ts で説明済み）。条件 ? <A /> : null は、条件が真なら A、偽なら何も出さない（null）。
+function DiffFrame({ diffs, from, to }: DiffProps) {
+    const result = useDiff(diffs, from, to);
+
+    return result?.kind === 'ok' && result.diff.bbox !== null ? (
+        <BboxFrame bbox={result.diff.bbox} canvas={result.diff.canvas} />
+    ) : null;
+}
+
+// 比べた結果の説明（変更なし、変更の数など）。届くまでは「比べています」、失敗したときは、その理由。
+// 入れ子の 条件 ? A : 条件 ? B : C は、上から順に調べる。届いていなければ「比べています」、成功なら describeDiff の文字、失敗ならその理由。
+function DiffNote({ diffs, from, to }: DiffProps) {
+    const result = useDiff(diffs, from, to);
+    const text =
+        result === undefined ? '比べています' : result.kind === 'ok' ? describeDiff(result.diff) : result.message;
+
+    return <p className={NOTE}>{text}</p>;
+}
+
+// 枠と説明を作る。/api/diff はチェックポイントの id だけを受けるので、現在との比較では、読まずに、そのことを伝える。
+// 早めの return で、現在との比較のときを先に返す。返すのは { overlay, note } のオブジェクトで、WipeView が {...diffParts(...)} と、ComparePanel の props に広げて渡す。<DiffFrame diffs={diffs} from={from} to={to} /> は、部品を置く。
+function diffParts({ diffs, from, to }: DiffProps) {
+    if (from === CURRENT || to === CURRENT) {
+        return { overlay: null, note: <p className={NOTE}>現在との比較では、変更範囲を出せません</p> };
+    }
+
+    return {
+        overlay: <DiffFrame diffs={diffs} from={from} to={to} />,
+        note: <DiffNote diffs={diffs} from={from} to={to} />,
+    };
+}
+
 // ワイプで比べる画面。前を選んでいなければ、いちばん新しいチェックポイント（無ければ現在）。選んだ id から、絵の道・名前・大きさを作って ComparePanel に渡す。
-function WipeView({ project, wipe, dispatch, resolveImage }: WipeViewProps) {
+function WipeView({ project, wipe, dispatch, diffs, resolveImage }: WipeViewProps) {
     // chooseCompare は、選んだ id が履歴にあるか確かめ、消えていたら外して、前は最新のチェックポイント、後ろは現在に戻す。
     const { before, after } = chooseCompare(wipe, project.checkpoints);
     const options = compareOptions(project.checkpoints);
@@ -55,6 +102,8 @@ function WipeView({ project, wipe, dispatch, resolveImage }: WipeViewProps) {
             beforeSize={pictureSize(project, before)}
             afterSize={pictureSize(project, after)}
             ratio={wipe.ratio}
+            // {...式} は、オブジェクトの項目（overlay と note）を、props として全部渡す。
+            {...diffParts({ diffs, from: before, to: after })}
             // onBefore などの () => dispatch(...) は、選んだ・動かしたとき、reducer に操作を送る、その場で書いた関数。
             onBefore={(id) => dispatch({ type: 'before', id })}
             onAfter={(id) => dispatch({ type: 'after', id })}
@@ -64,7 +113,7 @@ function WipeView({ project, wipe, dispatch, resolveImage }: WipeViewProps) {
 }
 
 // { store, loader, resolveImage = imageUrl } は、props を名前に分けて受ける。= imageUrl は、渡されなかったときの既定値。部品の中は、フック → 計算した値 → イベントの関数 → JSX の順。
-function ProjectBody({ store, loader, resolveImage = imageUrl }: Props) {
+function ProjectBody({ store, loader, diffs, resolveImage = imageUrl }: Props) {
     // useEventSource は、SSE の最新の状態を読む（useSyncExternalStore。hooks/useEventSource.ts）。
     const live = useEventSource(store);
     // useReducer(reducer, 最初の状態) は [状態, dispatch] の組。dispatch({ type: 'select', id }) で、見る絵を替える。最初はいまの絵（CURRENT）。
@@ -100,6 +149,7 @@ function ProjectBody({ store, loader, resolveImage = imageUrl }: Props) {
             dispatch={dispatch}
             wipe={wipe}
             wipeDispatch={wipeDispatch}
+            diffs={diffs}
             resolveImage={resolveImage}
         />
     );
@@ -112,11 +162,12 @@ type ViewProps = {
     dispatch: Dispatch<ViewerAction>;
     wipe: WipeState;
     wipeDispatch: Dispatch<WipeAction>;
+    diffs: DiffLoader;
     resolveImage: (selected: string, revision: number) => string;
 };
 
 // 読み込めたプロジェクトの画面。見る絵と、ワイプの状態は、読み込みの失敗をまたいで覚えておくため、ProjectBody が持ち、ここへ渡す。
-function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, resolveImage }: ViewProps) {
+function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, diffs, resolveImage }: ViewProps) {
     // find((entry) => 条件) は、条件に合う最初のチェックポイント（無ければ undefined）。undefined なら、いまの絵を見ている。
     const checkpoint = project.checkpoints.find((entry) => entry.id === view.selected);
     // `${a || b}...` の || は、a が空の文字なら b。名前が空なら id を出す。
@@ -133,7 +184,9 @@ function ProjectView({ project, status, view, dispatch, wipe, wipeDispatch, reso
         </Button>
     );
     // 開いているときは、絵の代わりにワイプの画面を canvas の場所に置く（下の canvas={wipe.open ? wipeView : canvas}）。actions={toggle} は、上の帯にボタンを置く。
-    const wipeView = <WipeView project={project} wipe={wipe} dispatch={wipeDispatch} resolveImage={resolveImage} />;
+    const wipeView = (
+        <WipeView project={project} wipe={wipe} dispatch={wipeDispatch} diffs={diffs} resolveImage={resolveImage} />
+    );
     // JSX は変数に入れて、あとで渡せる。checkpoint?.width ?? project.width は、「チェックポイントがあればその幅、無ければ（いまの絵なら）プロジェクトの幅」（?. は、無ければ undefined、?? は、undefined のときの代わり）。絵の道は resolveImage(見る絵, 版) で作る。
     const canvas = (
         <Canvas

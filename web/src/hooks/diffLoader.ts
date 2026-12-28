@@ -1,0 +1,89 @@
+// useSyncExternalStore は、外の値を読むフック（EventLog.tsx で説明済み）。
+import { useSyncExternalStore } from 'react';
+import type { DiffInfo } from './diff.ts';
+
+// 結果は、成功（ok）か失敗（error）。kind の文字で見分ける判別つきユニオン（projectLoader.ts で説明済み）。
+export type DiffResult =
+    | { readonly kind: 'ok'; readonly diff: DiffInfo }
+    | { readonly kind: 'error'; readonly message: string };
+
+// peek は「この組の結果を見る。まだ無ければ undefined を返し、取得を始める」、subscribe は、結果が変わったとき呼ぶ関数を登録して、「やめる関数」を返す。
+export type DiffLoader = {
+    readonly peek: (from: string, to: string) => DiffResult | undefined;
+    readonly subscribe: (listener: () => void) => () => void;
+};
+
+// HTTP の失敗（status つき）の Error を作る。Object.assign(a, b) は、a に b の項目を足して a を返す。status が無い失敗は、接続の失敗（fetch が投げる TypeError など）。
+export function httpError(message: string, status: number): Error & { readonly status: number } {
+    return Object.assign(new Error(message), { status });
+}
+
+// 読み直してよい失敗か。接続の失敗（status が無い）と 5xx（サーバー側の一時的な失敗）だけ。4xx（頼み方が悪い）と、形が違う（200 なのに読めない）は、読み直しても同じ。'status' in error は、error にその項目があるか。
+function retryable(error: unknown): boolean {
+    const status = error instanceof Error && 'status' in error ? error.status : undefined;
+
+    return typeof status !== 'number' || status >= 500;
+}
+
+// 比べた結果の入れ物を作る。fetchDiff は、本物なら pages/api.ts の fetchDiff、テストなら偽物。retryMs = 2000 は、渡されなければ 2000 ミリ秒（引数の既定値）。
+// new Map<キー, 値>() は、キーから値を引く表。値の型に undefined を許し、「取得中」を、キーがあって値が undefined で表す。new Set<() => void>() は、知らせる先の関数の集まり。キーは `前 後ろ` の文字（組ごとに 1 つ）。クロージャ（関数が外の results や listeners を覚えて使う）で、入れ物の中に閉じ込める。
+export function createDiffLoader(
+    fetchDiff: (from: string, to: string) => Promise<DiffInfo>,
+    retryMs = 2000,
+): DiffLoader {
+    const results = new Map<string, DiffResult | undefined>();
+    const listeners = new Set<() => void>();
+    const gaveUp = new Map<string, number>();
+
+    // 結果を表に入れて、購読している全員に知らせる。forEach((listener) => listener()) は、集まりの 1 つずつを呼ぶ。
+    function settle(key: string, result: DiffResult) {
+        results.set(key, result);
+        listeners.forEach((listener) => listener());
+    }
+
+    // 取得する。attempt は、何回目の読み直しか（最初は 0）。失敗しても結果は表に残す（undefined に戻さない = 表示がちらつかない）。読み直してよい失敗で、3 回（attempt が 0・1・2 のとき）までなら、setTimeout で、retryMs × 2 の attempt 乗 たってから、もう一度取得する。
+    // (error: unknown) は、何が投げられたか分からない値で、Error ならそのメッセージを使う（error instanceof Error ? ... : ...）。fetchDiff(...).then(成功のとき, 失敗のとき) は、projectLoader.ts の settle と同じ形。
+    function load(from: string, to: string, attempt: number) {
+        const key = `${from} ${to}`;
+        fetchDiff(from, to).then(
+            (diff) => settle(key, { kind: 'ok', diff }),
+            (error: unknown) => {
+                const message = error instanceof Error ? error.message : '読み込めませんでした';
+                settle(key, { kind: 'error', message });
+                if (!retryable(error)) return;
+                if (attempt < 3) setTimeout(() => load(from, to, attempt + 1), retryMs * 2 ** attempt);
+                else gaveUp.set(key, Date.now());
+            },
+        );
+    }
+
+    // やり尽くした（gaveUp）組は、やり尽くしてから retryMs の 8 倍たっていれば、次に見たとき、回数を 0 に戻して読み直す（結果は、読み直しが終わるまで、失敗のまま残す）。見るたびには読み直さない（描き直しのたびに叩く無限ループにしない）。4xx と形が違う答えは、gaveUp に入れないので、読み直さない。
+    // 表に組が無ければ、取得中（undefined）として入れて（results.set(key, results.get(key)) は、あれば同じ値のまま、無ければ undefined を入れる）、取得を始める。results.get(key) は、表の値（無ければ undefined）。同じ組には、同じ結果を返し続ける。
+    function peek(from: string, to: string): DiffResult | undefined {
+        const key = `${from} ${to}`;
+        const lastTry = gaveUp.get(key);
+        const stale = lastTry !== undefined && Date.now() - lastTry >= retryMs * 8;
+        if (stale || !results.has(key)) {
+            gaveUp.delete(key);
+            results.set(key, results.get(key));
+            load(from, to, 0);
+        }
+
+        return results.get(key);
+    }
+
+    // listeners.add は、集まりに足す。返す () => { ... } は、やめる関数（delete で集まりから外す）。
+    function subscribe(listener: () => void) {
+        listeners.add(listener);
+
+        return () => listeners.delete(listener);
+    }
+
+    return { peek, subscribe };
+}
+
+// useDiff は、部品から使うフック。useSyncExternalStore(subscribe, getSnapshot) の getSnapshot として、() => diffs.peek(from, to) を渡す。結果が変わると、知らせを受けて描き直す。値は表に覚えてあるので、変わらない間は同じ値を返す。
+/** 2 つのチェックポイントを比べた結果。届くまでは undefined。見るだけで、取得が始まる */
+export function useDiff(diffs: DiffLoader, from: string, to: string): DiffResult | undefined {
+    return useSyncExternalStore(diffs.subscribe, () => diffs.peek(from, to));
+}

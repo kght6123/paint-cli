@@ -45,6 +45,10 @@
 
 28. **（V1b 修正 2 回目: 下に出す大きさ）web/src/components/organisms/ComparePanel.tsx、web/src/components/molecules/CheckpointSelect.tsx:** 下に出す大きさは、2 枚を重ねる台紙の大きさ（`canvasOf` = 幅も高さも大きいほう）。後ろの絵の大きさだけを出すと、前のほうが大きいとき、舞台の大きさと合わない。`import { canvasOf, type Size } from '...'` は、値の `canvasOf` と、型だけの `Size` を、1 行で読む書き方（`type` を付けた名前は、実行時には消える）。ストーリーは、前を 640×100、後ろを 320×200 にして、下に 640×200 が出ることを確かめる。
 
+29. **（V2: 変更範囲の枠）web/src/hooks/diff.ts、diffLoader.ts、web/src/components/atoms/BboxFrame.tsx、organisms/WipeStage.tsx と ComparePanel.tsx の `overlay` / `note`、web/src/pages/api.ts の `fetchDiff`、ProjectPage.tsx の `DiffFrame` / `DiffNote` / `diffParts`、それぞれのストーリーとテスト:** 型の述語（`value is Bbox`）と `.every`、`Array.isArray`、`x?.kind`（無ければ `undefined`）、入れ子の `条件 ? A : 条件 ? B : C`、`new Map<K, V | undefined>()`（値が `undefined` = 取得中）と `.has` / `.get` / `.set` / `.delete`、`new Set<() => void>()` と `forEach`、クロージャで入れ物の中に結果を閉じ込める、`useSyncExternalStore(subscribe, () => peek(...))`（見るだけで取得が始まり、届いたら知らせて描き直す）、`{...オブジェクト}`（項目を props として全部渡す）、`encodeURIComponent`、割合（%）で位置と大きさを決める `style`。Tailwind は `border-2`・`border-dashed`・`border-amber-300`・`pointer-events-none`。`/api/diff` の `regions` は、数でなく領域の id の並び（`added`・`changed`・`removed`）。比べた結果は `use` + `Suspense` でなく `useSyncExternalStore` で読む（ストーリーを順に流すと、`Suspense` の再描き直しが届かず止まることがあったため。止まる原因は、まだ調べていない = 未解明）。失敗の読み直しは、接続の失敗と 5xx だけを、間隔を倍にして 3 回まで行い、4xx と、形が違う答えは読み直さない（`httpError(メッセージ, status)` で `status` を持つ `Error` を作り、`'status' in error` で調べる）。読み直す間も、失敗の結果は表に残す（`undefined` に戻さないので、表示がちらつかない）。枠は `border` でなく `outline`（`outline-2 outline-dashed`）にして箱の外側に描き、小さい変更範囲でも中の絵を隠さない。
+
+30. **（V2 修正 2 回目: やり尽くしたあとの読み直し）web/src/hooks/diffLoader.ts の `gaveUp` と `peek`、そのテスト:** 3 回の読み直しをやり尽くした組は、`gaveUp`（`Map<キー, 時刻>`）に、`Date.now()` を入れて覚える。次に見た（`peek` した）とき、やり尽くしてから `retryMs` の 8 倍たっていれば、回数を 0 に戻して読み直す。見るたびには読み直さない（描き直しのたびに叩く無限ループにしない）。4xx と、形が違う答えは `gaveUp` に入れないので、読み直さない。`results.set(key, results.get(key))` は、あれば同じ値のまま、無ければ `undefined`（取得中）を入れる書き方。読み直す間も、失敗の結果は残る（ちらつかない）。テストは `vi.useFakeTimers()` で時間を進める（`advanceTimersByTimeAsync`）。
+
 ## よく出てくる記号
 
 | 書き方 | 意味 |
