@@ -188,7 +188,6 @@ test('現在との比較: paint fill の直後に枠が出て、開いたまま�
     expect(gap(await framePixels(page, '後: 現在'), [8, 2, 52, 28])).toBeLessThanOrEqual(1);
 });
 
-// 止めたあと、paint serve が終わっていて（fetch が、つながらず失敗する）、一時フォルダも消えている。existsSync は、道があるか。rejects.toThrow('fetch failed') は、約束が失敗することを確かめる。
 // 本物のマウスを載せた（page.hover は、Playwright が本物のポインターを動かすので、本物の :hover が付く）ボタンの、文字の色と背景の色を読む。ブラウザの中で、1 画素の <canvas> に、祖先の背景を外から順に塗り重ね、そこに文字の色を塗って、重なった色を取る（半透明の背景も、下の暗い面に重ねた色になる）。
 // button.evaluate((element: HTMLElement) => ...) は、その関数を、ブラウザの中で動かす（外の変数は使えない）。paint は、色を 1 画素に塗る小さな関数、read は、その画素の赤・緑・青を読む（slice(0, 3) は、先頭の 3 つ）。chain.forEach((node) => 式) は、並びを 1 つずつ見る。
 async function hoveredColors(button: Locator): Promise<{ text: number[]; background: number[] }> {
@@ -217,6 +216,7 @@ test('ボタンの hover: 本物のマウスを載せても、拡大の操作の
     const { page } = await open();
     await page.getByRole('img', { name: '現在の絵' }).waitFor();
 
+    // window.matchMedia('(hover: hover)').matches は、いまの画面が hover できる（マウスなど）か。expect({ 名前: 値 }).toEqual({ 名前: true }) は、失敗したとき、名前が出るように、値を名前つきのオブジェクトにして比べる。
     // Tailwind の hover: は (hover: hover) の media の中だけで効く。この media に合わないブラウザでは、hover の規則が当たらず、測っても空振りになるので、先に確かめる。
     expect({
         'hover が使える画面（(hover: hover)）': await page.evaluate(() => window.matchMedia('(hover: hover)').matches),
@@ -235,6 +235,7 @@ test('ボタンの hover: 本物のマウスを載せても、拡大の操作の
     expect(unreadable).toEqual([]);
 });
 
+// 止めたあと、paint serve が終わっていて（fetch が、つながらず失敗する）、一時フォルダも消えている。existsSync は、道があるか。rejects.toThrow('fetch failed') は、約束が失敗することを確かめる。
 test('後片付け: 止めると、paint serve が終わり、一時フォルダも消える', async () => {
     const running = await startServe();
 

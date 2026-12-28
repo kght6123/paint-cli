@@ -54,6 +54,7 @@ export const HoverReadable: Story = {
     play: async ({ canvasElement }) => {
         const button = within(canvasElement).getByRole('button', { name: /下描き/ });
 
+        // hover できる画面か（Button.stories.tsx で説明済み）。合わないブラウザでは、hover の規則が当たらず、空振りになる。
         await expect(
             window.matchMedia('(hover: hover)').matches,
             'テストのブラウザが (hover: hover) に合いません。Tailwind の hover: は、この media の中だけで効くので、測っても hover の規則が当たらず、空振りになります',

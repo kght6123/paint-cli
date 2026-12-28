@@ -25,6 +25,7 @@ function paint(layers: ReadonlyArray<{ color: string; alpha: number }>): Rgb {
 }
 
 /** 要素の、見えている文字の色と背景の色（祖先の背景の上に重ねた色）と、その明るさの比。ブラウザの computed style から読む（hover などの状態も反映される） */
+// 要素全体にかかる opacity を、背景と文字に別々にかけて重ねるので、押せないボタンのような半透明の要素の値は、おおよその値（本物は、要素全体を 1 回で重ねる）。
 export function readability(element: HTMLElement): { text: Rgb; background: Rgb; ratio: number } {
     // HTMLElement[] は、要素の並び。for (let node ...; node !== null; node = node.parentElement) は、要素から親へ、無くなるまで上る繰り返し。unshift は、並びの先頭に足す（外側の祖先が先頭になる）。
     const chain: HTMLElement[] = [];

@@ -88,6 +88,7 @@ export const Readable: Story = {
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
 
+        // window.matchMedia('(hover: hover)').matches は、いまのブラウザが hover できる画面か（Tailwind v4 の hover: は、この media の中だけで効く）。expect(値, 説明) の 2 つ目は、失敗したとき出す文。
         await expect(
             window.matchMedia('(hover: hover)').matches,
             'テストのブラウザが (hover: hover) に合いません。Tailwind の hover: は、この media の中だけで効くので、測っても hover の規則が当たらず、空振りになります',
