@@ -210,3 +210,27 @@ describe('createDiffLoader（現在との比較は版で読み直す）', () => 
         expect(loader.peek('cp-0001', 'current', 6)).toBeUndefined();
     });
 });
+
+// 古い応答が遅れて届く。
+describe('createDiffLoader（遅れて届く古い応答）', () => {
+    // 版 5 の応答が、版 6 の応答より後に届く（古い応答が遅れて届く）。前の結果として見せ続ける latest は、新しい版のものだけに替える。
+    test('版 5 の応答が版 6 の応答より後に届いても、版 6 の結果が残る', async () => {
+        const old: DiffInfo = { ...diff, changed_pixels: 5 };
+        const fresh: DiffInfo = { ...diff, changed_pixels: 6 };
+        const resolvers: Array<(value: DiffInfo) => void> = [];
+        const fetchDiff = vi.fn<() => Promise<DiffInfo>>(
+            () => new Promise<DiffInfo>((resolve) => resolvers.push(resolve)),
+        );
+        const loader = createDiffLoader(fetchDiff);
+        loader.peek('cp-0001', 'current', 5);
+        loader.peek('cp-0001', 'current', 6);
+
+        resolvers[1]?.(fresh);
+        await vi.waitFor(() => expect(loader.peek('cp-0001', 'current', 6)).toEqual({ kind: 'ok', diff: fresh }));
+        resolvers[0]?.(old);
+        await vi.waitFor(() => expect(loader.peek('cp-0001', 'current', 5)).toEqual({ kind: 'ok', diff: old }));
+
+        expect(loader.peek('cp-0001', 'current', 6)).toEqual({ kind: 'ok', diff: fresh });
+        expect(loader.peek('cp-0001', 'current', 7)).toEqual({ kind: 'ok', diff: fresh });
+    });
+});
