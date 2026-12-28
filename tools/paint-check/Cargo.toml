@@ -14,7 +14,5 @@ proc-macro2.workspace = true
 syn.workspace = true
 # toml は、PR の検査が Cargo.toml を表として読むのに使う（ルートの [workspace.dependencies] に理由がある）。
 toml.workspace = true
-
-# テストだけが使う依存。serde_json は、tests/deps.rs で cargo metadata の JSON を読むために使う（本体は使わない）。
-[dev-dependencies]
+# serde_json は、PR の検査が web/package.json（scripts と依存の名前）を読むのに使う。tests/deps.rs が cargo metadata の JSON を読むのにも使う。
 serde_json.workspace = true

@@ -6,6 +6,8 @@ use std::process::Command;
 
 // ルートの Cargo.toml の見本。依存の表（serde）と [workspace.lints] を持つ。
 const ROOT_CARGO: &str = "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\nserde = \"1\"\n\n[workspace.lints.clippy]\ndbg_macro = \"deny\"\n";
+// web/package.json の見本。scripts と dependencies と devDependencies を持つ。
+const PACKAGE_JSON: &str = "{\n  \"name\": \"paint-web\",\n  \"scripts\": {\n    \"test\": \"vp test run\"\n  },\n  \"dependencies\": {\n    \"react\": \"^19.3.0\"\n  },\n  \"devDependencies\": {\n    \"vitest\": \"5.1.2\"\n  }\n}\n";
 // acceptance.json の見本。1行に passes がある。
 const ACCEPTANCE: &str =
     "{\n  \"criteria\": [\n    {\"id\": \"A1\", \"text\": \"x\", \"passes\": false}\n  ]\n}\n";
@@ -1042,4 +1044,137 @@ fn paint_check_のテストフォルダを触ると設定として赤() {
     let report = run(&repo, &[]);
 
     assert_eq!(labels_of(&report), ["allow-config"]);
+}
+
+#[test]
+// scripts に 1 つ足す・書き換える・消すと allow-config。書式（空白・並び順）だけの変更と、依存の版の変更は通る。
+fn web_の_package_json_の_scripts_を変えると設定として赤() {
+    for head in [
+        PACKAGE_JSON.replace(
+            "\"test\": \"vp test run\"",
+            "\"test\": \"vp test run\",\n    \"e2e\": \"vitest run\"",
+        ),
+        PACKAGE_JSON.replace("vp test run", "echo ok"),
+        PACKAGE_JSON.replace(
+            "  \"scripts\": {\n    \"test\": \"vp test run\"\n  },\n",
+            "",
+        ),
+    ] {
+        let repo = TempRepo::new(
+            "pkg-scripts",
+            &[("web/package.json", PACKAGE_JSON)],
+            &[("web/package.json", &head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-config"], "{head}");
+        assert!(
+            report.failed[0]
+                .message
+                .contains("web/package.json（scripts）")
+        );
+    }
+}
+
+#[test]
+fn web_の_package_json_の書式と依存の版だけの変更は通る() {
+    let spaced = PACKAGE_JSON.replace("  ", "      ");
+    let bumped = PACKAGE_JSON.replace("^19.3.0", "^19.4.0");
+    let removed = PACKAGE_JSON.replace(
+        ",\n  \"devDependencies\": {\n    \"vitest\": \"5.1.2\"\n  }",
+        "",
+    );
+    for head in [spaced, bumped, removed] {
+        let repo = TempRepo::new(
+            "pkg-ok",
+            &[("web/package.json", PACKAGE_JSON)],
+            &[("web/package.json", &head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert!(report.failed.is_empty(), "{head}");
+    }
+}
+
+#[test]
+// dependencies と devDependencies のどちらに足しても、allow-new-dependency。ラベルがあれば通る。
+fn web_の_package_json_に新しい依存を足すと赤() {
+    for head in [
+        PACKAGE_JSON.replace(
+            "\"react\": \"^19.3.0\"",
+            "\"react\": \"^19.3.0\",\n    \"left-pad\": \"1.3.0\"",
+        ),
+        PACKAGE_JSON.replace(
+            "\"vitest\": \"5.1.2\"",
+            "\"vitest\": \"5.1.2\",\n    \"left-pad\": \"1.3.0\"",
+        ),
+    ] {
+        let repo = TempRepo::new(
+            "pkg-dep",
+            &[("web/package.json", PACKAGE_JSON)],
+            &[("web/package.json", &head)],
+        );
+
+        let report = run(&repo, &[]);
+
+        assert_eq!(labels_of(&report), ["allow-new-dependency"], "{head}");
+        assert!(
+            report.failed[0]
+                .message
+                .contains("web/package.json の left-pad")
+        );
+        assert!(run(&repo, &["allow-new-dependency"]).failed.is_empty());
+    }
+}
+
+#[test]
+// web/package.json が無かった base に、新しく置く。scripts も依存も新しいので、2 つのラベルが要る。
+fn web_の_package_json_を新しく置くと両方のラベルが要る() {
+    let repo = TempRepo::new(
+        "pkg-new",
+        &[("a.txt", "1\n")],
+        &[("web/package.json", PACKAGE_JSON)],
+    );
+
+    let report = run(&repo, &[]);
+
+    assert_eq!(labels_of(&report), ["allow-config", "allow-new-dependency"]);
+}
+
+#[test]
+// Cargo の依存の名前と、npm の依存の名前は、別の表。同じ名前（serde）でも、npm で新しく足せば赤。web/ の外の package.json は見ない。
+fn npm_の依存は_cargo_の依存と別に数え_web_の外の_package_json_は見ない() {
+    let head = PACKAGE_JSON.replace("\"react\"", "\"serde\"");
+    let inside = TempRepo::new(
+        "pkg-serde",
+        &[
+            ("Cargo.toml", ROOT_CARGO),
+            ("web/package.json", PACKAGE_JSON),
+        ],
+        &[("web/package.json", &head)],
+    );
+    let outside = TempRepo::new(
+        "pkg-outside",
+        &[("a.txt", "1\n")],
+        &[("other/package.json", PACKAGE_JSON)],
+    );
+
+    assert_eq!(labels_of(&run(&inside, &[])), ["allow-new-dependency"]);
+    assert!(run(&outside, &[]).failed.is_empty());
+}
+
+#[test]
+// JSON として読めない web/package.json は、通さず検査を失敗にする（Cargo.toml と同じ）。
+fn json_として読めない_package_json_は検査の失敗() {
+    let repo = TempRepo::new(
+        "pkg-broken",
+        &[("web/package.json", PACKAGE_JSON)],
+        &[("web/package.json", "{ not json")],
+    );
+
+    let result = check_pr(repo.path(), "main", &[]);
+
+    assert!(result.is_err());
 }

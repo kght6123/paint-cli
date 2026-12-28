@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 // Command は、外のプログラム（ここでは git）を動かす。paint-check は検査ツールなので、git を呼んでよい（domain ではない）。
+use serde_json::Value as Json;
 use std::process::Command;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -28,6 +29,8 @@ const WEB_CONFIG_DIRS: [&str; 4] = [
     "web/tests/violations/",
 ];
 // &str は、文字の借り（直接書いた文字は、プログラムの最後まで生きる）。
+// web/package.json の道。scripts の変更は設定、dependencies と devDependencies の増加は新しい依存として見る。
+const WEB_PACKAGE_JSON: &str = "web/package.json";
 const WEB_VIOLATIONS_TEST: &str = "web/tests/lint-violations.test.ts";
 // PR の追加行の上限。ハーネス設計の「PR 300行」。
 // 検査を緩められる Cargo.toml の表の名前。lints は lint の強さ、patch と replace は依存の差し替え、profile はビルドの設定。workspace.lints は別に見る。
@@ -284,6 +287,12 @@ fn config_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> 
                     != guarded_part(&manifest(git, "HEAD", path)?),
                 "[lints]・[patch]・[replace]・[profile]",
             )
+        } else if path == WEB_PACKAGE_JSON {
+            (
+                package_json(git, &git.base)?.get("scripts")
+                    != package_json(git, "HEAD")?.get("scripts"),
+                "scripts",
+            )
         } else if path == "acceptance.json" {
             (
                 criteria_lines(&git.show(&git.base, path)?)
@@ -327,20 +336,59 @@ fn test_count_finding(git: &Git) -> io::Result<Option<Finding>> {
     }))
 }
 
-// 新しい依存を足していないか。Cargo.toml が変わっていなければ、調べずに None。
-// difference は、after にあって before に無い名前。
+// 新しい依存を足していないか。Cargo.toml と web/package.json が変わっていなければ、調べずに None。
+// difference は、after にあって before に無い名前。Cargo の依存の名前と npm の依存の名前は別の表で数える（同じ名前でも別のもの）。
 fn dependency_finding(git: &Git, changed: &[String]) -> io::Result<Option<Finding>> {
-    if !changed.iter().any(|path| is_cargo_toml(path)) {
-        return Ok(None);
+    let mut added: Vec<String> = Vec::new();
+
+    if changed.iter().any(|path| is_cargo_toml(path)) {
+        let before = dependency_names(git, &git.base)?;
+        let after = dependency_names(git, "HEAD")?;
+        added.extend(after.difference(&before).cloned());
     }
-    let before = dependency_names(git, &git.base)?;
-    let after = dependency_names(git, "HEAD")?;
-    let added: Vec<&str> = after.difference(&before).map(String::as_str).collect();
+    if changed.iter().any(|path| path == WEB_PACKAGE_JSON) {
+        added.extend(npm_added(git)?);
+    }
 
     Ok((!added.is_empty()).then(|| Finding {
         message: format!("新しい依存を足しています: {}", added.join("、")),
         label: "allow-new-dependency",
     }))
+}
+
+// web/package.json に、base に無かった依存（dependencies と devDependencies の名前）が増えたか。増えた名前を「web/package.json の 名前」の形で返す。
+fn npm_added(git: &Git) -> io::Result<Vec<String>> {
+    let before = npm_names(&package_json(git, &git.base)?);
+    let after = npm_names(&package_json(git, "HEAD")?);
+
+    Ok(after
+        .difference(&before)
+        .map(|name| format!("{WEB_PACKAGE_JSON} の {name}"))
+        .collect())
+}
+
+// package.json（JSON の値）の dependencies と devDependencies の、キー（パッケージの名前）の集まり。どちらも無ければ空。
+fn npm_names(package: &Json) -> BTreeSet<String> {
+    ["dependencies", "devDependencies"]
+        .iter()
+        .filter_map(|table| package.get(table).and_then(Json::as_object))
+        .flat_map(|object| object.keys().cloned())
+        .collect()
+}
+
+// ある commit の web/package.json を JSON の値に読む。ファイルが無ければ null（何も無い）。JSON として読めなければ、通さず Err にする（manifest と同じ）。
+fn package_json(git: &Git, rev: &str) -> io::Result<Json> {
+    let text = git.show(rev, WEB_PACKAGE_JSON)?;
+
+    if text.trim().is_empty() {
+        return Ok(Json::Null);
+    }
+
+    serde_json::from_str(&text).map_err(|error| {
+        io::Error::other(format!(
+            "{rev} の {WEB_PACKAGE_JSON} を JSON として読めません: {error}"
+        ))
+    })
 }
 
 // git が NUL（\0）で区切って出したファイル名の並びを、1つずつの文字にする。-z を付けると、" や日本語を含む名前も引用符で包まれず、そのまま来る。
