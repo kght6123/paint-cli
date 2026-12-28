@@ -33,6 +33,8 @@ mod staging;
 pub mod store;
 // view は view コマンドのユースケース（読むだけで、切り出して拡大・縮小した画像を記録する）。
 pub mod view;
+// watch は、project.json の変更を知る約束（paint serve の SSE が使う）。実装は paint-infra。
+pub mod watch;
 
 // pub use は、別のクレートの名前を、ここから使えるように出し直す（再公開）。
 // paint-infra は paint-domain に直接つながらない（依存の向きの決まり）ので、画像の型は usecase を通して使う。

@@ -1,5 +1,6 @@
 // 読み取り API（GET /api/…）。paint-usecase の読み取りのユースケースだけを呼ぶ。書き込みや project_revision を変える呼び出しは使わない。
 // リクエストのたびに、保存を開き直す（共有ロックは、その 1 回のあいだだけ。書く paint の邪魔をしない）。
+use crate::events::{Events, stream};
 use crate::http::{Request, Response};
 // paint-web は paint-usecase の読み取りのユースケースだけを使う。paint-infra は use しない（知らない）。
 use paint_usecase::browse::snapshot_png;
@@ -23,9 +24,11 @@ pub fn handle<R: ProjectReader>(
     open: &impl Fn() -> Result<R, Error>,
     // &impl ImageCodec は、画像の PNG の読み書きの約束を満たす何かを借りる（本物は paint-infra の PngCodec）。
     codec: &impl ImageCodec,
+    events: &Events,
 ) -> Response {
     // match は、値の形ごとに分ける。結果はどの腕も Result<Response, Error>。_ は、残り全部（知らない道は 404）。
     let answered = match request.path.as_str() {
+        "/api/events" => Ok(stream(events)),
         "/api/project" => project(open),
         "/api/image" => image(request, open, codec),
         "/api/diff" => diff(request, open, codec),
@@ -218,7 +221,7 @@ fn side_json(side: &DiffSide) -> Value {
 mod tests {
     // テストでは、上の部分を super から使う。crate::testing は、テスト用の部品（メモリ上の保存）。
     use super::handle;
-    use crate::testing::{FakeCodec, MemorySource, get};
+    use crate::testing::{FakeCodec, MemorySource, events, get};
     use paint_usecase::error::Error;
     use serde_json::Value;
     // Cell は、借りたままでも中身を書き換えられる入れ物。呼ばれた回数を数えるのに使う。
@@ -236,7 +239,7 @@ mod tests {
     #[test]
     // assert_eq!(value["checkpoints"][1]["name"], Value::Null) は、名前が無い（null）ことを確かめる。
     fn project_は幅と高さと版とチェックポイントと範囲を返す() {
-        let response = handle(&get("/api/project", ""), &open, &FakeCodec);
+        let response = handle(&get("/api/project", ""), &open, &FakeCodec, &events());
         let value = body(&response);
 
         assert_eq!(response.status, 200);
@@ -258,8 +261,18 @@ mod tests {
 
     #[test]
     fn image_は_current_とチェックポイントの絵を_png_で返す() {
-        let current = handle(&get("/api/image", "cp=current"), &open, &FakeCodec);
-        let first = handle(&get("/api/image", "cp=cp-0001"), &open, &FakeCodec);
+        let current = handle(
+            &get("/api/image", "cp=current"),
+            &open,
+            &FakeCodec,
+            &events(),
+        );
+        let first = handle(
+            &get("/api/image", "cp=cp-0001"),
+            &open,
+            &FakeCodec,
+            &events(),
+        );
 
         assert_eq!(current.content_type, "image/png");
         assert_eq!(current.body[2..], [0, 255, 0, 255, 0, 255, 0, 255]);
@@ -273,6 +286,7 @@ mod tests {
             &get("/api/diff", "from=cp-0001&to=cp-0002"),
             &open,
             &FakeCodec,
+            &events(),
         );
         let value = body(&response);
 
@@ -299,6 +313,7 @@ mod tests {
                 ),
                 &open,
                 &FakeCodec,
+                &events(),
             );
 
             assert_eq!(response.status, 200, "{kind}");
@@ -308,11 +323,13 @@ mod tests {
             &get("/api/diff-image", "from=cp-0001&to=cp-0002&kind=before"),
             &open,
             &FakeCodec,
+            &events(),
         );
         let other = handle(
             &get("/api/diff-image", "from=cp-0001&to=cp-0002&kind=other"),
             &open,
             &FakeCodec,
+            &events(),
         );
 
         assert_eq!(before.body[2..], [255, 0, 0, 255, 255, 0, 0, 255]);
@@ -328,7 +345,7 @@ mod tests {
             ("/api/diff", "from=cp-0099&to=cp-0001"),
             ("/api/diff-image", "from=cp-0001&to=cp-0099&kind=bbox"),
         ] {
-            let response = handle(&get(path, query), &open, &FakeCodec);
+            let response = handle(&get(path, query), &open, &FakeCodec, &events());
 
             assert_eq!(response.status, 404, "{path}?{query}");
             assert_eq!(body(&response)["error"]["kind"], "not_found");
@@ -350,7 +367,7 @@ mod tests {
             ("/api/diff", "to=cp-0001"),
             ("/api/diff-image", "from=cp-0001&to=cp-0002"),
         ] {
-            let response = handle(&get(path, query), &open, &FakeCodec);
+            let response = handle(&get(path, query), &open, &FakeCodec, &events());
 
             assert_eq!(response.status, 400, "{path}?{query}");
             assert_eq!(body(&response)["error"]["kind"], "invalid_input");
@@ -373,7 +390,7 @@ mod tests {
         for (error, status) in cases {
             let fail = || Err::<MemorySource, Error>(error.clone());
 
-            let response = handle(&get("/api/project", ""), &fail, &FakeCodec);
+            let response = handle(&get("/api/project", ""), &fail, &FakeCodec, &events());
 
             assert_eq!(response.status, status);
             assert!(!String::from_utf8_lossy(&response.body).contains("/secret"));
@@ -389,8 +406,13 @@ mod tests {
             open()
         };
 
-        let _ = handle(&get("/api/project", ""), &count, &FakeCodec);
-        let _ = handle(&get("/api/image", "cp=current"), &count, &FakeCodec);
+        let _ = handle(&get("/api/project", ""), &count, &FakeCodec, &events());
+        let _ = handle(
+            &get("/api/image", "cp=current"),
+            &count,
+            &FakeCodec,
+            &events(),
+        );
 
         assert_eq!(opened.get(), 2);
     }

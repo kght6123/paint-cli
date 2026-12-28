@@ -16,6 +16,8 @@ pub mod png_codec;
 pub mod project_json;
 // views は、view の画像と記録を .paint/views/ に書く。
 pub mod views;
+// watcher は、project.json の変更を更新時刻のポーリングで知る（paint serve の SSE 用）。
+pub mod watcher;
 
 // テストのときだけ読み込む。テスト用の一時フォルダ（Drop で片付ける）。
 #[cfg(test)]

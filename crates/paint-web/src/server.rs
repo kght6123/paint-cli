@@ -1,6 +1,6 @@
 // 待ち受け。127.0.0.1 の 1 か所だけ（--host は無い）。接続ごとに 1 スレッドで、同時の接続の数に上限を置く。
 use crate::guard::Guard;
-use crate::http::{ReadFailure, Request, Response, finish, read_request, write_response};
+use crate::http::{ReadFailure, Request, Response, Stream, finish, read_request, write_response};
 use std::io;
 // Ipv4Addr は IPv4 のアドレス（127.0.0.1 など）、SocketAddr は「アドレス + ポート」、TcpListener は、接続を待ち受ける道具。
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 // 同時に処理する接続の上限。超えたら、新しい接続にはすぐ 503 を返して閉じる。
 const MAX_CONNECTIONS: usize = 64;
+// 同時に開いておける SSE（イベントの流れ）の上限。1 つが 1 スレッドを長く使うので、普通の接続より少なくする。超えたら 503。
+pub const MAX_STREAMS: usize = 8;
 // リクエストの見出しを読み終えるまでの時間の上限（遅い相手でスレッドを使い切られないため）と、1 回の読み書きの待ち時間。
 const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,12 +53,14 @@ pub struct Stopper {
 struct Shared {
     active: AtomicUsize,
     stopped: AtomicBool,
+    streams: AtomicUsize,
 }
 
 // 接続 1 つ分の枠。持っている間だけ active に数えられ、スレッドが終わる（パニックでも）と自動で空く。
 // スレッドが終わると Slot が捨てられ、下の Drop で数が戻る。「枠を取ったら必ず返す」を、書き忘れなくす形（RAII）。
 struct Slot {
     shared: Arc<Shared>,
+    stream: bool,
 }
 
 // Server のメソッドを足す。
@@ -81,6 +85,7 @@ impl Server {
                 // new(0) で、最初の値を 0 にする。
                 active: AtomicUsize::new(0),
                 stopped: AtomicBool::new(false),
+                streams: AtomicUsize::new(0),
             }),
         })
     }
@@ -119,13 +124,14 @@ impl Server {
     // 1 つの接続を、枠が空いていればスレッドで処理し、満杯なら断る。
     fn dispatch(&self, stream: TcpStream) {
         // let 形 = 値 else { } は、形が合わなければ else に進む（else では必ず抜ける）。枠が取れなければ（None）、503 を返して return。
-        let Some(slot) = Slot::take(&self.shared) else {
+        let Some(slot) = Slot::take(&self.shared, false) else {
             reject_busy(stream);
             return;
         };
         // スレッドの中に持ち込むために、持ち主を増やす（clone）。
         let guard = Arc::clone(&self.guard);
         let handler = Arc::clone(&self.handler);
+        let shared = Arc::clone(&self.shared);
 
         // スレッドを作れなかったら、stream も slot も捨てられる（接続は閉じ、枠は空く）。
         // thread::Builder は、名前などを決めてスレッドを作る。spawn(move || { ... }) は、クロージャをスレッドで動かす。move は、外の変数（stream・slot など）の持ち主を、クロージャの中に移す印。spawn は Result を返し、作れなかったときは、移した値が捨てられて接続は閉じ、枠も戻る。let _ = は、その結果を使わずに捨てる。
@@ -134,7 +140,7 @@ impl Server {
             .spawn(move || {
                 // 先頭が _ の名前は「使わない」印。ただ、持っている間は枠が数えられ、スレッドが終わって捨てられるときに Drop で戻る。
                 let _slot = slot;
-                serve_connection(stream, &guard, &handler);
+                serve_connection(stream, &guard, &handler, &shared);
             });
     }
 }
@@ -153,23 +159,38 @@ impl Stopper {
 impl Slot {
     // 枠を 1 つ取る。上限なら None。
     // fetch_add(1, AcqRel) は、原子の値に 1 足して、足す前の値を返す。上限以上なら fetch_sub で戻して None を返す。Some(Self { ... }) は、枠が取れたこと。
-    fn take(shared: &Arc<Shared>) -> Option<Self> {
-        let before = shared.active.fetch_add(1, Ordering::AcqRel);
-        if before >= MAX_CONNECTIONS {
-            shared.active.fetch_sub(1, Ordering::AcqRel);
-            return None;
-        }
-
-        Some(Self {
+    fn take(shared: &Arc<Shared>, stream: bool) -> Option<Self> {
+        let slot = Self {
             shared: Arc::clone(shared),
-        })
+            stream,
+        };
+        let before = slot.counter().fetch_add(1, Ordering::AcqRel);
+        // 上限のときは、この slot を捨てる（Drop が数を戻す）。
+        (before < slot.limit()).then_some(slot)
+    }
+
+    // 数えている場所（普通の接続か、SSE か）。
+    fn counter(&self) -> &AtomicUsize {
+        if self.stream {
+            &self.shared.streams
+        } else {
+            &self.shared.active
+        }
+    }
+
+    fn limit(&self) -> usize {
+        if self.stream {
+            MAX_STREAMS
+        } else {
+            MAX_CONNECTIONS
+        }
     }
 }
 
 // Drop は、値が捨てられるときに自動で動く約束。fetch_sub(1, ...) で、数を 1 戻す。
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.shared.active.fetch_sub(1, Ordering::AcqRel);
+        self.counter().fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -192,7 +213,7 @@ fn reject_busy(mut stream: TcpStream) {
 
 // 1 つの接続を処理する。リクエストを読む → 入口の検査 → 道の返事 → 書く、の順。
 // guard: &Guard と handler: &Handler は、スレッドで持ち合っている値を借りる。
-fn serve_connection(mut stream: TcpStream, guard: &Guard, handler: &Handler) {
+fn serve_connection(mut stream: TcpStream, guard: &Guard, handler: &Handler, shared: &Arc<Shared>) {
     // and_then(|()| ...) は、前が成功のときだけ次を動かす。|()| は、何も受け取らないクロージャ。読む待ち時間と書く待ち時間を、どちらも決める。
     let timeouts = stream
         .set_read_timeout(Some(IO_TIMEOUT))
@@ -214,8 +235,46 @@ fn serve_connection(mut stream: TcpStream, guard: &Guard, handler: &Handler) {
         ),
     };
 
+    let (mut response, slot) = admit(response, head_only, shared);
+
     if write_response(&mut stream, &response, head_only).is_ok() {
+        run_follow(&mut response, slot, &mut stream, shared);
         finish(&mut stream);
+    }
+}
+
+// イベントの流れ（follow）を持つ返事を、流してよいか決める。HEAD は流さない（見出しだけ）。SSE の枠が満杯なら、503 に替える。流すときは、その枠を返す。
+fn admit(
+    mut response: Response,
+    head_only: bool,
+    shared: &Arc<Shared>,
+) -> (Response, Option<Slot>) {
+    if response.follow.is_none() {
+        return (response, None);
+    }
+    if head_only {
+        response.follow = None;
+        return (response, None);
+    }
+
+    match Slot::take(shared, true) {
+        Some(slot) => (response, Some(slot)),
+        None => (
+            Response::error(503, "busy_streams", "イベントの接続が多すぎます"),
+            None,
+        ),
+    }
+}
+
+// 返事の見出しを書いたあと、イベントの流れを動かす。接続が切れるか、サーバーが止められるまで戻らない。枠は、流れが終わるまで持つ。
+fn run_follow(
+    response: &mut Response,
+    slot: Option<Slot>,
+    stream: &mut TcpStream,
+    shared: &Shared,
+) {
+    if let (Some(follow), Some(_slot)) = (response.follow.take(), slot) {
+        follow(&mut Stream::new(stream, &shared.stopped));
     }
 }
 

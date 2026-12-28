@@ -100,6 +100,87 @@ impl Served {
 }
 
 // 値が捨てられるときに自動で動く。kill で子を止め、wait で終わるのを待つ。
+// SSE の接続。見出しを読んだあとの本文を、イベントの区切り（空行）ごとに取り出す。
+struct EventStream {
+    buffer: String,
+    reply_head: String,
+    stream: TcpStream,
+}
+
+impl EventStream {
+    // GET /api/events を送って、見出しの終わりまで読む（本文は、next で 1 イベントずつ）。
+    fn open(port: u16, host: &str, method: &str) -> Self {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .unwrap_or_else(|error| panic!("つながりません: {error}"));
+        stream
+            .write_all(format!("{method} /api/events HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes())
+            .unwrap_or_else(|error| panic!("送れません: {error}"));
+        let mut events = Self {
+            buffer: String::new(),
+            reply_head: String::new(),
+            stream,
+        };
+        events.read_head();
+
+        events
+    }
+
+    fn status(&self) -> u16 {
+        self.reply_head
+            .split(' ')
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    // 次のイベント（コメントの行は飛ばす）。wait の間に届かなければ None。相手が閉じても None。
+    fn next(&mut self, wait: Duration) -> Option<(String, serde_json::Value)> {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            while let Some(end) = self.buffer.find("\n\n") {
+                let block: String = self.buffer.drain(..end + 2).collect();
+                if let Some(event) = parse_event(&block) {
+                    return Some(event);
+                }
+            }
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            self.stream
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+                .ok()?;
+            let mut chunk = [0_u8; 1024];
+            match self.stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return None,
+                Ok(count) => self
+                    .buffer
+                    .push_str(&String::from_utf8_lossy(&chunk[..count])),
+            }
+        }
+    }
+
+    fn read_head(&mut self) {
+        self.stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap_or_else(|error| panic!("タイムアウトを決められません: {error}"));
+        let mut chunk = [0_u8; 1024];
+        while !self.buffer.contains("\r\n\r\n") {
+            let count = self.stream.read(&mut chunk).unwrap_or(0);
+            if count == 0 {
+                break;
+            }
+            self.buffer
+                .push_str(&String::from_utf8_lossy(&chunk[..count]));
+        }
+        let (head, rest) = self
+            .buffer
+            .split_once("\r\n\r\n")
+            .map_or((String::new(), String::new()), |(head, rest)| {
+                (head.to_string(), rest.to_string())
+            });
+        self.reply_head = head;
+        self.buffer = rest;
+    }
+}
+
 impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -119,6 +200,16 @@ impl Reply {
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
+}
+
+// イベント 1 つ分の文字（event: と data: の行）を、(名前, data の JSON) にする。コメント（: で始まる行だけ）は None。
+fn parse_event(block: &str) -> Option<(String, serde_json::Value)> {
+    let name = block
+        .lines()
+        .find_map(|line| line.strip_prefix("event: "))?;
+    let data = block.lines().find_map(|line| line.strip_prefix("data: "))?;
+
+    Some((name.to_string(), serde_json::from_str(data).ok()?))
 }
 
 // フォルダを「いまのフォルダ」にして paint を動かし、成功を確かめる。
@@ -707,4 +798,134 @@ fn serve_中でも_paint_は書き込め_api_は新しい版を返す() {
 
     assert!(after["project_revision"].as_u64().unwrap_or(0) > before);
     assert_eq!(after["checkpoints"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn api_events_は接続したらいまの版を知らせ_変更のたびに新しい版を知らせる() {
+    let served = Served::start_with_history("sse-notify");
+    let revision = json_body(&served.get("/api/project"))["project_revision"]
+        .as_u64()
+        .unwrap_or(0);
+
+    let mut events = EventStream::open(served.port, &format!("127.0.0.1:{}", served.port), "GET");
+    let first = events.next(Duration::from_secs(10));
+    run_paint(&served.dir, &["checkpoint", "あと"]);
+    let second = events.next(Duration::from_secs(10));
+    run_paint(&served.dir, &["checkpoint", "さらに"]);
+    let third = events.next(Duration::from_secs(10));
+
+    assert_eq!(events.status(), 200);
+    assert!(
+        events
+            .reply_head
+            .to_ascii_lowercase()
+            .contains("content-type: text/event-stream")
+    );
+    assert_eq!(
+        first,
+        Some((
+            "project".to_string(),
+            serde_json::json!({ "project_revision": revision })
+        ))
+    );
+    assert_eq!(
+        second,
+        Some((
+            "project".to_string(),
+            serde_json::json!({ "project_revision": revision + 1 })
+        ))
+    );
+    assert_eq!(
+        third,
+        Some((
+            "project".to_string(),
+            serde_json::json!({ "project_revision": revision + 2 })
+        ))
+    );
+}
+
+#[test]
+fn 変更が無い間は_イベントを送らない() {
+    let served = Served::start_with_history("sse-quiet");
+    let mut events = EventStream::open(served.port, &format!("127.0.0.1:{}", served.port), "GET");
+    let first = events.next(Duration::from_secs(10));
+
+    let quiet = events.next(Duration::from_millis(800));
+
+    assert!(first.is_some());
+    assert_eq!(quiet, None);
+}
+
+#[test]
+fn api_events_にも_host_の検証と_cors_なしと書き込みの拒否が効く() {
+    let served = Served::start_with_history("sse-guard");
+    let port = served.port;
+
+    let bad_host = EventStream::open(port, "evil.example", "GET");
+    let post = EventStream::open(port, &format!("127.0.0.1:{port}"), "POST");
+    let ok = EventStream::open(port, &format!("127.0.0.1:{port}"), "GET");
+
+    assert_eq!(bad_host.status(), 403);
+    assert_eq!(post.status(), 405);
+    assert!(
+        !ok.reply_head
+            .to_ascii_lowercase()
+            .contains("access-control-")
+    );
+    assert!(ok.reply_head.contains("Content-Security-Policy"));
+}
+
+#[test]
+fn head_は_events_を開かず見出しだけで終わる() {
+    let served = Served::start_with_history("sse-head");
+    let mut head = EventStream::open(served.port, &format!("127.0.0.1:{}", served.port), "HEAD");
+
+    let next = head.next(Duration::from_secs(5));
+
+    assert_eq!(head.status(), 200);
+    assert_eq!(next, None);
+}
+
+#[test]
+fn events_の接続は上限があり_切断すると枠が空いてまた開ける() {
+    let served = Served::start_with_history("sse-limit");
+    let host = format!("127.0.0.1:{}", served.port);
+    let mut open: Vec<EventStream> = (0..8)
+        .map(|_| EventStream::open(served.port, &host, "GET"))
+        .collect();
+    for events in &mut open {
+        assert!(events.next(Duration::from_secs(10)).is_some());
+    }
+
+    let over = EventStream::open(served.port, &host, "GET");
+    let normal = served.get("/api/project");
+    drop(open);
+    let mut again_status = 0;
+    for _ in 0..50 {
+        again_status = EventStream::open(served.port, &host, "GET").status();
+        if again_status == 200 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    assert_eq!(over.status(), 503);
+    assert_eq!(normal.status, 200);
+    assert_eq!(again_status, 200);
+}
+
+#[test]
+fn events_を開いたままでも_通常の_api_は答え_paint_は書き込める() {
+    let served = Served::start_with_history("sse-parallel");
+    let mut events = EventStream::open(served.port, &format!("127.0.0.1:{}", served.port), "GET");
+    let _ = events.next(Duration::from_secs(10));
+
+    run_paint(&served.dir, &["checkpoint", "並行"]);
+    let project = served.get("/api/project");
+
+    assert_eq!(project.status, 200);
+    assert_eq!(
+        json_body(&project)["checkpoints"].as_array().map(Vec::len),
+        Some(3)
+    );
 }

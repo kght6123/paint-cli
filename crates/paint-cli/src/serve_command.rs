@@ -3,12 +3,15 @@ use crate::failure::Failure;
 // paint-cli は paint-infra も使ってよい（組み立てる場所）。FsReader は、.paint を読むだけで開く部品。
 use paint_infra::fs_store::FsReader;
 use paint_infra::png_codec::PngCodec;
+use paint_infra::watcher::MtimeWatcher;
 use paint_usecase::error::Error;
 // handler は、道ごとの返事を作る関数を組み立てる、paint-web の関数。paint-cli から使う。
 use paint_web::app::handler;
+use paint_web::events::Events;
 use paint_web::server::{Config, Server};
 use serde_json::json;
 use std::path::Path;
+use std::sync::Arc;
 
 /// paint serve [--allow-host 名前…] [--port 番号]: 閲覧専用の Web プレビューを 127.0.0.1 で起動する。終わるのは、止められたときだけ。
 /// 標準出力の 1 行は、起動したことと、使える URL・許可する Host の知らせ。
@@ -20,7 +23,11 @@ pub fn run_serve(config: &Config) -> Result<(), Failure> {
     // let () = は、値が () （何も無い）の結果を受ける書き方。? で失敗ならここで終える。確かめた結果の共有ロックは、ensure_project の中で放す。
     let () = ensure_project()?;
     // 道ごとの返事を作る関数を、paint-web に組み立ててもらう。リクエストのたびに、.paint を読むだけで開き直す関数（FsReader::open）と、PNG の読み書き（PngCodec）を渡す。
-    let handler = handler(|| FsReader::open(Path::new(".")), PngCodec);
+    let handler = handler(
+        || FsReader::open(Path::new(".")),
+        PngCodec,
+        Events::new(Arc::new(MtimeWatcher::new(Path::new(".")))),
+    );
     // map_err(|error| ...) は、失敗のときだけ別のエラー（paint の Error::Internal、終了コード 1）に変える。
     let server = Server::bind(config, handler)
         .map_err(|error| Error::Internal(format!("待ち受けられません: {error}")))?;
