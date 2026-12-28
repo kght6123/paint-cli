@@ -43,8 +43,9 @@ export function useZoomGestures(width: number, height: number, onZoom: (action: 
         zoomAt(wheelFactor(event.deltaY, event.deltaMode), event.clientX, event.clientY);
     }
 
-    // 押したとき。位置を覚えて、ポインターが外へ出ても動きを受け続ける（setPointerCapture）。
+    // 押したとき。主ボタン（button が 0。左ボタン、ペン、タッチ）でなければ、何もしない（右・中ボタンでは動かさない）。event.button は、押したボタンの番号（0 が主ボタン、1 が中、2 が右）、!== は「等しくない」、if (...) return; は、条件が真なら、ここで関数を終える（早期 return）。位置を覚えて、ポインターが外へ出ても動きを受け続ける（setPointerCapture）。
     function begin(event: PointerEvent<HTMLDivElement>) {
+        if (event.button !== 0) return;
         last.current = { x: event.clientX, y: event.clientY };
         event.currentTarget.setPointerCapture(event.pointerId);
     }
