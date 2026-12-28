@@ -28,7 +28,7 @@ function ProjectBody({ store, loader, resolveImage = imageUrl }: Props) {
     const [view, dispatch] = useReducer(viewerReducer, { selected: CURRENT });
     // latestRevision(live.items) は、SSE で届いた、いちばん新しい版（まだ無ければ undefined）。useDeferredValue で包むと、新しい版が届いても、読み込みが終わるまで古い画面が残り、読み込み中の表示に戻らない。
     const revision = useDeferredValue(latestRevision(live.items));
-    // useSyncExternalStore(subscribe, getSnapshot) は、外の値を読む（EventLog.tsx で説明済み）。ここでは、loader が失敗を捨てて「読み直してよい」と知らせたとき、この部品を描き直すために使う（useEffect は使えない）。版の番号は、load に渡して、描き直しのたびに同じ版を読み直すか決める材料にする。
+    // useSyncExternalStore(subscribe, getSnapshot) は、外の値を読む（EventLog.tsx で説明済み）。ここでは、loader が失敗を捨てて「読み直してよい」と知らせたとき、この部品を描き直すために使う（useEffect は使えない）。返す値（版の番号）は使わない。呼ぶのは、描き直しのきっかけを受け取るためだけで、読み直すかどうかは、次の描き直しで loader.load が決める（捨てた失敗は、新しい Promise で読み直す）。
     useSyncExternalStore(loader.subscribe, loader.getVersion);
     // use(loader.load(revision)) は、その版のプロジェクトが届くまで待つ（最初は、Suspense の fallback が出る）。同じ版なら同じ Promise なので、描き直しても読み込み直さない。版が変わると、新しい読み込みが始まる（現在の絵を更新する仕組み）。
     const result = use(loader.load(revision));
