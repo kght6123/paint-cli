@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // afterEach は、各テストのあとに動かす処理を登録する。describe はテストのまとまり、test は 1 つのテスト、expect は値を確かめる。
 import { afterEach, describe, expect, test } from 'vitest';
-import { parseCargo, parseJunit, stripAnsi, toJunit } from '../scripts/test-report/junit.mts';
+import { cargoProblem, parseCargo, parseJunit, stripAnsi, toJunit } from '../scripts/test-report/junit.mts';
 import type { TestCase } from '../scripts/test-report/junit.mts';
 import { renderHtml, renderMarkdown } from '../scripts/test-report/render.mts';
 import { buildReport } from '../scripts/test-report/report.mts';
@@ -36,6 +36,8 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; 
 
 running 1 test
 test src/lib.rs - (line 3) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 `;
 
 // 成功のテスト 1 件の見本。ほかの見本は、{ ...CASE, 項目: 値 } のように、これの一部だけ替えて作る。
@@ -74,6 +76,25 @@ describe('cargo test の文字出力を読む', () => {
 
     test('テストが1つも無い出力は空の並びになる', () => {
         expect(parseCargo('running 0 tests\n')).toEqual([]);
+    });
+});
+
+describe('cargo test の出力が読めたかを確かめる', () => {
+    test('「test result:」の数と、数えた件数が合えば、問題なし（null）', () => {
+        expect(cargoProblem(CARGO, parseCargo(CARGO))).toBeNull();
+    });
+
+    test('「test result:」の行が1つも無ければ（途中で切れた出力）、理由を返す', () => {
+        const cut = CARGO.slice(0, CARGO.indexOf('test result:'));
+        expect(cargoProblem(cut, parseCargo(cut))).toContain('test result:');
+        expect(cargoProblem('', [])).toContain('test result:');
+    });
+
+    test('成功・失敗・飛ばしの合計と、数えた件数が合わなければ、両方の数を含む理由を返す', () => {
+        const fewer = parseCargo(CARGO).slice(1);
+        const reason = cargoProblem(CARGO, fewer);
+        expect(reason).toContain('4');
+        expect(reason).toContain('3');
     });
 });
 
@@ -128,6 +149,27 @@ describe('Markdown と HTML のまとめ', () => {
         expect(renderMarkdown([groups[1] ?? { title: '', cases: [] }])).not.toContain('失敗したテスト');
     });
 
+    test('説明に ``` があっても、枠（コードブロック）は、それより長い ```` で囲み、崩れない', () => {
+        const message = '前\n```\nrm -rf\n```\n後';
+        const text = renderMarkdown([{ title: 'cargo test', cases: [{ ...CASE, status: 'failed', message }] }]);
+
+        expect(text).toContain('  ````\n');
+        // 枠の行（4 つの `）は、はじめと終わりの 2 行だけ。中の ``` は枠にならない。
+        expect(text.split('\n').filter((line) => line.trim() === '````')).toHaveLength(2);
+    });
+
+    test('テスト名に ` があっても、名前を囲む記号は、中の ` より長くする', () => {
+        const text = renderMarkdown([{ title: 'cargo test', cases: [{ ...CASE, name: 'a`b', status: 'failed' }] }]);
+        expect(text).toContain('``a`b``');
+    });
+
+    test('読めなかった種類は、「結果を読めませんでした」と理由を、Markdown と HTML に出す', () => {
+        const groups2 = [{ title: 'cargo test', cases: [], problem: '<理由>' }];
+        expect(renderMarkdown(groups2)).toContain('結果を読めませんでした');
+        expect(renderMarkdown(groups2)).toContain('<理由>');
+        expect(renderHtml(groups2)).toContain('&lt;理由&gt;');
+    });
+
     test('HTML は、題名や説明の中の記号をそのまま文字にして、スクリプトを持たない', () => {
         const html = renderHtml([{ title: '<b>', cases: [{ ...CASE, name: '<script>x</script>', status: 'failed' }] }]);
         expect(html).toContain('&lt;script&gt;x&lt;/script&gt;');
@@ -157,6 +199,17 @@ describe('フォルダから1ページを作る', () => {
         expect(readFileSync(join(dir, 'summary.md'), 'utf8')).toBe(summary);
         expect(readFileSync(join(dir, 'index.html'), 'utf8')).toContain('<table');
         expect(parseJunit(readFileSync(join(dir, 'cargo.xml'), 'utf8'))).toHaveLength(4);
+    });
+
+    test('cargo-test.txt が途中で切れていたら、サマリに「結果を読めませんでした」を出す（成功と見せない）', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'paint-report-'));
+        made.push(dir);
+        writeFileSync(join(dir, 'cargo-test.txt'), CARGO.slice(0, CARGO.indexOf('test result:')));
+
+        const summary = buildReport(dir);
+
+        expect(summary).toContain('結果を読めませんでした');
+        expect(readFileSync(join(dir, 'index.html'), 'utf8')).toContain('結果を読めませんでした');
     });
 
     test('フォルダそのものが無くても（検査が早く落ちたとき）、失敗にせず、結果が無いことを書いたまとめを返す', () => {
