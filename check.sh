@@ -59,8 +59,15 @@ cargo run -q -p paint-check
 step "自作チェック（web: .js・黙らせるコメント・ストーリー・順番）"
 bash web/check.sh own
 
+# PAINT_REPORT_DIR が決まっていれば（CI）、cargo test の出力を、画面にも cargo-test.txt にも出す。PR のテスト結果の1ページ（web/scripts/test-report/）の材料。手元では決めないので、いつもどおり cargo test だけ。
+# tee は、入ってきた文字を、画面とファイルの両方に出す。2>&1 は、標準エラーも同じ流れに混ぜる。
 step "ユニットテスト（cargo test）"
-cargo test
+if [ -n "${PAINT_REPORT_DIR:-}" ]; then
+    mkdir -p "$PAINT_REPORT_DIR"
+    cargo test 2>&1 | tee "$PAINT_REPORT_DIR/cargo-test.txt"
+else
+    cargo test
+fi
 
 # web/ のユニットテスト（Vitest）。自作の検査と、Oxlint の違反ファイルのテストも、ここで流れる。
 step "ユニットテスト（web: vitest）"

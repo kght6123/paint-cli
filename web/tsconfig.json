@@ -19,6 +19,7 @@
         "src/**/*.tsx",
         "lint/**/*.ts",
         "checks/**/*.mts",
+        "scripts/**/*.mts",
         "tests/*.ts",
         "e2e/**/*.ts",
         "vite.config.ts",
