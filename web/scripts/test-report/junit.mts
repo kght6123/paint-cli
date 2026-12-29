@@ -100,6 +100,27 @@ export function parseCargo(raw: string): TestCase[] {
     }));
 }
 
+// 「test result: ok. 3 passed; 0 failed; 1 ignored; ...」の行から、成功・失敗・飛ばしの数を取り出す。
+const SUMMARY = /^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;/;
+
+// cargo の出力が最後まで読めたかを確かめる。問題が無ければ null、あれば理由の文を返す。
+// 「test result:」の行（実行ごとに 1 つ）が無い出力は、途中で切れたか、ビルドで落ちたもの。行の数（成功 + 失敗 + 飛ばし）と、数えた件数が合わないのは、読み落としがあるもの。
+export function cargoProblem(raw: string, cases: TestCase[]): string | null {
+    // map の中の ?? '0' は、取り出せなかったとき 0 として数える。flatMap は、合わない行（null）を飛ばして、数の並びにならす。
+    const totals = stripAnsi(raw)
+        .split('\n')
+        .flatMap((line) => {
+            const found = SUMMARY.exec(line);
+            return found ? [Number(found[1] ?? 0) + Number(found[2] ?? 0) + Number(found[3] ?? 0)] : [];
+        });
+    if (totals.length === 0)
+        return '「test result:」の行がありません（途中で切れたか、ビルドで落ちた可能性があります）';
+    // reduce は、並びの値を順に足し込んで 1 つにする。0 は足し込みの最初の値。
+    const expected = totals.reduce((sum, count) => sum + count, 0);
+    if (expected === cases.length) return null;
+    return `「test result:」の合計は ${expected} 件ですが、読み取れたテストは ${cases.length} 件です`;
+}
+
 // 組ごとに <testsuite> を作り、1件ずつ <testcase> を書く。失敗は <failure>、飛ばしは <skipped/>。
 export function toJunit(cases: TestCase[]): string {
     // new Set(並び) は、重複を取り除いた集まり。[...集まり] は、並びに戻す（出てきた順）。
