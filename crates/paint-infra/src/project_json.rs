@@ -451,21 +451,33 @@ fn fill_log_json(color: Rgba, image: &ImageRef, region: &str, seq: u64) -> Value
 }
 
 // region_add の行。範囲の JSON は、project.json と同じ形（region_json）にする。
+// fn は関数の定義。&Region は借りた範囲、seq は通し番号（u64 の数）。-> Value は、JSON の値を返すという意味。
 fn region_add_log_json(region: &Region, seq: u64) -> Value {
+    // json!({ ... }) は、JSON を書いたとおりに作るマクロ。最後の式なので、`;` を付けずに、そのまま返す。
     json!({
+        // "名前": 値 の並びがそのまま JSON のキーと値になる。op の行は、先頭の "type" が "op"。
         "type": "op",
+        // seq は変数。名前をそのまま値に書ける（借りた値でも書ける）。
         "seq": seq,
+        // 文字の値は、そのまま JSON の文字になる。
         "op": "region_add",
+        // region_json(region) は、関数を呼んで JSON の値を作る。project.json の regions と同じ形になる。
         "region": region_json(region),
     })
 }
 
 // header の行。先頭に 1 行だけ書く、形式の版・アプリの版・入力画像のハッシュ。
+// &str は借りた文字（読むだけ）。u32 は 32 ビットの正の整数。format はここでは数の値そのもので、借りていない。
 fn header_log_json(app_version: &str, format: u32, input_blake3: &str) -> Value {
+    // json!({ ... }) は region_add_log_json と同じ。最後の式なので、そのまま返す。キーの順は、出力では名前の順にそろう。
     json!({
+        // header の行は "type" が "header"（op の行と区別する印）。
         "type": "header",
+        // 変数 format の値（数）が、そのまま JSON の数になる。
         "format": format,
+        // 借りた文字（&str）も、そのまま JSON の文字になる。
         "app_version": app_version,
+        // 入力画像のハッシュ（BLAKE3）の文字。
         "input_blake3": input_blake3,
     })
 }
