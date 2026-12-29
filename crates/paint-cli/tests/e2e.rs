@@ -13,6 +13,7 @@ const HEIGHT: u32 = 3;
 const SQUARE: &str = "0.5,0.5 3.5,0.5 3.5,2.5 0.5,2.5";
 
 // region add --smooth のテストで、順に通る 4 つの点（60×40 の画像の中）。
+// const は定数。&str は借りた文字。点は x,y を空白でつなぐ。
 const RING: &str = "10,8 50,10 45,32 14,30";
 
 // region add の引数の誤り。(引数, 期待する error.kind) の組を並べる。
@@ -5909,12 +5910,16 @@ fn 知らない_op_のログの行は終了コード2で止まり何も残さな
 // ここから region add --smooth の E2E。
 
 // 60×40 の不透明な (50, 60, 70) の画像を init する。
+// &Workdir は、テスト用の作業フォルダを借りる。
 fn init_wide(dir: &Workdir) {
+    // 幅・高さ・色 [R, G, B, A]（u8 が 4 つの配列）。
     init_canvas(dir, 60, 40, [50, 60, 70, 255]);
 }
 
 // project.json の最初の範囲の多角形（点の並び）。
+// Vec<Value> は、JSON の値の並び。
 fn saved_polygon(dir: &Workdir) -> Vec<Value> {
+    // ["regions"] は JSON のオブジェクトのキー、[0] は配列の番号。値をたどって取り出す。as_array は、配列なら Some、違えば None。cloned で複製し、unwrap_or_default は None なら空の Vec にする。
     dir.read_json(".paint/project.json")["regions"][0]["polygon"]
         .as_array()
         .cloned()
@@ -5922,20 +5927,26 @@ fn saved_polygon(dir: &Workdir) -> Vec<Value> {
 }
 
 // 範囲 r1 を赤で塗って、書き出した画素を返す。
+// 戻り値の Vec<u8> は、画素の並び（R・G・B・A の順）。
 fn fill_and_export(dir: &Workdir) -> Vec<u8> {
+    // ran は、成功するはずの paint を動かして、出力の JSON を返す補助。&[...] は、文字の配列を借りて、引数の並びにする。
     ran(dir, &["fill", "--region", "r1", "--color", "#ff0000"]);
     ran(dir, &["export", "out.png"]);
 
+    // read_png は、(幅, 高さ, 画素) の組を返す。.2 は、組の 3 番目（画素）。
     read_png(&dir.file("out.png")).2
 }
 
 #[test]
 // 書いた点を順に通る輪が範囲になり、fill で塗って書き出すと、輪の中だけが赤く、外は元のまま。
 fn region_add_の_smooth_は輪を範囲にして_fill_と_export_で絵になる() {
+    // Workdir::new は、名前をつけた一時の作業フォルダを作る。
     let dir = Workdir::new("smooth_paint");
     init_wide(&dir);
+    // 元の画素の色（配列）。
     let back = [50, 60, 70, 255];
 
+    // --smooth は、値を取らない旗。
     let line = ran(
         &dir,
         &[
@@ -5950,28 +5961,37 @@ fn region_add_の_smooth_は輪を範囲にして_fill_と_export_で絵にな�
     );
     let pixels = fill_and_export(&dir);
 
+    // JSON の値（Value）は、文字・bool・数と、そのまま == で比べられる。
     assert_eq!(line["command"], "region_add");
     assert_eq!(line["dry_run"], false);
     assert_eq!(line["region_id"], "r1");
     assert_eq!(line["project_revision"], 2);
     // 輪の中（点が囲む真ん中あたり）は赤。
+    // pixel_at(画素の並び, 幅, x, y) は、1 画素の 4 バイト。配列と中身を比べる。
     assert_eq!(pixel_at(&pixels, 60, 30, 20), [255, 0, 0, 255]);
     // 四隅は元のまま。
+    // 四隅の組を、x と y に分けて 1 つずつ。
     for (x, y) in [(0, 0), (59, 0), (0, 39), (59, 39)] {
         assert_eq!(pixel_at(&pixels, 60, x, y), back, "{x},{y}");
     }
     // 範囲の bbox の外の画素は、全部元のまま。
+    // & は借りる（複製しない）。
     let bbox = &line["bbox"];
+    // (a, b) = (c, d) は、組を 2 つの変数に分ける。as_u64 は、非負の整数なら Some(u64)。unwrap_or(0) は、無ければ 0。
     let (left, top) = (
         bbox["x"].as_u64().unwrap_or(0),
         bbox["y"].as_u64().unwrap_or(0),
     );
+    // 左 + 幅が、右の端。下の bottom も、上 + 高さ。
     let right = left + bbox["w"].as_u64().unwrap_or(0);
     let bottom = top + bbox["h"].as_u64().unwrap_or(0);
+    // 0..40 は 0 から 39。_u32 は、数の型を u32 にする書き方。
     for y in 0..40_u32 {
         for x in 0..60_u32 {
+            // (a..b).contains(&n) は、n が a 以上 b 未満か。x と y は u32 なので、u64 に広げて比べる。&& は「かつ」。
             let inside =
                 (left..right).contains(&u64::from(x)) && (top..bottom).contains(&u64::from(y));
+            // ! は否定。bbox の外だけ確かめる。
             if !inside {
                 assert_eq!(pixel_at(&pixels, 60, x, y), back, "{x},{y}");
             }
@@ -5984,6 +6004,7 @@ fn region_add_の_smooth_は輪を範囲にして_fill_と_export_で絵にな�
 fn region_add_の_smooth_は書いた点を全部通る多角形を保存する() {
     let dir = Workdir::new("smooth_points");
     init_wide(&dir);
+    // 書いた点の配列（RING と同じ 4 点）。f64 の組。
     let points = [(10.0, 8.0), (50.0, 10.0), (45.0, 32.0), (14.0, 30.0)];
 
     ran(
@@ -6002,11 +6023,15 @@ fn region_add_の_smooth_は書いた点を全部通る多角形を保存する(
     let polygon = saved_polygon(&dir);
     // 曲線を割った点は、書いた点より多い。
     assert!(polygon.len() > points.len());
+    // 配列を 1 組ずつ取り出して、x と y に分ける。
     for (x, y) in points {
+        // json! で [x, y] の JSON の値を作る。contains は、並びにその要素があるか。最後の文は、失敗したとき出す。{x},{y} は変数の値を埋める。
         assert!(polygon.contains(&serde_json::json!([x, y])), "{x},{y}");
     }
     // 最後の点は最初の点と違う（閉じた多角形として、最初を繰り返さない）。
+    // first と last は Option<&Value>。assert_ne! は、等しくないことを確かめる。
     assert_ne!(polygon.first(), polygon.last());
+    // feather は JSON の数。1.0 と比べる。
     assert_eq!(
         dir.read_json(".paint/project.json")["regions"][0]["feather"],
         1.0
@@ -6018,6 +6043,7 @@ fn region_add_の_smooth_は書いた点を全部通る多角形を保存する(
 fn region_add_の_smooth_のログと_project_json_は_smooth_を書かず形が変わらない() {
     let dir = Workdir::new("smooth_log");
     init_wide(&dir);
+    // blob_names は、保存した blob の名前の並び。あとで、増えていないか比べる。
     let blobs_before = blob_names(&dir);
 
     ran(
@@ -6033,16 +6059,22 @@ fn region_add_の_smooth_のログと_project_json_は_smooth_を書かず形が
         ],
     );
 
+    // log_lines は、ログの各行の JSON の並び。
     let lines = log_lines(&dir);
+    // 3 行は、ヘッダ・init・region_add。
     assert_eq!(lines.len(), 3);
+    // lines[2] は 3 行目（番号は 0 から）。
     assert_eq!(lines[2]["op"], "region_add");
     assert_eq!(lines[2]["seq"], 2);
     assert_eq!(lines[2]["region"]["id"], "r1");
     assert_eq!(
         lines[2]["region"]["polygon"],
+        // json!(..) に変数を入れて、JSON の値にして比べる。
         serde_json::json!(saved_polygon(&dir))
     );
+    // get は、JSON のオブジェクトの項目（無ければ None）。is_none は、None か。smooth の項目が無いこと。
     assert!(lines[2]["region"].get("smooth").is_none());
+    // op の直下にも無い。
     assert!(lines[2].get("smooth").is_none());
     // 範囲だけを足すので、画像の blob は増えない。
     assert_eq!(blob_names(&dir), blobs_before);
@@ -6072,6 +6104,7 @@ fn region_add_の_smooth_なしは書いた点そのままで_phase_1_と同じ�
 
     assert_eq!(
         saved_polygon(&dir),
+        // json! で [[x, y], ...] の JSON を作り、as_array で並びとして取り出して、saved_polygon と同じ Vec<Value> にそろえる。
         serde_json::json!([[10.0, 8.0], [30.0, 8.0], [30.0, 28.0], [10.0, 28.0]])
             .as_array()
             .cloned()
@@ -6079,7 +6112,9 @@ fn region_add_の_smooth_なしは書いた点そのままで_phase_1_と同じ�
     );
     for y in 0..40_u32 {
         for x in 0..60_u32 {
+            // 四角の中（x が 10〜29、y が 8〜27）か。
             let red = (10..30).contains(&x) && (8..28).contains(&y);
+            // if は式。赤か元の色を、expected に入れる。
             let expected = if red {
                 [255, 0, 0, 255]
             } else {
@@ -6093,19 +6128,23 @@ fn region_add_の_smooth_なしは書いた点そのままで_phase_1_と同じ�
 #[test]
 // apply の region_add に smooth: true を書くと、コマンドの --smooth と同じ project.json・ログ・blob になる。smooth を省く・false は、--smooth なしと同じ。
 fn apply_の_region_add_の_smooth_はコマンドと同じ結果になる() {
+    // 4 つの作業フォルダ。by_ は smooth が true、plain_ は smooth が false か省略。
     let by_apply = Workdir::new("smooth_apply_a");
     let by_command = Workdir::new("smooth_apply_b");
     let plain_apply = Workdir::new("smooth_apply_c");
     let plain_command = Workdir::new("smooth_apply_d");
+    // 借りた（&）4 つの配列を、1 つずつ取り出す。dir は &Workdir。
     for dir in [&by_apply, &by_command, &plain_apply, &plain_command] {
         init_wide(dir);
     }
+    // write_ops は、ops.ndjson に文を書く補助。r##"..."## は、中に " と # を書ける文字列（"#ff0000" があるので # を 2 つ）。
     write_ops(
         &by_apply,
         r##"{"op":"region_add","region":{"id":"r1","polygon":[[10,8],[50,10],[45,32],[14,30]],"feather":0.5,"smooth":true}}
 {"op":"fill","region":"r1","color":"#ff0000"}
 "##,
     );
+    // こちらは "# が出てこないので、r#"..."# で足りる。
     write_ops(
         &plain_apply,
         r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10],[45,32],[14,30]],"feather":0.5,"smooth":false}}
@@ -6131,6 +6170,7 @@ fn apply_の_region_add_の_smooth_はコマンドと同じ結果になる() {
         &["fill", "--region", "r1", "--color", "#ff0000"],
     );
     ran(&plain_apply, &["apply", "ops.ndjson"]);
+    // _ は、回数だけ使い、値は使わない印。同じ region add を 2 回足す。
     for _ in 0..2 {
         ran(
             &plain_command,
@@ -6138,7 +6178,9 @@ fn apply_の_region_add_の_smooth_はコマンドと同じ結果になる() {
         );
     }
 
+    // project_snapshot は、.paint の中身（名前と byte の組の Vec）を返す補助。== で、全部同じか比べる。
     assert_eq!(project_snapshot(&by_apply), project_snapshot(&by_command));
+    // steps は JSON の配列。[0] は最初の要素。
     assert_eq!(line["steps"][0]["id"], "r1");
     assert_eq!(
         project_snapshot(&plain_apply),
@@ -6155,6 +6197,7 @@ fn region_add_の_smooth_の_dry_run_は何も書かず本番と同じ_bbox_を�
     let real = Workdir::new("smooth_real");
     init_wide(&dry);
     init_wide(&real);
+    // snapshot は、フォルダの中身の記録。dry.file は、作業フォルダの中の道。あとで、変わっていないか比べる。
     let before = snapshot(&dry.file(".paint"));
 
     let preview = ran(
@@ -6186,6 +6229,7 @@ fn region_add_の_smooth_の_dry_run_は何も書かず本番と同じ_bbox_を�
     assert_eq!(preview["dry_run"], true);
     assert_eq!(preview["bbox"], written["bbox"]);
     assert_eq!(preview["tiles"], written["tiles"]);
+    // dry-run には region_id の項目が無い（get が None）。
     assert!(preview.get("region_id").is_none());
     assert_eq!(snapshot(&dry.file(".paint")), before);
 }
@@ -6197,10 +6241,12 @@ fn region_add_の_smooth_は期待する版が違えば終了コード4で何も
     init_wide(&dir);
     let before = snapshot(&dir.file(".paint"));
 
+    // &[...][..] は、配列を借りて、全部の並び（&[&str]）にする。長さの違う配列を、同じ型にそろえられる。
     for extra in [
         &["--expected-revision", "9"][..],
         &["--expected-revision", "9", "--dry-run"][..],
     ] {
+        // mut は、あとで足すため。vec! は Vec を作る。
         let mut args = vec![
             "region",
             "add",
@@ -6210,10 +6256,13 @@ fn region_add_の_smooth_は期待する版が違えば終了コード4で何も
             "0",
             "--smooth",
         ];
+        // extend_from_slice は、並びの全部を末尾に足す。
         args.extend_from_slice(extra);
 
+        // &args は、Vec を並びとして借りる。paint は、動かして結果（終了コードと出力）を返す。ran と違い、失敗しても止まらない。
         let output = dir.paint(&args);
 
+        // code() は Option<i32>（信号で終わると None）。Some(4) と比べる。{extra:?} は、値をデバッグの形で埋める。
         assert_eq!(output.status.code(), Some(4), "{extra:?}");
         assert_eq!(snapshot(&dir.file(".paint")), before);
     }
@@ -6237,25 +6286,34 @@ fn region_add_の_smooth_の誤りは終了コード2で何も書かない() {
     let dir = Workdir::new("smooth_bad");
     init_wide(&dir);
     let before = snapshot(&dir.file(".paint"));
+    // クロージャ。count 個の点を x,y の文にして、空白でつないだ文字を返す。
     let many = |count: u32| {
         (0..count)
+            // {} は、後ろの引数を順に埋める。% は余りで、* と同じ強さ（左から）。x は 2 か 32、y は 3〜16。
             .map(|index| format!("{},{}", 2 + index % 2 * 30, 3 + index % 14))
+            // collect::<Vec<_>>() は、並びを Vec にする（_ は型を任せる）。
             .collect::<Vec<_>>()
+            // join は、文字の Vec を空白でつなぐ。
             .join(" ")
     };
+    // クロージャを呼ぶ。1,000 個を超える。
     let over = many(1001);
+    // 型は、(&str, &str) の組が 7 つの配列。(多角形, feather) の順。
     let cases: [(&str, &str); 7] = [
         ("10,8 50,10", "0"),
         ("10,8 50,10 50,10 45,32", "0"),
         // 最後が最初と同じ点（輪を閉じる書き方）は、続けて同じ点として断る。
         ("10,8 50,10 45,32 10,8", "0"),
+        // &over は、String を &str として借りる。
         (&over, "0"),
         ("10,8 20,18 30,28", "0"),
         ("500,500 600,500 600,600 500,600", "0"),
+        // feather が負。
         (RING, "-1"),
     ];
 
     for (polygon, feather) in cases {
+        // bool の配列。本番と --dry-run の両方で確かめる。
         for dry_run in [false, true] {
             let mut args = vec![
                 "region",
@@ -6266,6 +6324,7 @@ fn region_add_の_smooth_の誤りは終了コード2で何も書かない() {
                 feather,
                 "--smooth",
             ];
+            // args.push は、末尾に 1 つ足す。
             if dry_run {
                 args.push("--dry-run");
             }
@@ -6273,8 +6332,10 @@ fn region_add_の_smooth_の誤りは終了コード2で何も書かない() {
             let output = dir.paint(&args);
 
             assert_eq!(output.status.code(), Some(2), "{polygon} {dry_run}");
+            // stdout は byte の Vec。空なら、成功の JSON は出ていない。
             assert!(output.stdout.is_empty(), "{polygon}");
             assert_eq!(
+                // error_json は、標準エラーの JSON。kind が invalid_input か。
                 error_json(&output)["error"]["kind"],
                 "invalid_input",
                 "{polygon}"
@@ -6287,6 +6348,7 @@ fn region_add_の_smooth_の誤りは終了コード2で何も書かない() {
         "region",
         "add",
         "--polygon",
+        // &many(1000) は、一時の文字を借りる（この式の間だけ生きる）。
         &many(1000),
         "--feather",
         "0",
@@ -6302,6 +6364,7 @@ fn apply_の_region_add_の_smooth_の誤りは行番号つきの終了コード
     let dir = Workdir::new("smooth_apply_bad");
     init_wide(&dir);
     let before = snapshot(&dir.file(".paint"));
+    // r#"..."# は、中に " を書ける文字列。誤りの行を並べる。
     let bad = [
         r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10],[45,32]],"feather":0,"smooth":"true"}}"#,
         r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10],[45,32]],"feather":0,"smooth":1}}"#,
@@ -6313,11 +6376,13 @@ fn apply_の_region_add_の_smooth_の誤りは行番号つきの終了コード
     ];
 
     for text in bad {
+        // 1 行目は checkpoint（正しい行）、2 行目が誤りの行。{{ と }} は { と } の 1 文字。&format! は、作った文字を借りる。
         write_ops(&dir, &format!("{{\"op\":\"checkpoint\"}}\n{text}\n"));
 
         let output = dir.paint(&["apply", "ops.ndjson"]);
 
         assert_eq!(output.status.code(), Some(2), "{text}");
+        // error.line は、誤りの行番号（2 行目）。
         assert_eq!(error_json(&output)["error"]["line"], 2, "{text}");
         assert_eq!(snapshot(&dir.file(".paint")), before, "{text}");
     }
@@ -6345,20 +6410,24 @@ fn 空のフォルダで_smooth_のログを再生すると元と同じになる
         &original,
         &["fill", "--region", "r1", "--color", "#00ffff80"],
     );
+    // fs::copy は、ファイルを複製する。expect は、失敗なら panic。
     fs::copy(original.file(".paint/log.ndjson"), empty.file("log.ndjson")).expect("複製できる");
     let blobs = relative_blobs(&original);
 
+    // replay_args は、再生の引数（4 つの文字の配列）を作る補助。
     let line = ran(&empty, &replay_args(&blobs));
     ran(&original, &["export", "out.png"]);
     ran(&empty, &["export", "out.png"]);
 
     assert_eq!(project_snapshot(&empty), project_snapshot(&original));
     assert_eq!(
+        // read_png の組（幅・高さ・画素）を、そのまま比べる。
         read_png(&empty.file("out.png")),
         read_png(&original.file("out.png"))
     );
     assert_eq!(line["replay"], true);
     assert_eq!(line["ops"], 3);
+    // json!([]) は、空の JSON の配列。
     assert_eq!(line["warnings"], serde_json::json!([]));
 }
 
@@ -6380,9 +6449,11 @@ fn ログの_region_add_に_smooth_があると終了コード2で止まり何�
             "--smooth",
         ],
     );
+    // read_to_string は、ファイルを文字として読む。
     let log = fs::read_to_string(original.file(".paint/log.ndjson")).expect("読める");
 
     for smooth in ["true", "false"] {
+        // log の region の { の直後に smooth の項目を差し込んで書く。format! の {{ は { の 1 文字、{smooth} は変数の値。
         fs::write(
             empty.file("log.ndjson"),
             log.replace(

@@ -79,6 +79,7 @@ fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
         .filter(|(name, _)| *name != "seq" && *name != "image")
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
+    // parse_op の代わりに logged_op を呼ぶ。? は、Err ならその場で返す。
     let op = logged_op(&rest)?;
     // id を省くと番号が振り直されるので、ログの行では必須。{ id: None, .. } は「id が無い」形。| は「または」。
     if matches!(
@@ -100,23 +101,31 @@ fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
 }
 
 // ログの op の行を読む。ops.ndjson と同じ読み方（parse_op）の前に、ログだけの決まり（smooth を書けない）を確かめる。
+// Fields は、JSON のオブジェクトの型の別名。&Fields は借りる。Err の中身は、人が読む文（String）。
 fn logged_op(fields: &Fields) -> Result<Op, String> {
+    // 値は使わず、断るかどうかだけを確かめる（Err ならここで抜ける）。
     reject_smooth(fields)?;
 
+    // 最後の式（; が無い）が、戻り値。
     parse_op(fields)
 }
 
 // ログの region_add は、なめらかにした後の点を polygon に持つので、smooth は書けない（知らない項目として断る。false でも同じ）。
+// Result<(), String> は、成功なら値なし（()）、失敗なら説明の文。
 fn reject_smooth(fields: &Fields) -> Result<(), String> {
     // region が文字（fill など）なら as_object は None。オブジェクトのときだけ smooth の有無を見る。
+    // get は Option<&Value>。and_then(Value::as_object) は、オブジェクトのときだけ Some にする（関数の名前をそのまま渡す）。is_some_and は、Some のときだけ条件を調べる。|region| ... はクロージャ。contains_key は、その名前の項目があるか。
     let found = fields
         .get("region")
         .and_then(Value::as_object)
         .is_some_and(|region| region.contains_key("smooth"));
+    // found が true（smooth の項目がある）ときだけ入る。
     if found {
+        // return は、関数をここで抜ける。to_string は、&str から String を作る。
         return Err("知らない項目です: smooth".to_string());
     }
 
+    // () は「値なし」。成功の印。
     Ok(())
 }
 
@@ -218,21 +227,29 @@ mod tests {
     }
 
     #[test]
+    // 名前が長いので、rustfmt が { を次の行に置く。中身は普通の関数と同じ。
     fn ログの_region_add_は_smooth_を書けず_false_でも知らない項目として_3_行目の引数エラーになる()
     {
+        // 文字の配列を 1 つずつ取り出す。true と false の両方で、同じ確かめをする。
         for smooth in ["true", "false"] {
+            // ADD は、テストの region_add の行（定数）。replace は、文字を置き換えた新しい文字を返す。ここでは feather の後ろに smooth を足す。
             let line = ADD.replace(
                 "\"feather\":0",
+                // format! で作った文字を借りて、replace の 2 つ目の引数にする。{smooth} は変数の値。
                 &format!("\"feather\":0,\"smooth\":{smooth}"),
             );
+            // {HEADER} と {INIT} は、同じ名前の定数。{} は、後ろの引数を埋める。ADD の seq は 3（MARK を挟む並び用）なので、MARK を省くここでは 2 に直す。
             let text = format!(
                 "{HEADER}\n{INIT}\n{}\n",
                 line.replace("\"seq\":3", "\"seq\":2")
             );
 
+            // as_bytes は、文字を byte の並びとして借りる。expect_err は、Err の中身を取り出す（Ok なら &text を添えて panic。expect の反対）。
             let failed = parse_log(text.as_bytes()).expect_err(&text);
 
+            // line は Option（行番号）。Some(3) は 3 行目。{text} は変数の値を埋める。
             assert_eq!(failed.line, Some(3), "{text}");
+            // matches! は、形が合うかを bool にする。_ は中身を使わない印。
             assert!(matches!(failed.error, Error::InvalidInput(_)), "{text}");
         }
     }

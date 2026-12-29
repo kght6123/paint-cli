@@ -82,9 +82,12 @@ fn region(polygon: &str, feather: f64) -> String {
 }
 
 // 範囲 r1 を、点を順に通るなめらかな輪（smooth）で足す操作の1行。polygon は region と同じ [[x,y],…]。
+// fn の引数 &str は借りた文字、-> String は新しく作った文字。region と同じ形。
 fn smooth_region(polygon: &str, feather: f64) -> String {
+    // format! は文字を組み立てるマクロ。{polygon} と {feather} は、同じ名前の引数の値をそのまま埋める。
     format!(
         // region と同じ形に、"smooth":true の項目を足す（apply の入力だけが書ける）。
+        // 文字列の中の {{ と }} は、format! では { と } の 1 文字。\" は、文字列の中の " の 1 文字。
         "{{\"op\":\"region_add\",\"region\":{{\"id\":\"r1\",\"polygon\":{polygon},\"feather\":{feather},\"smooth\":true}}}}\n"
     )
 }
@@ -164,6 +167,7 @@ fn cases() -> Vec<Case> {
             // 5 つの点を順に通る、なめらかな輪を塗る見本（ぼかし 0）。
             name: "region_smooth",
             input: flat,
+            // + &fill(..) は、文字（String）に、借りた文字をつなぐ。2 つの操作の行が 1 つの ops になる。
             ops: smooth_region("[[16,4],[27,11],[23,26],[9,25],[5,11]]", 0.0) + &fill("#ff8000"),
         },
     ]

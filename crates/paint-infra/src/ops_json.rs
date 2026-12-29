@@ -130,6 +130,7 @@ fn patch_self_op(fields: &Fields) -> Result<Op, String> {
 fn region_add_op(fields: &Fields) -> Result<Op, String> {
     let fields = known(fields, &["type", "op", "region"])?;
     // smooth は、apply の入力だけが書ける（ログの行は log_json.rs が断る）。
+    // known は、知らない項目があれば Err にする。&[...] は、許す名前の並び。smooth を足した。
     let region = known(
         object(fields, "region")?,
         &["id", "polygon", "feather", "smooth"],
@@ -146,6 +147,7 @@ fn region_add_op(fields: &Fields) -> Result<Op, String> {
             .ok_or_else(|| "feather は数にしてください".to_string())?,
         id: optional_text(region, "id")?,
         polygon: polygon.iter().map(point).collect::<Result<_, _>>()?,
+        // optional_bool は Result<Option<bool>, _>。? で Err を返し、unwrap_or(false) で、無い（None）なら false にする。
         smooth: optional_bool(region, "smooth")?.unwrap_or(false),
     })
 }
@@ -206,6 +208,7 @@ pub(crate) fn text(fields: &Fields, name: &str) -> Result<String, String> {
 // 無いか null は None。文字でない値は断る。
 fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, String> {
     match fields.get(name) {
+        // | は「または」。項目が無いか null なら、Ok(None)（省いた）。
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(found)) => Ok(Some(found.clone())),
         Some(_) => Err(format!("{name} は文字にしてください")),
@@ -213,10 +216,14 @@ fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, String> 
 }
 
 // 無いか null は None。true か false 以外の値は断る。
+// optional_text と同じ形で、bool を読む。
 fn optional_bool(fields: &Fields, name: &str) -> Result<Option<bool>, String> {
+    // get は Option<&Value>。形ごとに分ける。
     match fields.get(name) {
         None | Some(Value::Null) => Ok(None),
+        // Value::Bool(found) の found は &bool。* で借りを外して bool にし、Some に包む。
         Some(Value::Bool(found)) => Ok(Some(*found)),
+        // _ は何でも合う。数・文字・配列などは Err。{name} は引数の値。
         Some(_) => Err(format!("{name} は true か false にしてください")),
     }
 }
@@ -312,6 +319,7 @@ mod tests {
                     feather: region.feather,
                     id: Some(region.id),
                     polygon: region.polygon,
+                    // 新しい項目。smooth を省いた行と同じ意味なので false。
                     smooth: false,
                 },
             ),
@@ -424,11 +432,14 @@ mod tests {
 
     #[test]
     fn region_add_の_smooth_は_true_か_false_で読み_省くと_false() {
+        // 引数に型を付けたクロージャ。smooth の文を後ろに足した region_add の行を作る。
         let line = |smooth: &str| {
+            // format! の中の {{ と }} は { と } の 1 文字。値を埋めるのは {smooth} だけ。
             format!(
                 "{{\"op\":\"region_add\",\"region\":{{\"polygon\":[[0,0],[3,0],[0,3]],\"feather\":0{smooth}}}}}"
             )
         };
+        // (行, 期待する smooth) の組の配列。省く・false・true・null の 4 つ。
         let cases = [
             (line(""), false),
             (line(",\"smooth\":false"), false),
@@ -436,10 +447,13 @@ mod tests {
             (line(",\"smooth\":null"), false),
         ];
 
+        // 組を text と expected に分けて、1 つずつ取り出す。
         for (text, expected) in cases {
+            // as_bytes で byte の並びにして渡す。expect は、Err なら &text を添えて panic。
             let parsed = parse_ops(text.as_bytes()).expect(&text);
 
             assert!(
+                // matches! の形に if を足すと、形が合って、かつ条件を満たすか。{ smooth, .. } は smooth だけ取り出し、.. は残りの項目を使わない印。parsed[0] は最初の要素。
                 matches!(parsed[0].op, Op::RegionAdd { smooth, .. } if smooth == expected),
                 "{text}"
             );
@@ -448,13 +462,17 @@ mod tests {
 
     #[test]
     fn region_add_の_smooth_が_true_か_false_でなければ行番号つきの引数エラーになる() {
+        // 文字の配列。"true" は、文字の true（bool の true ではない）。1・0・[] も bool ではない。
         for smooth in ["\"true\"", "1", "0", "[]"] {
+            // {{ と }} は { と } の 1 文字。{smooth} は変数の値。
             let text = format!(
                 "{{\"op\":\"region_add\",\"region\":{{\"polygon\":[[0,0],[3,0],[0,3]],\"feather\":0,\"smooth\":{smooth}}}}}"
             );
 
+            // expect_err は、Err の中身を取り出す（Ok なら panic）。
             let failed = parse_ops(text.as_bytes()).expect_err(&text);
 
+            // 入力は 1 行だけなので、行番号は Some(1)。
             assert_eq!(failed.line, Some(1), "{text}");
             assert!(matches!(failed.error, Error::InvalidInput(_)), "{text}");
         }

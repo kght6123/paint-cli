@@ -257,6 +257,7 @@ enum RegionAction {
         polygon: commands::Polygon,
         // 付ければ、点を順に全部通る閉じた曲線を割った多角形を、範囲にする。付けなければ、点を結んだ多角形のまま。
         #[arg(long)]
+        // bool は true か false。#[arg(long)] の bool は、--smooth を付けると true、付けないと false（値は取らない旗）。
         smooth: bool,
     },
 }
@@ -310,6 +311,7 @@ fn run() -> Result<(), Failure> {
             Command::Patch(args) => run_patch(args),
             Command::Pick { point } => commands::run_pick(point.0, point.1),
             // region の分岐は、run の長さを抑えるため run_region に分けた。
+            // { action } は、Region の中の action だけを取り出す書き方（名前だけ書く省略）。
             Command::Region { action } => run_region(action),
             // from と to は、そのまま DiffRequest の同じ名前の項目に入る（名前だけ書く省略）。
             Command::Diff { from, to } => commands::run_diff(&DiffRequest { from, to }),
@@ -413,9 +415,11 @@ fn run_checkpoint(args: CheckpointArgs) -> Result<(), Failure> {
 }
 
 // region の下のサブコマンドを、ユースケースの頼み方（RegionAdd）にして呼ぶ。dry_run は、別の引数にする。
+// action は、RegionAction を持ち主ごと受け取る（& が無い）。戻り値は run と同じ形。
 fn run_region(action: RegionAction) -> Result<(), Failure> {
     // match は、形ごとに分ける。いまは Add だけ。{ } の中の名前で、値を取り出す。
     match action {
+        // Add { ... } の形の値から、同じ名前の変数に取り出す。smooth は新しい項目。右の => 以降で、取り出した値を使って run_region_add を呼ぶ。
         RegionAction::Add {
             dry_run,
             expected_revision,
@@ -423,6 +427,7 @@ fn run_region(action: RegionAction) -> Result<(), Failure> {
             polygon,
             smooth,
         } => commands::run_region_add(
+            // RegionAdd { ... } は、構造体の値を作る式。項目と同じ名前の変数は、名前だけ書ける（expected_revision・feather・smooth）。& で借りて渡す。
             &RegionAdd {
                 expected_revision,
                 feather,
