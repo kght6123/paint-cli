@@ -43,7 +43,7 @@ test('base と head を撮って見比べ、変更・追加・削除・変化な
     const head = makeStorybook('head', { same: '#f00', changed: '#0ff', fresh: '#f0f', noisy: '#888' }, ['noisy']);
     const out = join(root, 'out');
 
-    await runCapture({ base, head, out, noisePixels: 50, baseSha: 'b1', headSha: 'h1' });
+    await runCapture({ base, head, out, noiseRatio: 0.001, baseSha: 'b1', headSha: 'h1' });
 
     const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')) as Report;
     const byId = Object.fromEntries(report.stories.map((story) => [story.id, story]));
@@ -54,8 +54,9 @@ test('base と head を撮って見比べ、変更・追加・削除・変化な
         'removed',
         'added',
     ]);
-    // 点は 3 画素で、上限（50）以下なので、変化なし（ノイズ）。
+    // 点は 3 画素（200 × 100 の 0.015%）で、上限（0.1%）以下なので、変化なし（ノイズ）。件数は report に残る。
     expect(byId.noisy).toMatchObject({ status: 'unchanged', noise: true });
+    expect(report.noiseCount).toBe(1);
     expect(byId.changed?.diffPixels).toBe(200 * 100);
     expect(report).toMatchObject({ baseSha: 'b1', headSha: 'h1', errors: [] });
     // 変わった画面は、base・head・差分の画像を書く。追加は head だけ、削除は base だけ。変化なしは書かない。
@@ -66,11 +67,42 @@ test('base と head を撮って見比べ、変更・追加・削除・変化な
     expect(existsSync(join(out, 'images/same.head.jpg'))).toBe(false);
 }, 90_000);
 
+test('ノイズの上限が 0 なら、3 画素の違いも変更として見つかり、画像の指紋は画像の sha256（64 文字）になる', async () => {
+    const base = makeStorybook('base-strict', { dot: '#888' });
+    const head = makeStorybook('head-strict', { dot: '#888' }, ['dot']);
+    const out = join(root, 'out-strict');
+
+    await runCapture({ base, head, out, noiseRatio: 0 });
+
+    const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')) as Report;
+    expect(report.stories[0]).toMatchObject({ status: 'changed', diffPixels: 3 });
+    expect(report.stories[0]?.noise).toBeUndefined();
+    expect(report.noiseCount).toBe(0);
+    expect(report.stories[0]?.headHash).toMatch(/^[0-9a-f]{64}$/);
+}, 60_000);
+
+test('小さな色の変化（#646464 → #6c6c6c）でも、画像の指紋は変わる（承認が引き継がれない）', async () => {
+    const base = makeStorybook('base-hue', { c: '#646464' });
+    const outs = ['out-hue-1', 'out-hue-2'];
+    const heads = [makeStorybook('head-hue-1', { c: '#646464' }), makeStorybook('head-hue-2', { c: '#6c6c6c' })];
+
+    const hashes: (string | null | undefined)[] = [];
+    for (const [i, head] of heads.entries()) {
+        await runCapture({ base, head, out: join(root, outs[i] ?? ''), noiseRatio: 0.001 });
+        const report = JSON.parse(readFileSync(join(root, outs[i] ?? '', 'report.json'), 'utf8')) as Report;
+        hashes.push(report.stories[0]?.headHash);
+    }
+
+    expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashes[1]).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashes[0]).not.toBe(hashes[1]);
+}, 90_000);
+
 test('base の Storybook が無ければ、全部の見本を追加として扱う', async () => {
     const head = makeStorybook('head-only', { a: '#f00' });
     const out = join(root, 'out-added');
 
-    await runCapture({ base: join(root, 'no-such-dir'), head, out, noisePixels: 50 });
+    await runCapture({ base: join(root, 'no-such-dir'), head, out, noiseRatio: 0.001 });
 
     const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')) as Report;
     expect(report.stories.map((story) => story.status)).toEqual(['added']);
@@ -78,6 +110,6 @@ test('base の Storybook が無ければ、全部の見本を追加として扱�
 
 test('head の Storybook が無ければ、使い方の誤りとして止まる', async () => {
     await expect(
-        runCapture({ head: join(root, 'no-such-dir'), out: join(root, 'out-none'), noisePixels: 50 }),
+        runCapture({ head: join(root, 'no-such-dir'), out: join(root, 'out-none'), noiseRatio: 0.001 }),
     ).rejects.toThrow('head の Storybook');
 });
