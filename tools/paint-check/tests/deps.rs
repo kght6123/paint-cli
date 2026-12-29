@@ -4,7 +4,7 @@ use serde_json::Value;
 // BTreeMap は、キーで並べた対応表。BTreeSet は、重複しない値を並べた集まり。difference で「こちらにあって、あちらに無いもの」を取れる。
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 // Command は、外のプログラム（ここでは cargo）を動かす。
 use std::process::Command;
 
@@ -29,6 +29,72 @@ struct Member {
     name: String,
     internal: BTreeSet<String>,
     external: BTreeSet<String>,
+}
+
+// 作り捨ての作業場所（ワークスペース）。クレート low と high があり、high は low を使う（正しい向き）。low の逆向きの使い方は、呼ぶ側が決める。Drop で消す。
+// struct Pair(PathBuf) は、PathBuf を 1 つだけ持つ構造体（タプル構造体）。中身は self.0 で取り出す。
+struct Pair(PathBuf);
+
+impl Pair {
+    // low_dependencies は low の Cargo.toml の [dependencies] に足す行、low_source は low の lib.rs の中身。
+    fn new(label: &str, low_dependencies: &str, low_source: &str) -> Self {
+        // 一時フォルダの下に、ラベルとプロセス番号を付けた名前の場所を決める（ほかのテストと重ならない）。いまある場所は、先に消す。
+        let root =
+            std::env::temp_dir().join(format!("paint-check-deps-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        // manifest は、Cargo.toml の文字を作るクレート名と [dependencies] の行を受け取るクロージャ。format! の {name} は、変数を埋め込む。\" は、文字の中の " 、\n は改行。
+        let manifest = |name: &str, dependencies: &str| {
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{dependencies}"
+            )
+        };
+        // (道, 中身) の組を並べて、順にファイルにする。5 つの組の型をそろえるため、中身は全部 String にしている（to_string()）。
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"low\", \"high\"]\nresolver = \"3\"\n".to_string(),
+            ),
+            ("low/Cargo.toml", manifest("low", low_dependencies)),
+            ("low/src/lib.rs", low_source.to_string()),
+            (
+                "high/Cargo.toml",
+                manifest("high", "low = { path = \"../low\" }\n"),
+            ),
+            (
+                "high/src/lib.rs",
+                "pub fn up() -> u32 {\n    low::base() + 1\n}\n".to_string(),
+            ),
+        ] {
+            // join は道をつなぐ。parent() は 1 つ上のフォルダ（Option）。unwrap_or(&root) は、無ければ root。create_dir_all は、途中のフォルダも作る。
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap_or(&root))
+                .unwrap_or_else(|error| panic!("作れません: {error}"));
+            fs::write(&file, text).unwrap_or_else(|error| panic!("書けません: {error}"));
+        }
+
+        // Self(値) は、タプル構造体 Pair を作る（Self は、いま実装している型 Pair）。
+        Self(root)
+    }
+
+    // cargo を、この作業場所で動かす。--offline は、通信しない（外のクレートが無いので要らない）。target は作業場所の中に置いて、本物の target を汚さない。
+    // 戻り値の std::process::Output は、終了の状態（status）・標準出力（stdout）・標準エラー（stderr）をまとめた型。
+    fn cargo(&self, subcommand: &[&str]) -> std::process::Output {
+        // env!("CARGO") は、いま動いている cargo の場所（上の members と同じ）。args は複数の引数、arg は 1 つ。env は、動かす先だけの環境変数。
+        Command::new(env!("CARGO"))
+            .args(subcommand)
+            .arg("--offline")
+            .current_dir(&self.0)
+            .env("CARGO_TARGET_DIR", self.0.join("target"))
+            .output()
+            .unwrap_or_else(|error| panic!("cargo を動かせません: {error}"))
+    }
+}
+
+// Drop は、変数が使われなくなるときに自動で動く後片付け（names.rs・guards.rs の TempDir と同じ）。テストが落ちても、作業場所を消す。
+impl Drop for Pair {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 // cargo metadata --no-deps を動かして、ワークスペースの全クレートと、その依存を読む。--no-deps は、依存の依存まで広げない指定。
@@ -249,11 +315,11 @@ fn 許可表と実際のクレートの一覧が一致する() {
     assert_eq!(actual, listed);
 }
 
-#[test]
-// 許可された辺は、この6つだけ。cli→{infra, usecase, web}、web→usecase、infra→usecase、usecase→domain。
-// domain は何にも依存しない（辺が無い）。表に辺を足しても消しても赤になる。外部クレートは別のテスト。
-fn 許可表の自作クレート間の辺は決めた全体と完全に一致する() {
-    let expected: BTreeSet<(String, String)> = [
+// 決めた自作クレート間の辺（ハーネス設計 §1 の図）。(依存する側, される側) の組。
+// 戻り値の BTreeSet<(String, String)> は、重複しない (文字, 文字) の組の集まり。並びが決まっているので、assert_eq! で全体を比べられる。
+fn decided_edges() -> BTreeSet<(String, String)> {
+    // [ (..), (..) ] は、組の配列。この配列を、下の .iter().map().collect() で集まりに変える。
+    [
         ("paint-cli", "paint-infra"),
         ("paint-cli", "paint-usecase"),
         ("paint-cli", "paint-web"),
@@ -261,11 +327,38 @@ fn 許可表の自作クレート間の辺は決めた全体と完全に一致�
         ("paint-infra", "paint-usecase"),
         ("paint-usecase", "paint-domain"),
     ]
+    // iter() で 1 組ずつ見て、|(from, to)| で組を 2 つの変数に分け、to_string() で借りた文字から持ち主のいる文字（String）を作る。collect() は、結果を戻り値の型（BTreeSet）に集める。
     .iter()
     .map(|(from, to)| (from.to_string(), to.to_string()))
-    .collect();
+    .collect()
+}
 
-    assert_eq!(edges(&table()), expected);
+#[test]
+// 許可された辺は、この6つだけ。cli→{infra, usecase, web}、web→usecase、infra→usecase、usecase→domain。
+// domain は何にも依存しない（辺が無い）。表に辺を足しても消しても赤になる。外部クレートは別のテスト。
+fn 許可表の自作クレート間の辺は決めた全体と完全に一致する() {
+    // 許可表（deps-allowed.toml）から作った辺と、決めた辺を、集まりごと比べる。1 つでも多くても少なくても落ちる。
+    assert_eq!(edges(&table()), decided_edges());
+}
+
+#[test]
+// 実際の Cargo.toml（cargo metadata）の自作クレート間の辺が、決めた6つと完全に一致する。許可表より少なくても（辺が抜けても）、多くても赤。
+fn 実際の自作クレート間の辺は決めた全体と完全に一致する() {
+    // members() は、cargo metadata で読んだ本物のクレートの一覧。into_iter() は、持ち主ごと取り出す（借りずに渡す）。
+    // flat_map は、各クレートが作る「辺の並び」を 1 つの並びにつなぐ。move は、クロージャが member.name を持ち込む印（上の edges と同じ）。
+    // member.internal は、そのクレートが使う自作クレートの名前の集まり。(依存する側, される側) の組にする。
+    let actual: BTreeSet<(String, String)> = members()
+        .into_iter()
+        .flat_map(|member| {
+            member
+                .internal
+                .into_iter()
+                .map(move |to| (member.name.clone(), to))
+        })
+        .collect();
+
+    // 許可表ではなく本物の Cargo.toml の辺を比べる。許可表より辺が少ない（書き忘れ）ときも赤になる。
+    assert_eq!(actual, decided_edges());
 }
 
 #[test]
@@ -331,4 +424,59 @@ fn 許可表の1行の形は読める() {
 
     assert_eq!(table["paint-check"].external.len(), 2);
     assert!(table["paint-check"].internal.is_empty());
+}
+
+#[test]
+// 比べる相手。正しい向き（high → low）だけなら、コンパイルが通る。下の2つの失敗が、作りの間違いではなく向きのせいだと分かる。
+fn 正しい向きの依存だけならコンパイルが通る() {
+    // 3 つ目の文字は、low の lib.rs の中身。"" は、low が何にも依存しない（Cargo.toml に足す行が無い）。
+    let pair = Pair::new("ok", "", "pub fn base() -> u32 {\n    1\n}\n");
+
+    // cargo check は、実行ファイルを作らずに、コンパイルが通るかだけ確かめる。--quiet は、進み具合の表示を出さない。
+    let output = pair.cargo(&["check", "--quiet"]);
+
+    // status.success() は、終了コードが 0 か。assert! の 2 つ目以降は、落ちたときに出す文（cargo の標準エラー）。
+    // String::from_utf8_lossy は、バイト列を文字にする（読めない部分があっても止まらない）。
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+// Cargo.toml に書いていないクレート（high）を、low の中で使うと、コンパイルエラー（ハーネス設計 §1）。
+fn 逆向きの依存を_cargo_toml_に書かずに使うとコンパイルエラーになる() {
+    let pair = Pair::new(
+        "undeclared",
+        "",
+        "pub fn base() -> u32 {\n    high::up()\n}\n",
+    );
+
+    // low は high を使うが、low の Cargo.toml に high の行が無い（2 つ目が空）。
+    let output = pair.cargo(&["check", "--quiet"]);
+
+    // contains は、文字の中にその文字があるか。error[E…] は、rustc のエラー番号つきの見出し。`high` は、見つからなかったクレートの名前。
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // ! は反転。コンパイルは成功しない。
+    assert!(!output.status.success());
+    assert!(stderr.contains("error[E"), "{stderr}");
+    assert!(stderr.contains("`high`"), "{stderr}");
+}
+
+#[test]
+// 逆向きの依存を Cargo.toml に書いても、low → high → low の輪になって、cargo が断る（コンパイルまで進まない）。
+fn 逆向きの依存を_cargo_toml_に書くと循環として_cargo_が断る() {
+    let pair = Pair::new(
+        "cycle",
+        "high = { path = \"../high\" }\n",
+        "pub fn base() -> u32 {\n    high::up()\n}\n",
+    );
+
+    // cargo metadata は、依存の関係を読んで JSON にする。--no-deps を付けないので、依存をつなぐ段階で輪が見つかる（cyclic = 循環）。
+    let output = pair.cargo(&["metadata", "--format-version", "1"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("cyclic"), "{stderr}");
 }
