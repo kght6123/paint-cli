@@ -4,9 +4,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { parseArgs } from '../scripts/ui-review/args.mts';
-import { approve, publish } from '../scripts/ui-review/commands.mts';
+import { approve, publish, publishCaptured } from '../scripts/ui-review/commands.mts';
 import { buildChecklist } from '../scripts/ui-review/checklist.mts';
 import type { Report } from '../scripts/ui-review/report.mts';
+import { validateCapture } from '../scripts/ui-review/validate.mts';
+import type * as Validate from '../scripts/ui-review/validate.mts';
+
+// 検査（validateCapture）は、ふだんは本物を使い、あるテストだけ、返す値を差し替えられるようにする（vi.fn は、呼ばれた記録と、差し替えを持つ偽の関数）。vi.mock は、ファイルの先頭に巻き上げられて動く。
+vi.mock('../scripts/ui-review/validate.mts', async (importActual) => {
+    const actual = await importActual<typeof Validate>();
+    return { ...actual, validateCapture: vi.fn<typeof Validate.validateCapture>(actual.validateCapture) };
+});
 
 // 偽の fetch が受けた呼び出し 1 回分の記録。Record<string, unknown> は「名前: 何か」の表の型。
 type Call = { method: string; path: string; body: Record<string, unknown> | undefined };
@@ -33,6 +41,11 @@ function tempDir(): string {
     const dir = mkdtempSync(join(tmpdir(), 'paint-ui-cmd-'));
     made.push(dir);
     return dir;
+}
+
+// report.json を読んで、Report として返す（テストで publish に渡す用。本番では、検査を通した値を渡す）。
+function loadReport(path: string): Report {
+    return JSON.parse(readFileSync(path, 'utf8')) as Report;
 }
 
 // 変わった画面が 1 つの、画像の無い撮影結果を、report.json として書く。
@@ -96,7 +109,9 @@ describe('publish（撮影のあとの、コメント・HTML・Artifact・状態
         fakeGitHub(replies);
         const dir = tempDir();
 
-        await publish({ report: writeReport(dir), pr: '7', head: 'abc', html: join(dir, 'out.html') });
+        const path = writeReport(dir);
+
+        await publish(loadReport(path), { report: path, pr: '7', head: 'abc', html: join(dir, 'out.html') });
 
         expect(calls.map((call) => `${call.method} ${call.path.split('?')[0]}`)).toEqual([
             'GET /repos/o/r/issues/7/comments',
@@ -115,7 +130,9 @@ describe('publish（撮影のあとの、コメント・HTML・Artifact・状態
         const summary = join(dir, 'summary.md');
         vi.stubEnv('GITHUB_STEP_SUMMARY', summary);
 
-        await publish({ report: writeReport(dir), pr: '7', head: 'abc' });
+        const path = writeReport(dir);
+
+        await publish(loadReport(path), { report: path, pr: '7', head: 'abc' });
 
         expect(readFileSync(summary, 'utf8')).toContain('UI Diff の Artifact を公開できませんでした');
         // calls.at(-1) は、並びの最後の要素。
@@ -176,6 +193,96 @@ describe('approve（チェックが変わったときの状態の付け直し）
 
         expect(calls.at(-1)?.path).toBe('/repos/o/r/statuses/abc');
         expect(calls.at(-1)?.body).toMatchObject({ state: 'success', target_url: 'http://p/artifacts' });
+    });
+});
+
+const HEAD = 'a'.repeat(40);
+const REPLIES = {
+    'GET /repos/o/r/pulls/7': { head: { sha: HEAD }, html_url: 'http://p' },
+    'GET /repos/o/r/issues/7/comments': [],
+    'POST /repos/o/r/issues/7/comments': { id: 1, html_url: 'http://c' },
+};
+
+// 検査に通る、画像の無い撮影結果を書く。status で、見本の状態を替えられる（不正な値を入れる試験用）。
+function writeValid(dir: string, status = 'added'): string {
+    const stories = [
+        {
+            id: 'a--one',
+            title: 'A',
+            name: 'One',
+            status,
+            headHash: 'b'.repeat(64),
+            diffPixels: null,
+            diffRatio: null,
+            unstable: false,
+        },
+    ];
+    const path = join(dir, 'report.json');
+    writeFileSync(path, JSON.stringify({ baseSha: 'abc1234', headSha: 'def5678', stories, errors: [] }));
+    return path;
+}
+
+describe('publishCaptured（検査・古い実行の確認つきの公開）', () => {
+    test('検査に通り、head も最新なら、公開して承認待ちの状態を付ける', async () => {
+        fakeGitHub(REPLIES);
+
+        await publishCaptured({ report: writeValid(tempDir()), pr: '7', head: HEAD });
+
+        expect(calls.some((call) => call.method === 'POST' && call.path === `/repos/o/r/statuses/${HEAD}`)).toBe(true);
+        expect(calls.find((call) => call.path.includes('/statuses/'))?.body).toMatchObject({ state: 'pending' });
+    });
+
+    test('head が PR の今の head と違う（古い実行）なら、何も書かない', async () => {
+        fakeGitHub({ ...REPLIES, 'GET /repos/o/r/pulls/7': { head: { sha: 'f'.repeat(40) }, html_url: 'http://p' } });
+
+        await publishCaptured({ report: writeValid(tempDir()), pr: '7', head: HEAD });
+
+        expect(calls.map((call) => call.method)).toEqual(['GET']);
+    });
+});
+
+describe('publishCaptured（検査に通らない・形が不正なとき）', () => {
+    test('撮影結果が検査に通らなければ、状態を失敗にして、公開せずに止まる', async () => {
+        fakeGitHub(REPLIES);
+
+        await expect(publishCaptured({ report: writeValid(tempDir(), 'weird'), pr: '7', head: HEAD })).rejects.toThrow(
+            '検査',
+        );
+
+        const statuses = calls.filter((call) => call.path.includes('/statuses/'));
+        expect(statuses).toHaveLength(1);
+        expect(statuses[0]?.body).toMatchObject({ state: 'failure' });
+        expect(calls.some((call) => call.path.includes('/comments') && call.method === 'POST')).toBe(false);
+    });
+
+    test('PR の番号・SHA の形が不正なら、API を 1 つも呼ばずに止まる', async () => {
+        fakeGitHub(REPLIES);
+
+        await expect(publishCaptured({ report: writeValid(tempDir()), pr: '7; x', head: HEAD })).rejects.toThrow('PR');
+
+        expect(calls).toEqual([]);
+    });
+});
+
+describe('publishCaptured（検査を通した値だけを公開に渡す）', () => {
+    test('report.json の中身ではなく、検査が返した値が、コメントと HTML に出る', async () => {
+        fakeGitHub(REPLIES);
+        const dir = tempDir();
+        const path = writeValid(dir);
+        const raw = loadReport(path);
+        const [first] = raw.stories;
+        if (!first) throw new Error('見本がありません');
+        // ファイルには title「RAW」。検査が返す値は title「CLEAN」（検査が捨てた・直した値、の見立て）。
+        writeFileSync(path, JSON.stringify({ ...raw, stories: [{ ...first, title: 'RAW' }] }));
+        vi.mocked(validateCapture).mockResolvedValueOnce({ ...raw, stories: [{ ...first, title: 'CLEAN' }] });
+
+        await publishCaptured({ report: path, pr: '7', head: HEAD, html: join(dir, 'out.html') });
+
+        const comment = calls.find((call) => call.method === 'POST' && call.path.endsWith('/issues/7/comments'));
+        expect(String(comment?.body?.body)).toContain('CLEAN');
+        expect(String(comment?.body?.body)).not.toContain('RAW');
+        expect(readFileSync(join(dir, 'out.html'), 'utf8')).toContain('CLEAN');
+        expect(readFileSync(join(dir, 'out.html'), 'utf8')).not.toContain('RAW');
     });
 });
 

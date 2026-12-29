@@ -1,0 +1,93 @@
+# 画面の差分のレビュー（ハーネス設計 §5。pr-ui-review スキルのひな形を、このリポジトリ向けに直したもの）の、撮影の半分。
+# PR に push するたびに、PR の元（base）と最新（head）の Storybook を撮影して見比べ、結果（report.json と画像）を成果物 ui-review-capture に残す。
+# このワークフローは、PR の head のコード（Storybook のビルド・撮影のスクリプト）を動かす。だから、権限は読み取りだけ（permissions: contents: read）で、書き込み用の鍵を持たない。コメント・状態・Artifacts への公開は、別の ui-review-publish.yml が、成果物を「データとして」検査してから行う（docs/ui-review.md の「守っていること」）。
+# 外のサービスは使わない（GitHub Actions だけ）。撮影するのは web/ の Storybook の部品だけで、人物の絵・名前は入らない。
+# pull_request_target は使わない。フォークからの PR は、下の if: で動かさない。秘密の値は使わない。
+# 手順と、人が行うこと（チェックを付ける・必須チェックにする）は docs/ui-review.md。
+name: UI Review capture
+
+on:
+  # pull_request の types は、opened=作った・synchronize=push した・reopened=開き直した・ready_for_review=下書きを解除した。
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# 読み取りだけ。PR の head のコードを動かすので、書き込みの権限は付けない。
+permissions:
+  contents: read
+
+# 同じ PR の古い実行は、新しい push が来たら止める。github.event.pull_request.number は PR の番号。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # ジョブの名前は、必須にする状態「UI Review」と取り違えないよう、わざとワークフローの名前と同じ「UI Review capture」にする（状態は、承認するまで成功にならない。このジョブは撮影が終われば成功になる）。
+  ui-review:
+    name: UI Review capture
+    runs-on: ubuntu-latest
+    # フォーク（他人が複製したリポジトリ）からの PR では動かさない。head.repo.full_name は PR のブランチがあるリポジトリ、github.repository はこのリポジトリ。
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 30
+    steps:
+      # SHA 固定の checkout（ci.yml と同じ）。ref は PR の head（既定では、マージ用の仮のコミットになるため）。fetch-depth: 0 は履歴を全部取る（base を別のフォルダに取り出すのと、下の merge-base を求めるのに要る。浅いと、merge-base が求められず、下の手順で止まる）。persist-credentials: false は、あとの手順にトークンを残さない。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # 比べる相手は、base の先頭（github.event.pull_request.base.sha）ではなく、PR の枝が base から分かれた所（merge-base）にする。PR を出したあとに base が進むと、先頭と比べては、PR が触っていない変更まで「差分」に出てしまうため。
+      # BASE_TIP は、PR の base の先頭の SHA。env: 経由で渡す（run: に ${{ }} を直接入れない）。git merge-base A B は、2 つのコミットの共通の祖先のうち、いちばん近いもの。HEAD は、いま取り出している PR の head。
+      # 求められないとき（履歴が浅い・base の SHA が取れていない）は、continue-on-error を付けず、ここで失敗にして止める（黙って別の相手と比べない）。
+      # $GITHUB_ENV に BASE_SHA=... と書くと、これより後ろの手順の環境変数になる。下の base の Storybook の取り出しと、撮影（report.json の baseSha）が、同じ値を読む。値は git が返す 16 進の SHA だけ。
+      - name: 比べる相手（merge-base）を求める
+        env:
+          BASE_TIP: ${{ github.event.pull_request.base.sha }}
+        run: |
+          sha=$(git merge-base "$BASE_TIP" HEAD) || { echo "::error::base（$BASE_TIP）と head の merge-base を求められません。checkout の fetch-depth: 0 を確かめてください"; exit 1; }
+          echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: web のライブラリを入れる
+        working-directory: web
+        run: npm ci --ignore-scripts
+      # Chromium の置き場を使い回す（storybook ジョブと同じ作り。キーの名前だけ、ジョブごとに分ける）。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: ui-review-chromium-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+      - name: Chromium を入れる
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      # head の Storybook を作り、$RUNNER_TEMP（このジョブ用の一時フォルダ）へ移す。mv は移動。
+      - name: Storybook を作る（head）
+        working-directory: web
+        run: |
+          npm run build-storybook
+          mv storybook-static "$RUNNER_TEMP/sb-head"
+      # merge-base のコミットを別のフォルダに取り出し（git worktree add）、そこで Storybook を作る。失敗しても止めず（continue-on-error: true）、base なし（全部「追加」）で続ける。BASE_SHA は、上の手順が求めた merge-base（環境変数から読む）。
+      - name: Storybook を作る（base）
+        continue-on-error: true
+        run: |
+          # set -e は、どれかのコマンドが失敗したら、そこで止める。
+          set -e
+          git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+          cd "$RUNNER_TEMP/base/web"
+          npm ci --ignore-scripts
+          npm run build-storybook
+          mv storybook-static "$RUNNER_TEMP/sb-base"
+      # 見本を 1 つずつ撮影して見比べる。結果は $RUNNER_TEMP/ui-review に出る。ノイズとみなす違いの割合の上限を変えるときは、env: に UI_REVIEW_NOISE_RATIO（既定 0.00001）を足す。BASE_SHA・HEAD_SHA は、report.json に書く（BASE_SHA は、比べた相手の merge-base。HEAD_SHA は、PR の head）。
+      - name: 撮影して見比べる
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node web/scripts/ui-review/capture.mts --base "$RUNNER_TEMP/sb-base" --head "$RUNNER_TEMP/sb-head" --out "$RUNNER_TEMP/ui-review"
+      # 撮影の結果（report.json と images/）を、成果物 ui-review-capture に残す。公開のジョブ（ui-review-publish.yml）が、これを検査して読む。uses: actions/upload-artifact は、ci.yml と同じ版（SHA 固定）。path は、残す場所、retention-days は、残す日数。
+      # if-no-files-found: error は、撮影が失敗して結果が無いとき、このジョブを失敗にする（公開のジョブは、成功したときだけ動く）。
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ui-review-capture
+          path: ${{ runner.temp }}/ui-review
+          if-no-files-found: error
+          retention-days: 7
