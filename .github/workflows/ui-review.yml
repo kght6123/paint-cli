@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 30
     steps:
       # SHA 固定の checkout（ci.yml と同じ）。ref は PR の head（既定では、マージ用の仮のコミットになるため）。fetch-depth: 0 は履歴を全部取る（base を別のフォルダに取り出すのと、下の merge-base を求めるのに要る。浅いと、merge-base が求められず、下の手順で止まる）。persist-credentials: false は、あとの手順にトークンを残さない。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0

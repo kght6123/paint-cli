@@ -25,7 +25,7 @@ jobs:
     steps:
       # actions/checkout は、コミットの SHA で固定している（末尾の v4.4.0 は、その SHA のタグ。gh api で確かめた）。版を上げるときは、SHA とタグを一緒に直す。
       # persist-credentials: false は、あとの手順にトークンを残さない。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       # runner の rustup で、rust-toolchain.toml の channel の版を入れる（サードパーティの action は使わない）。
@@ -88,7 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       # e2e ジョブと同じ npm のキャッシュ（~/.npm を、package-lock.json が同じなら使い回す）。
@@ -123,7 +123,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Rust を入れる
@@ -176,7 +176,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       # cargo-deny は、中で cargo metadata を動かすので、Rust が要る。check ジョブと同じ作り（rust-toolchain.toml の版を、runner の rustup で入れる）。
@@ -225,7 +225,7 @@ jobs:
       # with: は、その部品に渡す設定。ref は取り出すコミット（既定では、マージ用の仮のコミットになるため、PR の head にする）。
       # fetch-depth: 0 は、履歴を全部取る（PR の base との共通の祖先を求めるため）。persist-credentials: false は、あとの手順にトークンを残さない。
       # ${{ ... }} は、GitHub が値を入れる書き方。head.sha はコミットの SHA（英数字だけ）なので、with: に直接入れてよい。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0

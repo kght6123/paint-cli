@@ -25,14 +25,14 @@ jobs:
       # そのため、PR 側を pr/、ベース側を base/ に、並べて取る。base/ の中のものだけを、ビルドして使う。
       # actions/checkout は、コミットの SHA で固定している（末尾の v4.4.0 は、その SHA のタグ。gh api で確かめた）。版を上げるときは、SHA とタグを一緒に直す。
       # persist-credentials: false は、あとの手順にトークンを残さない。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: pr
           # 全部の履歴を取る（base との共通の祖先を求めるため）。
           fetch-depth: 0
           persist-credentials: false
       # ベース側を base/ に取る。ref は、ベースのブランチ名。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.base_ref }}
           path: base
