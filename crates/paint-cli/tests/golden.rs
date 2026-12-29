@@ -318,9 +318,14 @@ fn check_golden(golden: &Path, work: &Path) -> Result<Vec<Problem>, String> {
     // 型は書かなくてよい。あとで insert する値から、BTreeMap<String, Image> と決まる。
     let mut expected = BTreeMap::new();
     let mut actual = BTreeMap::new();
+    let mut incomplete = Vec::new();
 
     for name in case_names(golden)? {
         let case = golden.join(&name);
+        // expected.png も ops.ndjson も無いフォルダ（input.png だけ、空など）は、見本として不完全。黙って通さない。
+        if !case.join(EXPECTED_FILE).is_file() && !case.join(OPS_FILE).is_file() {
+            incomplete.push(name.clone());
+        }
         if case.join(EXPECTED_FILE).is_file() {
             // insert(名前, 値) は、表に足す。join は、場所をつなぐ（フォルダ / ファイル名）。is_file() は、ファイルがあるか。
             expected.insert(name.clone(), read_png(&case.join(EXPECTED_FILE))?);
@@ -328,6 +333,13 @@ fn check_golden(golden: &Path, work: &Path) -> Result<Vec<Problem>, String> {
         if case.join(OPS_FILE).is_file() {
             actual.insert(name.clone(), run_case(&case, &work.join(&name))?);
         }
+    }
+
+    if !incomplete.is_empty() {
+        return Err(format!(
+            "見本のフォルダとして不完全です（{EXPECTED_FILE} も {OPS_FILE} もありません）: {}",
+            incomplete.join("、")
+        ));
     }
 
     Ok(compare_sets(&expected, &actual))
@@ -422,13 +434,17 @@ fn 同じ絵は一致する() {
 
 #[test]
 fn 各チャンネルの差が1以内なら一致する() {
-    let base = flat(3, 2, [10, 20, 30, 255]);
+    // 255 だと +1 が飽和して差が 0 になり、A の境界を確かめられない。どのチャンネルも ±1 できる値にする。
+    let base = flat(3, 2, [10, 20, 30, 254]);
 
     // 0..4 は、0 から 3 までの範囲（4 は入らない）。R・G・B・A を1つずつ試す。
     for channel in 0..4 {
         // 配列を1つずつ取り出す。-1 と +1 の両方が、許す幅に入ることを確かめる。
         for delta in [-1, 1] {
             let near = nudged(&base, 4, channel, delta);
+
+            // 本当に 1 だけ違う絵になっていること（飽和して同じ絵になっていないこと）。
+            assert_ne!(near.pixels, base.pixels, "{channel} {delta}");
 
             // assert_eq!(左, 右, 説明) は、左と右が等しいことを確かめ、違えばテストを落とす。説明は、落ちたとき見える。
             assert_eq!(compare_images("a", &base, &near), None, "{channel} {delta}");
@@ -443,6 +459,8 @@ fn 差が2以上のチャンネルは食い違いとして場所と大きさを�
     // CHANNELS の文字を、番号つきで1つずつ取り出す。
     for (channel, letter) in CHANNELS.iter().enumerate() {
         let far = nudged(&base, 4, channel, -2);
+
+        assert_ne!(far.pixels, base.pixels);
 
         assert_eq!(
             compare_images("a", &base, &far),
@@ -602,6 +620,21 @@ fn 見本だけの名前と出力だけの名前がフォルダにあれば食�
             Problem::OnlyActual("no_expected".to_string()),
             Problem::OnlyExpected("no_ops".to_string()),
         ])
+    );
+}
+
+#[test]
+fn 見本のフォルダが入力の絵だけなら不完全として_err() {
+    let temp = TempDir::new("incomplete");
+    let golden = temp.path.join("golden");
+    // input.png だけ（expected.png も ops.ndjson も無い）。空のフォルダも同じ。
+    write_case(&golden, "only_input", None, false);
+    fs::create_dir_all(golden.join("empty")).unwrap_or_else(|error| panic!("作れません: {error}"));
+
+    let result = check_golden(&golden, &temp.path.join("work"));
+
+    assert!(
+        result.is_err_and(|message| message.contains("only_input") && message.contains("empty"))
     );
 }
 
