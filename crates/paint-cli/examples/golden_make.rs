@@ -87,8 +87,10 @@ fn fill(color: &str) -> String {
 }
 
 // 線を引く操作の1行。points は [[x,y],…]、widths は [太さ,…]（太さは直径）。
+// &str は借りた文字、f64 は小数。操作の 1 行を、新しい文（String）で返す。
 fn stroke(points: &str, widths: &str, color: &str, feather: f64) -> String {
     format!(
+        // {{ と }} は { } の文字そのもの、\" は " 1 文字（fill と同じ形）。{points} のような名前は、変数を文に埋め込む。
         "{{\"op\":\"stroke\",\"points\":{points},\"widths\":{widths},\"color\":\"{color}\",\"feather\":{feather}}}\n"
     )
 }
@@ -131,16 +133,21 @@ fn cases() -> Vec<Case> {
                 + "{\"op\":\"patch_self\",\"region\":\"r1\",\"offset\":[8,0]}\n",
         },
         Case {
+            // 見本の名前（tests/golden/<名前>/ の名前）。
             name: "stroke_taper",
             input: flat,
+            // 点は [[x,y],…]。太さは 3 つ（線の長さを等分した位置）で、先が細い線になる。色は #rrggbb、ぼかしは 0。
             ops: stroke("[[3,25],[11,8],[20,24],[29,7]]", "[1,8,2]", "#ffcc00", 0.0),
         },
         Case {
+            // 半透明の線が、自分に重なる見本。
             name: "stroke_overlap",
             input: gradient,
             ops: stroke(
+                // 折れ曲がって、最後に自分の上を通る点の並び。
                 "[[4,8],[28,8],[28,26],[14,26],[14,4]]",
                 "[5]",
+                // 半透明の青（80 は 16 進で 128）。
                 "#0040ff80",
                 1.0,
             ),

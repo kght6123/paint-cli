@@ -182,6 +182,7 @@ mod tests {
         Applied, ApplyRequest, NumberedOp, Step, apply, apply_preview, run_all, within_limit,
     };
     use crate::error::Error;
+    // { } の中の名前を並べて、まとめて使えるようにする。stroke_op を足した。
     use crate::op::tests::{MemoryStore, RED, all_ops, stored, stroke_op};
     use crate::op::{Op, run_op};
     use crate::staging::Staging;
@@ -309,16 +310,20 @@ mod tests {
     }
 
     #[test]
+    // apply で 2 つまとめて実行した結果と、run_op で 1 つずつ実行した結果が同じになる。
     fn stroke_もまとめて実行した結果は_1つずつ実行した結果と同じになる() {
         let mut together = stored();
         let mut one_by_one = stored();
 
         let applied =
+            // vec![a, b] は Vec を作るマクロ。同じ操作を 2 回並べる。
             apply(&mut together, &request(vec![stroke_op(), stroke_op()])).expect("実行できる");
+        // 1 つずつ実行する（2 回）。
         run_op(&mut one_by_one, &stroke_op()).expect("実行できる");
         run_op(&mut one_by_one, &stroke_op()).expect("実行できる");
 
         assert_eq!(together, one_by_one);
+        // steps[1] は 2 番目の結果（番号は 0 から）。name は操作の名前。
         assert_eq!(applied.steps[1].name, "stroke");
     }
 

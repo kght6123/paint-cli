@@ -80,6 +80,7 @@ pub enum LogLine {
         seq: u64,
     },
     // stroke の操作。曲線の元の点・太さ・色・ぼかしと、できた画像。曲線の折れ線は、リプレイが同じ計算でもう一度作る。
+    // Stroke { ... } も、名前つきのフィールドを持つ形（ほかの形と同じ）。color は色、points は点の並び（Vec）、widths は太さの並び（Vec）。
     Stroke {
         color: Rgba,
         feather: f64,

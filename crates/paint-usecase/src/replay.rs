@@ -246,8 +246,10 @@ mod tests {
         LoggedInit, LoggedOp, ReplayLog, ReplayRequest, Warning, preview, replay, replay_preview,
     };
     use crate::error::Error;
+    // stroke_op を足した。
     use crate::op::tests::{MemoryStore, all_ops, region_op, stored, stroke_op};
     use crate::op::{Op, run_op};
+    // ProjectReader は、読む約束。トレイトのメソッド（read_project）を呼ぶには、その約束を use で取り込む。
     use crate::store::{BlobSource, ImageRef, LogLine, ProjectReader};
     use std::collections::BTreeMap;
 
@@ -333,6 +335,7 @@ mod tests {
             | LogLine::PatchExternal { image, .. }
             | LogLine::PatchSelf { image, .. }
             | LogLine::Rollback { image, .. }
+            // stroke の行も、できた画像を持つ。| でつないだ形は、どれでも同じ腕になる。
             | LogLine::Stroke { image, .. } => Some(image.clone()),
             LogLine::Header { .. } | LogLine::RegionAdd { .. } => None,
         }
@@ -362,19 +365,26 @@ mod tests {
     }
 
     #[test]
+    // stroke を 1 つ記録した保存先のログを、空の保存先で再生して、同じ結果になるか確かめる。
     fn stroke_のログを空の保存先で再生すると元と同じになる() {
+        // &[x] は、1 つだけの配列を借りたもの。
         let first = recorded(&[stroke_op()]);
         let log = read_log_of(&first, vec![stroke_op()]);
+        // default() は、空の保存先（全部の項目が既定値）。
         let mut again = MemoryStore::default();
 
         let replayed =
+            // Blobs(...) は、blob の表を包んだタプル構造体（上で説明済み）。clone で複製して渡す。
             replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
 
         // 元の保存先には、init で入れた外部の画像の blob が余分にあるので、ログと project.json と画像の blob を比べる。
+        // read_project は Result を返す。expect で中身を取り出し、.image でその項目を取る。
         let image = first.read_project().expect("読める").image;
         assert_eq!(again.lines, first.lines);
         assert_eq!(again.read_project(), first.read_project());
+        // get は Option を返す。同じ名前の blob が、どちらにも同じ中身であるか。
         assert_eq!(again.blobs.get(&image.blob), first.blobs.get(&image.blob));
+        // [] は空の配列。警告が 1 つも無い。
         assert_eq!(replayed.warnings, []);
         assert_eq!(replayed.applied.steps[1].name, "stroke");
     }
@@ -449,6 +459,7 @@ mod tests {
                 | Op::PatchSelf { .. }
                 | Op::RegionAdd { .. }
                 | Op::Rollback { .. }
+                // stroke は、貼る外部の画像を持たない。
                 | Op::Stroke { .. } => None,
             })
             .expect("貼る操作がある");
