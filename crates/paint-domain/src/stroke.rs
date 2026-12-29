@@ -37,10 +37,10 @@ impl From<RegionError> for StrokeError {
 }
 
 /// 折れ線 points と太さ widths から、線の被覆率マスクを、幅 width・高さ height の画像の上に作る。
-/// 太さ（直径、px）は、折れ線の長さを等分した位置に順に当て、間は直線でつなぐ。変わり目には直線の切れ目を入れる。端は丸い。点が 1 つなら、丸い点（太さは、いちばん太いもの）。
+/// 太さ（直径、px）は、折れ線の長さを等分した位置に順に当て、間は直線でつなぐ。変わり目には直線の切れ目を入れる。端は丸い。点が 1 つなら、丸い点（太さは 1 個だけ）。
 /// 被覆率は、直線ごとの値の最大。feather はガウスの σ（px）で、範囲の外は厳密に 0。
 /// # Errors
-/// 点が無い・有限でない・座標が大きすぎるとき、太さが 0 以上 `MAX_WIDTH` 以下でない・全部 0・無いとき、feather が不正なとき、範囲が大きすぎるとき、調べる画素数の合計が 2^28 を超えるとき。
+/// 点が無い・有限でない・座標が大きすぎるとき、太さが 0 以上 `MAX_WIDTH` 以下でない・全部 0・無いとき、点が 1 つで太さが 2 個以上のとき、feather が不正なとき、範囲が大きすぎるとき、調べる画素数の合計が 2^28 を超えるとき。
 pub fn stroke_mask(
     points: &[Point],
     widths: &[f64],
@@ -69,8 +69,11 @@ fn radii_of(points: &[Point], widths: &[f64]) -> Result<Vec<f64>, StrokeError> {
     if points.is_empty() || points.iter().any(|p| !inside(p.0) || !inside(p.1)) {
         return Err(StrokeError::InvalidPoints);
     }
-    // 空と全部 0 は合計が 0。NaN は範囲に入らない。
-    if !widths.iter().all(|w| (0.0..=MAX_WIDTH).contains(w)) || widths.iter().sum::<f64>() == 0.0 {
+    // 空と全部 0 は合計が 0。NaN は範囲に入らない。1 つの点に書ける太さは 1 個だけ。
+    if (points.len() == 1 && widths.len() > 1)
+        || !widths.iter().all(|w| (0.0..=MAX_WIDTH).contains(w))
+        || widths.iter().sum::<f64>() == 0.0
+    {
         return Err(StrokeError::InvalidWidth);
     }
     let mut radii: Vec<f64> = widths.iter().map(|w| w / 2.0).collect();
@@ -306,10 +309,14 @@ mod tests {
     }
 
     #[test]
-    fn 点が1つで太さが複数なら一番太い太さの丸い点になる() {
-        let mask = stroke_mask(&[(50.0, 50.0)], &[2.0, 20.0, 0.0], 0.0, 100, 100).expect("作れる");
+    fn 点が1つで太さが複数なら誤りになる() {
+        let point = [(50.0, 50.0)];
 
-        assert_eq!(mask.get(58, 50), 1.0);
+        assert_eq!(
+            stroke_mask(&point, &[2.0, 20.0], 0.0, 100, 100),
+            Err(StrokeError::InvalidWidth)
+        );
+        assert!(stroke_mask(&point, &[20.0], 0.0, 100, 100).is_ok());
     }
 
     #[test]
