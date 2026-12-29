@@ -1,4 +1,5 @@
 // crate:: は、このクレート（paint-cli）の一番上から数えたパス。
+use crate::color_warning::warn_if_not_srgb;
 use crate::failure::Failure;
 // paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。read_file_limited は、読む前にファイルの大きさを見る。
 use paint_infra::diffs::diff_json;
@@ -63,6 +64,8 @@ pub fn run_init(from: &Path) -> Result<(), Failure> {
     // env!("CARGO_PKG_VERSION") は、ビルドのときに Cargo.toml の version を文字として埋める。ログのヘッダの「アプリの版」になる。
     let project = init(&mut store, env!("CARGO_PKG_VERSION"), &image)?;
 
+    // sRGB と確認できない画像なら、標準エラーに警告を 1 行出す（色は変換しない。終了コードも変えない）。
+    warn_if_not_srgb(&bytes);
     // 結果は標準出力に1行の JSON で出す（画像そのものは出さない）。
     // println! は標準出力に1行出す（eprintln! の標準エラーでないほう）。
     println!("{}", init_line(&project));
@@ -495,6 +498,8 @@ pub fn run_patch_external(
         region,
     };
 
+    // init と同じ警告。--dry-run でも出す（読み込みは本番と同じ）。
+    warn_if_not_srgb(&bytes);
     if dry_run {
         // dry-run は、読む側だけで動く。
         run_patch_external_preview(&request)

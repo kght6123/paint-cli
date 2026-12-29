@@ -7,10 +7,10 @@ use paint_usecase::{Image, MAX_BYTES};
 
 // JPEG は、SOI（FF D8）のあとに、次の区画の FF が続く。
 // &[u8] の定数。[0xFF, 0xD8, 0xFF] は 3 バイトの配列で、& で借りてスライスにしている。
-const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF];
+pub(crate) const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF];
 // PNG の署名の 8 バイト。
 // b"..." はバイト列。\x89 は 16 進で書いたバイト、\r \n は改行のバイト。
-const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+pub(crate) const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 // 読むときは PNG か JPEG を見分け、書くときは PNG にする。
 // 中身の無い構造体。ImageCodec の約束を実装するためだけの型で、InputCodec.decode(...) のようにそのまま呼べる。
