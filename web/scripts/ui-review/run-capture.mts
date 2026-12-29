@@ -5,12 +5,12 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import type { Browser, BrowserContext } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
 import { compare } from './compare.mts';
 import type { Comparison } from './compare.mts';
 import type { CaptureError } from './checklist.mts';
 import type { Report, ReportStory } from './report.mts';
-import { shoot, visualHash } from './shoot.mts';
+import { sha256, shoot } from './shoot.mts';
 import { initialStatus, pickStatus } from './status.mts';
 import { serve } from './static-server.mts';
 import { loadStories } from './stories.mts';
@@ -19,12 +19,12 @@ import type { StoryMeta } from './stories.mts';
 // 同時に開くページの数。多すぎると CI のマシンが重くなる。
 const CONCURRENCY = 4;
 
-// 撮影の指定。base は base の storybook-static（無ければ全部「追加」）、head と out は必須、noisePixels はノイズの上限。
+// 撮影の指定。base は base の storybook-static（無ければ全部「追加」）、head と out は必須、noiseRatio はノイズとみなす違いの割合の上限（status.mts の noiseLimit）。
 export type CaptureOptions = {
     base?: string;
     head: string;
     out: string;
-    noisePixels: number;
+    noiseRatio: number;
     baseSha?: string | null;
     headSha?: string | null;
 };
@@ -38,7 +38,7 @@ type Shared = {
     baseStories: Map<string, StoryMeta>;
     headStories: Map<string, StoryMeta>;
     outDir: string;
-    noisePixels: number;
+    noiseRatio: number;
 };
 
 // 標準出力に 1 行出す（console.log は使わない決まり）。
@@ -67,7 +67,7 @@ async function saveImages(outDir: string, id: string, result: Comparison): Promi
 }
 
 // 見本 1 件を、base と head で撮って見比べ、結果の 1 件を返す。
-async function captureOne(shared: Shared, page: Parameters<typeof visualHash>[0], id: string): Promise<ReportStory> {
+async function captureOne(shared: Shared, page: Page, id: string): Promise<ReportStory> {
     // 見本の情報は head を優先し、無ければ base から取る。
     const meta = shared.headStories.get(id) ?? shared.baseStories.get(id);
     if (!meta) throw new Error(`見本 ${id} の情報がありません`);
@@ -80,11 +80,12 @@ async function captureOne(shared: Shared, page: Parameters<typeof visualHash>[0]
     // どちらかが落ち着かなかったら印を残す。
     const unstable = Boolean(baseShot?.unstable || headShot?.unstable);
     if (unstable) log(`::warning::画像が落ち着きませんでした ${id}`);
-    const headHash = headPng ? await visualHash(page, headPng) : null;
+    // 承認の引き継ぎのキーは、画像（PNG）の sha256 の全体。粗い指紋では、小さな色・文字の変化が、承認済みのまま通ってしまうため。
+    const headHash = headPng ? sha256(headPng) : null;
     const initial = initialStatus(basePng, headPng);
     // 変化なし以外は、画素で比べる（追加・削除は、ある方の画像を JPEG にするため）。
     const result = initial === 'unchanged' ? null : await compare(page, basePng, headPng);
-    const { status, noise } = pickStatus(initial, result?.diffPixels ?? 0, shared.noisePixels);
+    const { status, noise } = pickStatus(initial, result?.diffRatio ?? 0, shared.noiseRatio);
     const images = status === 'unchanged' || !result ? {} : await saveImages(shared.outDir, id, result);
     log(`${status.padEnd(9)} ${id}`);
     return {
@@ -152,7 +153,7 @@ export async function runCapture(options: CaptureOptions): Promise<Report> {
             baseStories,
             headStories,
             outDir,
-            noisePixels: options.noisePixels,
+            noiseRatio: options.noiseRatio,
         };
         const cursor = { next: 0 };
         // Array.from({ length: n }, 関数) で n 個の要素を作る。作業者を CONCURRENCY 人動かして、全員が終わるのを待つ。
@@ -177,12 +178,14 @@ async function finish(
         headSha: options.headSha ?? null,
         stories,
         errors: results.errors,
+        // ノイズとして「変化なし」にした見本の数（見落としを後から調べられるよう、report に残す）。
+        noiseCount: stories.filter((s) => s.noise).length,
     };
     // JSON.stringify(値, null, 2) は、2 文字の字下げで読みやすい JSON にする。
     await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 2));
     const n = (status: string) => stories.filter((s) => s.status === status).length;
     log(
-        `変更 ${n('changed')} / 追加 ${n('added')} / 削除 ${n('removed')} / 変化なし ${n('unchanged')} / エラー ${results.errors.length}`,
+        `変更 ${n('changed')} / 追加 ${n('added')} / 削除 ${n('removed')} / 変化なし ${n('unchanged')}（うちノイズ ${report.noiseCount}）/ エラー ${results.errors.length}`,
     );
     return report;
 }

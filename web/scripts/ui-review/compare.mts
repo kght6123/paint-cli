@@ -4,8 +4,8 @@
 
 import type { Page } from 'playwright';
 
-// 1 色（R・G・B・A のどれか）の差がこれ以下なら「同じ」とみなす。文字のにじみなどの小さな揺れを無視するため。
-const TOLERANCE = 16;
+// 1 色（R・G・B・A のどれか）の差がこれ以下なら「同じ」とみなす。PNG は劣化しない画像なので、丸めの誤差（1〜2）だけを許す。細い枠や文字の、わずかな色の変化は、違いとして見つける（以前の 16 は、広すぎて見逃した）。
+const TOLERANCE = 2;
 
 // 見比べの結果。違う画素の数と割合、画像（data:image/jpeg の文字）。片方しか無いときの数は null。
 export type Comparison = {

@@ -1,5 +1,5 @@
 // 撮影の入口。使い方: node web/scripts/ui-review/capture.mts --base <base の storybook-static> --head <head の storybook-static> --out <出力先>
-// 環境変数: BASE_SHA・HEAD_SHA（report.json に書く）、UI_REVIEW_NOISE_PIXELS（ノイズとみなす画素数の上限。既定 50）。
+// 環境変数: BASE_SHA・HEAD_SHA（report.json に書く）、UI_REVIEW_NOISE_RATIO（ノイズとみなす違いの割合の上限。既定 0.00001）。
 // pr-ui-review スキルの capture.mjs の末尾（引数を読んで main を呼ぶ所）を、.mts にしたもの。
 
 import { parseArgs } from './args.mts';
@@ -17,7 +17,7 @@ if (!args.head || !args.out) {
         base: args.base,
         head: args.head,
         out: args.out,
-        noisePixels: noiseLimit(process.env.UI_REVIEW_NOISE_PIXELS),
+        noiseRatio: noiseLimit(process.env.UI_REVIEW_NOISE_RATIO),
         baseSha: process.env.BASE_SHA,
         headSha: process.env.HEAD_SHA,
     }).catch((error: unknown) => {

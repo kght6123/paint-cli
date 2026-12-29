@@ -21,4 +21,6 @@ export type Report = {
     headSha: string | null;
     stories: ReportStory[];
     errors: CaptureError[];
+    // ノイズ（違いが小さすぎて「変化なし」にした見本）の数。チェックリストには出さないが、見落としを調べられるよう、ここに残す。古い report.json には無い。
+    noiseCount?: number;
 };
