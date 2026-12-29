@@ -41,7 +41,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 # syn は Rust のソースコードを読んで、構造（木）にするクレート。full は全部の構文を読む機能、visit は木を順にたどる機能。
 # 自作チェック（tools/paint-check）だけが使う。
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 # proc-macro2 は syn の土台。span-locations は「コードの何行目か」を取れるようにするスイッチ。
 # 違反を ファイル:行 で出すために要る。
 proc-macro2 = { version = "1", features = ["span-locations"] }
