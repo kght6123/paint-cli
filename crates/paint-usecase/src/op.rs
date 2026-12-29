@@ -132,27 +132,35 @@ pub fn run_op(
         Op::Rollback { id, restored_from } => {
             run_rollback(store, id.as_deref(), restored_from.clone())
         }
-        // Fill と同じ作り。{ } の中で、フィールドを同じ名前の変数に取り出す（借りた値なので、color などは参照）。
+        // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_stroke に分けた。
         Op::Stroke {
             color,
             feather,
             points,
             widths,
-        } => {
-            // コマンドと同じ頼み方の値を作る。expected_revision の None は、版を確かめない（apply の入口で済ませる）。
-            let request = Stroke {
-                // *color は、借りている値の中身を取り出す（Rgba は Copy）。
-                color: *color,
-                expected_revision: None,
-                feather: *feather,
-                // 借りているだけなので、clone で持ち主のある Vec にする（widths も同じ）。
-                points: points.clone(),
-                widths: widths.clone(),
-            };
-            // fill と同じ。stroke(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
-            Ok((stroke(store, &request)?.preview.bbox, None))
-        }
+        } => run_stroke(store, *color, *feather, points, widths),
     }
+}
+
+// Fill と同じ作り。コマンドと同じ頼み方の値を作る。expected_revision の None は、版を確かめない（apply の入口で済ませる）。
+fn run_stroke(
+    store: &mut (impl Store + ProjectReader),
+    color: Rgba,
+    feather: f64,
+    points: &[Point],
+    widths: &[f64],
+) -> Result<(Bounds, Option<String>), Error> {
+    let request = Stroke {
+        color,
+        expected_revision: None,
+        feather,
+        // 借りているだけなので、to_vec で持ち主のある Vec にする（widths も同じ）。
+        points: points.to_vec(),
+        widths: widths.to_vec(),
+    };
+
+    // fill と同じ。stroke(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
+    Ok((stroke(store, &request)?.preview.bbox, None))
 }
 
 // checkpoint と rollback は、次の id と、影響する範囲（画像の全体）を planned で先に求める。

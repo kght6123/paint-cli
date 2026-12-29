@@ -33,17 +33,12 @@ pub fn log_line_json(line: &LogLine) -> Value {
             region,
             seq,
         } => fill_log_json(*color, image, region, *seq),
+        // header の行も、別の関数（header_log_json）に分ける。format は Copy の数なので、* で値を取り出す。
         LogLine::Header {
             app_version,
             format,
             input_blake3,
-        } => json!({
-            // json!({ "名前": 値 }) は、キーと値を並べる。キーの順は、出力では名前の順にそろう。
-            "type": "header",
-            "format": format,
-            "app_version": app_version,
-            "input_blake3": input_blake3,
-        }),
+        } => header_log_json(app_version, *format, input_blake3),
         // init の行も、別の関数に分けた。*seq は、借りている値の中身を取り出す（u64 は Copy）。
         LogLine::Init { image, seq } => init_log_json(image, *seq),
         // patch_external の行は、長いので別の関数（patch_external_json）に分ける。image・region・source は借りた値（&）のまま渡す。place と seq は Copy なので、* で値を取り出す。
@@ -61,14 +56,8 @@ pub fn log_line_json(line: &LogLine) -> Value {
             region,
             seq,
         } => patch_self_log_json(image, *offset, region, *seq),
-        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。
-        LogLine::RegionAdd { region, seq } => json!({
-            "type": "op",
-            "seq": seq,
-            "op": "region_add",
-            // 範囲の JSON は、project.json と同じ形（region_json）にする。
-            "region": region_json(region),
-        }),
+        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。行は別の関数（region_add_log_json）に分ける。
+        LogLine::RegionAdd { region, seq } => region_add_log_json(region, *seq),
         // rollback の行は、別の関数（rollback_log_json）に分ける。
         LogLine::Rollback {
             id,
@@ -458,6 +447,26 @@ fn fill_log_json(color: Rgba, image: &ImageRef, region: &str, seq: u64) -> Value
         "region": region,
         "color": format_color(color),
         "image": image_json(image),
+    })
+}
+
+// region_add の行。範囲の JSON は、project.json と同じ形（region_json）にする。
+fn region_add_log_json(region: &Region, seq: u64) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "region_add",
+        "region": region_json(region),
+    })
+}
+
+// header の行。先頭に 1 行だけ書く、形式の版・アプリの版・入力画像のハッシュ。
+fn header_log_json(app_version: &str, format: u32, input_blake3: &str) -> Value {
+    json!({
+        "type": "header",
+        "format": format,
+        "app_version": app_version,
+        "input_blake3": input_blake3,
     })
 }
 
