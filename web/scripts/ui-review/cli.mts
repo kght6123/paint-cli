@@ -7,7 +7,7 @@
 // import { 名前 } from './ファイル.mts' は、同じフォルダのファイルから読み込む（拡張子まで書く）。
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from './args.mts';
-import { approve, publish } from './commands.mts';
+import { approve, publishCaptured } from './commands.mts';
 import { renderHtml } from './render-html.mts';
 import type { Report } from './report.mts';
 
@@ -33,7 +33,7 @@ async function run(argv: string[]): Promise<void> {
     if (mode === 'approve') return approve();
     if (mode === 'render') return render(args);
     if (mode === 'publish' && args.report && args.pr && args.head) {
-        return publish({ report: args.report, pr: args.pr, head: args.head, html: args.html });
+        return publishCaptured({ report: args.report, pr: args.pr, head: args.head, html: args.html });
     }
     throw new Error(USAGE);
 }

@@ -4,6 +4,8 @@
 
 // node:fs/promises は、ファイルの読み書きの Promise 版（await で待てる）。appendFile は、ファイルの終わりに書き足す。
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
+// dirname は、ファイルの場所から、入っているフォルダの場所を取り出す。
+import { dirname } from 'node:path';
 import { buildChecklist, parseChecklist, summarize } from './checklist.mts';
 import {
     ApiError,
@@ -17,6 +19,7 @@ import {
     upsertComment,
 } from './github.mts';
 import { renderHtml } from './render-html.mts';
+import { parseTarget, validateCapture } from './validate.mts';
 // import type は、型だけを読み込む（実行するときは消える）。
 import type { Report } from './report.mts';
 
@@ -84,6 +87,25 @@ export async function publish(args: PublishArgs): Promise<void> {
     const { state, description } = summarize(parseChecklist(body).items);
     await setStatus(args.head, state, description, artifactsUrl);
     log(`UI Review: ${state}（${description}）`);
+}
+
+// publishCaptured: 書き込みの権限を持つ公開のジョブの入口。成果物（撮影結果）は信用できないデータなので、公開の前に、次の順で確かめる。
+// 1. PR の番号と head の SHA の形。2. head が PR の今の head か（古い実行は、何も書かない）。3. 撮影結果の検査（通らなければ、状態「UI Review」を失敗にして止める）。
+export async function publishCaptured(args: PublishArgs): Promise<void> {
+    const target = parseTarget(args.pr, args.head);
+    const pull = await getPull(target.pr);
+    if (pull.head.sha !== target.head) {
+        return log(`撮影した head（${target.head}）が PR の今の head（${pull.head.sha}）と違うため、何もしません`);
+    }
+    try {
+        // dirname(args.report) は、report.json が入っているフォルダ（images/ もここにある）。
+        await validateCapture(dirname(args.report));
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await setStatus(target.head, 'failure', '撮影結果を検査できませんでした（Actions のログを見てください）');
+        throw error instanceof Error ? error : new Error(message);
+    }
+    await publish(args);
 }
 
 // GITHUB_EVENT_PATH のファイルにある、issue_comment のイベントのうち、使う項目だけの型。

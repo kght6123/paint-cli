@@ -1,8 +1,8 @@
-# 画面の差分のレビュー（ハーネス設計 §5。pr-ui-review スキルのひな形を、このリポジトリ向けに直したもの）。
-# PR に push するたびに、PR の元（base）と最新（head）の Storybook を撮影して見比べ、差分のページを PR の Artifacts タブに載せ、承認用のチェックリストをコメントに書く。
+# 画面の差分のレビュー（ハーネス設計 §5。pr-ui-review スキルのひな形を、このリポジトリ向けに直したもの）の、撮影の半分。
+# PR に push するたびに、PR の元（base）と最新（head）の Storybook を撮影して見比べ、結果（report.json と画像）を成果物 ui-review-capture に残す。
+# このワークフローは、PR の head のコード（Storybook のビルド・撮影のスクリプト）を動かす。だから、権限は読み取りだけ（permissions: contents: read）で、書き込み用の鍵を持たない。コメント・状態・Artifacts への公開は、別の ui-review-publish.yml が、成果物を「データとして」検査してから行う（docs/ui-review.md の「守っていること」）。
 # 外のサービスは使わない（GitHub Actions だけ）。撮影するのは web/ の Storybook の部品だけで、人物の絵・名前は入らない。
-# ci.yml と別のワークフローにしてある。書き込みの権限（下の permissions）を、このワークフローだけに閉じ込めるため。ci.yml の権限は読み取りだけのまま。
-# pull_request_target は使わない。フォークからの PR は、下の if: で動かさない（フォークの PR には、書き込みの鍵が渡らないため）。秘密の値は使わず、GITHUB_TOKEN だけを使う。
+# pull_request_target は使わない。フォークからの PR は、下の if: で動かさない。秘密の値は使わない。
 # 手順と、人が行うこと（チェックを付ける・必須チェックにする）は docs/ui-review.md。
 name: UI Review capture
 
@@ -11,12 +11,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
-# 書き込みの権限は、このワークフローだけに付ける（理由は右）。pull-requests: Artifacts の公開 / statuses: 状態「UI Review」/ issues: チェックリストのコメント（PR のコメントは Issue の API で書く）。
+# 読み取りだけ。PR の head のコードを動かすので、書き込みの権限は付けない。
 permissions:
   contents: read
-  pull-requests: write
-  statuses: write
-  issues: write
 
 # 同じ PR の古い実行は、新しい push が来たら止める。github.event.pull_request.number は PR の番号。
 concurrency:
@@ -32,10 +29,8 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 30
     env:
-      # コミットの SHA と PR の番号は、英数字だけなので、ここで変数にして、下の run: から読む（PR の題名のような誰でも書ける値は、run: に ${{ }} で直接入れない）。
+      # コミットの SHA は英数字だけなので、ここで変数にして、下の run: から読む（誰でも書ける値は、run: に ${{ }} で直接入れない）。
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
       # SHA 固定の checkout（ci.yml と同じ）。ref は PR の head（既定では、マージ用の仮のコミットになるため）。fetch-depth: 0 は履歴を全部取る（base を別のフォルダに取り出すのに要る）。persist-credentials: false は、あとの手順にトークンを残さない。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -76,19 +71,16 @@ jobs:
           npm ci --ignore-scripts
           npm run build-storybook
           mv storybook-static "$RUNNER_TEMP/sb-base"
-      # 見本を 1 つずつ撮影して見比べる。結果は $RUNNER_TEMP/ui-review に出る。ノイズとみなす画素数の上限を変えるときは、env: に UI_REVIEW_NOISE_PIXELS（既定 50）を足す。
+      # 見本を 1 つずつ撮影して見比べる。結果は $RUNNER_TEMP/ui-review に出る。ノイズとみなす違いの割合の上限を変えるときは、env: に UI_REVIEW_NOISE_RATIO（既定 0.00001）を足す。BASE_SHA・HEAD_SHA は、report.json に書く（HEAD_SHA は、PR の head）。
       - name: 撮影して見比べる
-        run: node web/scripts/ui-review/capture.mts --base "$RUNNER_TEMP/sb-base" --head "$RUNNER_TEMP/sb-head" --out "$RUNNER_TEMP/ui-review"
-      # チェックリストのコメント・Artifacts・状態表示をまとめて更新する。secrets.GITHUB_TOKEN は、この実行のために GitHub が自動で作る鍵（上の permissions の権限だけを持つ）。この手順だけに渡す。
-      - name: チェックリストと Artifact を公開する
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node web/scripts/ui-review/cli.mts publish --report "$RUNNER_TEMP/ui-review/report.json" --pr "$PR_NUMBER" --head "$HEAD_SHA" --html "$RUNNER_TEMP/ui-review/report.html"
-      # Artifacts タブが見られない人のための控え。Actions の画面から zip で取れる。upload-artifact は、ci.yml と同じ版（SHA 固定）。always() は、前の手順が失敗しても流す。
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node web/scripts/ui-review/capture.mts --base "$RUNNER_TEMP/sb-base" --head "$RUNNER_TEMP/sb-head" --out "$RUNNER_TEMP/ui-review"
+      # 撮影の結果（report.json と images/）を、成果物 ui-review-capture に残す。公開のジョブ（ui-review-publish.yml）が、これを検査して読む。uses: actions/upload-artifact は、ci.yml と同じ版（SHA 固定）。path は、残す場所、retention-days は、残す日数。
+      # if-no-files-found: error は、撮影が失敗して結果が無いとき、このジョブを失敗にする（公開のジョブは、成功したときだけ動く）。
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
         with:
-          name: ui-review-report
+          name: ui-review-capture
           path: ${{ runner.temp }}/ui-review
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7

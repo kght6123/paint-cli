@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { parseArgs } from '../scripts/ui-review/args.mts';
-import { approve, publish } from '../scripts/ui-review/commands.mts';
+import { approve, publish, publishCaptured } from '../scripts/ui-review/commands.mts';
 import { buildChecklist } from '../scripts/ui-review/checklist.mts';
 import type { Report } from '../scripts/ui-review/report.mts';
 
@@ -176,6 +176,74 @@ describe('approve（チェックが変わったときの状態の付け直し）
 
         expect(calls.at(-1)?.path).toBe('/repos/o/r/statuses/abc');
         expect(calls.at(-1)?.body).toMatchObject({ state: 'success', target_url: 'http://p/artifacts' });
+    });
+});
+
+const HEAD = 'a'.repeat(40);
+const REPLIES = {
+    'GET /repos/o/r/pulls/7': { head: { sha: HEAD }, html_url: 'http://p' },
+    'GET /repos/o/r/issues/7/comments': [],
+    'POST /repos/o/r/issues/7/comments': { id: 1, html_url: 'http://c' },
+};
+
+// 検査に通る、画像の無い撮影結果を書く。status で、見本の状態を替えられる（不正な値を入れる試験用）。
+function writeValid(dir: string, status = 'added'): string {
+    const stories = [
+        {
+            id: 'a--one',
+            title: 'A',
+            name: 'One',
+            status,
+            headHash: 'b'.repeat(64),
+            diffPixels: null,
+            diffRatio: null,
+            unstable: false,
+        },
+    ];
+    const path = join(dir, 'report.json');
+    writeFileSync(path, JSON.stringify({ baseSha: 'abc1234', headSha: 'def5678', stories, errors: [] }));
+    return path;
+}
+
+describe('publishCaptured（検査・古い実行の確認つきの公開）', () => {
+    test('検査に通り、head も最新なら、公開して承認待ちの状態を付ける', async () => {
+        fakeGitHub(REPLIES);
+
+        await publishCaptured({ report: writeValid(tempDir()), pr: '7', head: HEAD });
+
+        expect(calls.some((call) => call.method === 'POST' && call.path === `/repos/o/r/statuses/${HEAD}`)).toBe(true);
+        expect(calls.find((call) => call.path.includes('/statuses/'))?.body).toMatchObject({ state: 'pending' });
+    });
+
+    test('head が PR の今の head と違う（古い実行）なら、何も書かない', async () => {
+        fakeGitHub({ ...REPLIES, 'GET /repos/o/r/pulls/7': { head: { sha: 'f'.repeat(40) }, html_url: 'http://p' } });
+
+        await publishCaptured({ report: writeValid(tempDir()), pr: '7', head: HEAD });
+
+        expect(calls.map((call) => call.method)).toEqual(['GET']);
+    });
+});
+
+describe('publishCaptured（検査に通らない・形が不正なとき）', () => {
+    test('撮影結果が検査に通らなければ、状態を失敗にして、公開せずに止まる', async () => {
+        fakeGitHub(REPLIES);
+
+        await expect(publishCaptured({ report: writeValid(tempDir(), 'weird'), pr: '7', head: HEAD })).rejects.toThrow(
+            '検査',
+        );
+
+        const statuses = calls.filter((call) => call.path.includes('/statuses/'));
+        expect(statuses).toHaveLength(1);
+        expect(statuses[0]?.body).toMatchObject({ state: 'failure' });
+        expect(calls.some((call) => call.path.includes('/comments') && call.method === 'POST')).toBe(false);
+    });
+
+    test('PR の番号・SHA の形が不正なら、API を 1 つも呼ばずに止まる', async () => {
+        fakeGitHub(REPLIES);
+
+        await expect(publishCaptured({ report: writeValid(tempDir()), pr: '7; x', head: HEAD })).rejects.toThrow('PR');
+
+        expect(calls).toEqual([]);
     });
 });
 

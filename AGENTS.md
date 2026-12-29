@@ -19,7 +19,7 @@ Paint CLI: エージェント向けの Rust 製レタッチ CLI。正本は GitH
 - `rust-toolchain.toml` Rust の版の固定。手元で版をそろえるには `~/.cargo/bin/cargo`（rustup の cargo）を使う
 - `deps-allowed.toml` 依存の許可表（`tools/paint-check/tests/deps.rs` が比べる）
 - ゴールデン画像（見本の絵）は `tests/golden/<名前>/`（`input.png`・`ops.ndjson`・`expected.png`）。比べるのは `crates/paint-cli/tests/golden.rs`（各チャンネル ±1 以内。見本が0個なら通る）。見本の作り方のコードは `crates/paint-cli/examples/golden_make.rs`
-- `.github/` CI。`workflows/ci.yml` のジョブは、`check`（check.sh）・`storybook`（ビルドと操作テスト）・`e2e`（本物の `paint serve` を Chromium で開く）・`deny`（cargo-deny。設定は `deny.toml`。手元の check.sh には入れない）。`dependabot.yml` は版の更新の設定。`workflows/pr-guard.yml` の `pr-guard` は PR の差分の検査（ベース側の paint-check を使う）。`workflows/ui-review.yml`・`ui-review-approve.yml` は画面の差分の承認（`docs/ui-review.md`。書き込みの権限を持つ唯一のワークフロー）
+- `.github/` CI。`workflows/ci.yml` のジョブは、`check`（check.sh）・`storybook`（ビルドと操作テスト）・`e2e`（本物の `paint serve` を Chromium で開く）・`deny`（cargo-deny。設定は `deny.toml`。手元の check.sh には入れない）。`dependabot.yml` は版の更新の設定。`workflows/pr-guard.yml` の `pr-guard` は PR の差分の検査（ベース側の paint-check を使う）。`workflows/ui-review.yml`（撮影。PR のコードを動かすので読み取りだけ）・`ui-review-publish.yml`・`ui-review-approve.yml`（書き込みの権限を持つ。PR のコードは動かさない）は画面の差分の承認（`docs/ui-review.md`）
 
 ## 守ること
 - 1つの変更は 300 行（コメントとテストを除く）まで。1PR = 1コマンドか1部品
