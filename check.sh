@@ -59,8 +59,9 @@ cargo run -q -p paint-check
 step "自作チェック（web: .js・黙らせるコメント・ストーリー・順番）"
 bash web/check.sh own
 
+# -- --skip 名前 は、その名前を含むテストを飛ばす（cargo test の引数の -- より後ろは、テストの実行ファイルに渡る）。見本の絵の比較は、最後の段（ゴールデン画像）で流すので、ここでは重ねて流さない。
 step "ユニットテスト（cargo test）"
-cargo test
+cargo test -- --skip 見本の絵は今の出力と各チャンネル1以内で一致する
 
 # web/ のユニットテスト（Vitest）。自作の検査と、Oxlint の違反ファイルのテストも、ここで流れる。
 step "ユニットテスト（web: vitest）"
@@ -68,6 +69,7 @@ bash web/check.sh unit
 
 # E2E と Storybook の撮影は CI だけで流す（手元の1分以内を保つため）。
 # ゴールデン画像は最後の段（ハーネス設計の順番: 書式 → 静的解析 → ユニット → ゴールデン画像）。tests/golden/ の見本の操作列を本物の paint で動かして、書き出した絵を見本と比べる（各チャンネル ±1 以内）。見本が0個なら、比べるものが無いので通る。
+# この段は --skip で絞り込まない（テストの名前が変わっても、比べる段が抜けないように）。cargo test の段は、同じテストを --skip で除いている。
 step "ゴールデン画像（見本の絵と今の出力の比較）"
 cargo test -p paint-cli --test golden
 

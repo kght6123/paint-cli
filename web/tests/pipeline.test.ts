@@ -126,3 +126,29 @@ describe('check.sh と CI の組み込み', () => {
         expect(order).toEqual([...order].sort((a, b) => a - b));
     });
 });
+
+describe('check.sh の cargo test の段と最後の段', () => {
+    const script = readFileSync(join(REPO, 'check.sh'), 'utf8');
+    const body = (head: string) => {
+        const from = script.indexOf(`step "${head}`);
+        const rest = script.slice(from + 1);
+        const next = rest.indexOf('\nstep "');
+        return rest
+            .slice(0, next < 0 ? undefined : next)
+            .split('\n')
+            .filter((line) => !line.trim().startsWith('#'));
+    };
+    const goldenTest = /^fn (見本の絵は[^(]*)\(\)/m.exec(
+        readFileSync(join(REPO, 'crates/paint-cli/tests/golden.rs'), 'utf8'),
+    )?.[1];
+
+    test('cargo test の段は、見本の絵の比較を --skip で除き、最後の段は絞り込まない', () => {
+        expect(goldenTest).toBeDefined();
+        const unit = body('ユニットテスト（cargo test）').filter((line) => /^\s*cargo test\b/.test(line));
+        expect(unit.length).toBeGreaterThan(0);
+        expect(unit.every((line) => line.includes(`-- --skip ${goldenTest}`))).toBe(true);
+        const golden = body('ゴールデン画像').filter((line) => /^\s*cargo test\b/.test(line));
+        expect(golden).toHaveLength(1);
+        expect(golden[0]).not.toContain('--skip');
+    });
+});
