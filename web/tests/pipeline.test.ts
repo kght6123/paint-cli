@@ -84,7 +84,7 @@ describe('check.sh と CI の組み込み', () => {
     const script = readFileSync(join(REPO, 'check.sh'), 'utf8');
     const stages = [...script.matchAll(/^step "(.*)"$/gm)].map((match) => match[1] ?? '');
 
-    test('順番は 書式 → 画面のビルド → 静的解析 → 自作チェック → ユニット で、web の段が入っている', () => {
+    test('順番は 書式 → 画面のビルド → 静的解析 → 自作チェック → ユニット → ゴールデン画像 で、web の段が入っている', () => {
         const heads = stages.map((stage) => stage.slice(0, stage.indexOf('（')));
         expect(heads).toEqual([
             '書式',
@@ -96,6 +96,7 @@ describe('check.sh と CI の組み込み', () => {
             '自作チェック',
             'ユニットテスト',
             'ユニットテスト',
+            'ゴールデン画像',
         ]);
         expect(stages.filter((stage) => stage.includes('web'))).toHaveLength(5);
     });
@@ -123,5 +124,34 @@ describe('check.sh と CI の組み込み', () => {
         expect(order.every((at) => at >= 0)).toBe(true);
         // [...order].sort((a, b) => a - b) は、コピーを小さい順に並べる（元の並びは変えない）。並べても同じなら、順番どおり。
         expect(order).toEqual([...order].sort((a, b) => a - b));
+    });
+});
+
+describe('check.sh の cargo test の段と最後の段', () => {
+    // 見本の絵の比較（golden.rs のテスト）は、最後の段で流す。cargo test の段では重ねて流さない（--skip で除く）。最後の段は絞り込まない（テスト名が変わっても抜けない）。
+    // 段の中身は、step "…" の行から、次の step の手前まで。コメントの行（# で始まる）と、段の見出し（step の行）は数えない。cargo test を流す行だけを見る。
+    const script = readFileSync(join(REPO, 'check.sh'), 'utf8');
+    const body = (head: string) => {
+        const from = script.indexOf(`step "${head}`);
+        const rest = script.slice(from + 1);
+        const next = rest.indexOf('\nstep "');
+        return rest
+            .slice(0, next < 0 ? undefined : next)
+            .split('\n')
+            .filter((line) => !line.trim().startsWith('#'));
+    };
+    // golden.rs の中の fn 名（見本の絵の比較）。実物から読むので、名前が変わればこのテストが赤くなる。
+    const goldenTest = /^fn (見本の絵は[^(]*)\(\)/m.exec(
+        readFileSync(join(REPO, 'crates/paint-cli/tests/golden.rs'), 'utf8'),
+    )?.[1];
+
+    test('cargo test の段は、見本の絵の比較を --skip で除き、最後の段は絞り込まない', () => {
+        expect(goldenTest).toBeDefined();
+        const unit = body('ユニットテスト（cargo test）').filter((line) => /^\s*cargo test\b/.test(line));
+        expect(unit.length).toBeGreaterThan(0);
+        expect(unit.every((line) => line.includes(`-- --skip ${goldenTest}`))).toBe(true);
+        const golden = body('ゴールデン画像').filter((line) => /^\s*cargo test\b/.test(line));
+        expect(golden).toHaveLength(1);
+        expect(golden[0]).not.toContain('--skip');
     });
 });
