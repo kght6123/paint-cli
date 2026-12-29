@@ -36,10 +36,12 @@ pub enum Op {
         offset: (i32, i32),
         region: String,
     },
+    // smooth は apply の入力だけが持つ（省くと false）。ログの行には書かない（ログには、なめらかにした後の点を polygon に書く）。
     RegionAdd {
         feather: f64,
         id: Option<String>,
         polygon: Vec<Point>,
+        smooth: bool,
     },
     Rollback {
         id: Option<String>,
@@ -114,11 +116,13 @@ pub fn run_op(
             feather,
             id,
             polygon,
+            smooth,
         } => {
             let request = RegionAdd {
                 expected_revision: None,
                 feather: *feather,
                 polygon: polygon.clone(),
+                smooth: *smooth,
             };
             run_region_add(store, id.as_deref(), &request)
         }
@@ -372,6 +376,7 @@ pub(crate) mod tests {
             feather: 0.5,
             id: id.map(str::to_string),
             polygon: POLYGON.to_vec(),
+            smooth: false,
         }
     }
 
@@ -423,6 +428,7 @@ pub(crate) mod tests {
             expected_revision: None,
             feather: 0.5,
             polygon: POLYGON.to_vec(),
+            smooth: false,
         };
         let mark = CheckpointRequest {
             expected_revision: None,
@@ -502,6 +508,35 @@ pub(crate) mod tests {
         // 組どうしを比べる。画像（4×3）の全体に届く。
         assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 4, 3));
         assert_eq!(stroke_op().name(), "stroke");
+    }
+
+    #[test]
+    // smooth の操作は、コマンドの頼み方（smooth: true）と同じ結果になり、ログには割った後の点が入る。
+    fn region_add_の_smooth_の操作は_コマンドと同じ結果になる() {
+        let mut by_op = stored();
+        let mut by_command = stored();
+        let polygon = vec![(0.5, 0.5), (3.5, 0.5), (3.0, 2.5), (1.0, 2.5)];
+        let op = Op::RegionAdd {
+            feather: 0.0,
+            id: Some("r1".to_string()),
+            polygon: polygon.clone(),
+            smooth: true,
+        };
+        let request = RegionAdd {
+            expected_revision: None,
+            feather: 0.0,
+            polygon: polygon.clone(),
+            smooth: true,
+        };
+
+        let (_, id) = run_op(&mut by_op, &op).expect("実行できる");
+        region_add(&mut by_command, &request).expect("足せる");
+
+        assert_eq!(by_op, by_command);
+        assert_eq!(id.as_deref(), Some("r1"));
+        // 保存した範囲は、割った後の点（元の点より多い）。
+        let saved = by_op.read_project().expect("ある").regions;
+        assert!(saved[0].polygon.len() > polygon.len());
     }
 
     #[test]

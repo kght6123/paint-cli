@@ -12,6 +12,9 @@ const HEIGHT: u32 = 3;
 // 画像の中に収まる、見本用の四角形（x は 0.5〜3.5、y は 0.5〜2.5）。
 const SQUARE: &str = "0.5,0.5 3.5,0.5 3.5,2.5 0.5,2.5";
 
+// region add --smooth のテストで、順に通る 4 つの点（60×40 の画像の中）。
+const RING: &str = "10,8 50,10 45,32 14,30";
+
 // region add の引数の誤り。(引数, 期待する error.kind) の組を並べる。
 const BAD_REGION_ARGS: [(&[&str], &str); 15] = [
     (
@@ -5901,4 +5904,498 @@ fn 知らない_op_のログの行は終了コード2で止まり何も残さな
     assert_eq!(error_json(&output)["error"]["line"], 3);
     // exists は、あるか。止まったので、.paint は残らない。
     assert!(!empty.file(".paint").exists());
+}
+
+// ここから region add --smooth の E2E。
+
+// 60×40 の不透明な (50, 60, 70) の画像を init する。
+fn init_wide(dir: &Workdir) {
+    init_canvas(dir, 60, 40, [50, 60, 70, 255]);
+}
+
+// project.json の最初の範囲の多角形（点の並び）。
+fn saved_polygon(dir: &Workdir) -> Vec<Value> {
+    dir.read_json(".paint/project.json")["regions"][0]["polygon"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+// 範囲 r1 を赤で塗って、書き出した画素を返す。
+fn fill_and_export(dir: &Workdir) -> Vec<u8> {
+    ran(dir, &["fill", "--region", "r1", "--color", "#ff0000"]);
+    ran(dir, &["export", "out.png"]);
+
+    read_png(&dir.file("out.png")).2
+}
+
+#[test]
+// 書いた点を順に通る輪が範囲になり、fill で塗って書き出すと、輪の中だけが赤く、外は元のまま。
+fn region_add_の_smooth_は輪を範囲にして_fill_と_export_で絵になる() {
+    let dir = Workdir::new("smooth_paint");
+    init_wide(&dir);
+    let back = [50, 60, 70, 255];
+
+    let line = ran(
+        &dir,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "0",
+            "--smooth",
+        ],
+    );
+    let pixels = fill_and_export(&dir);
+
+    assert_eq!(line["command"], "region_add");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["region_id"], "r1");
+    assert_eq!(line["project_revision"], 2);
+    // 輪の中（点が囲む真ん中あたり）は赤。
+    assert_eq!(pixel_at(&pixels, 60, 30, 20), [255, 0, 0, 255]);
+    // 四隅は元のまま。
+    for (x, y) in [(0, 0), (59, 0), (0, 39), (59, 39)] {
+        assert_eq!(pixel_at(&pixels, 60, x, y), back, "{x},{y}");
+    }
+    // 範囲の bbox の外の画素は、全部元のまま。
+    let bbox = &line["bbox"];
+    let (left, top) = (
+        bbox["x"].as_u64().unwrap_or(0),
+        bbox["y"].as_u64().unwrap_or(0),
+    );
+    let right = left + bbox["w"].as_u64().unwrap_or(0);
+    let bottom = top + bbox["h"].as_u64().unwrap_or(0);
+    for y in 0..40_u32 {
+        for x in 0..60_u32 {
+            let inside =
+                (left..right).contains(&u64::from(x)) && (top..bottom).contains(&u64::from(y));
+            if !inside {
+                assert_eq!(pixel_at(&pixels, 60, x, y), back, "{x},{y}");
+            }
+        }
+    }
+}
+
+#[test]
+// 曲線を割った点が範囲として保存され、書いた点を全部含む（輪は書いた点を全部通る）。最初の点を最後に繰り返さない。
+fn region_add_の_smooth_は書いた点を全部通る多角形を保存する() {
+    let dir = Workdir::new("smooth_points");
+    init_wide(&dir);
+    let points = [(10.0, 8.0), (50.0, 10.0), (45.0, 32.0), (14.0, 30.0)];
+
+    ran(
+        &dir,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "1",
+            "--smooth",
+        ],
+    );
+
+    let polygon = saved_polygon(&dir);
+    // 曲線を割った点は、書いた点より多い。
+    assert!(polygon.len() > points.len());
+    for (x, y) in points {
+        assert!(polygon.contains(&serde_json::json!([x, y])), "{x},{y}");
+    }
+    // 最後の点は最初の点と違う（閉じた多角形として、最初を繰り返さない）。
+    assert_ne!(polygon.first(), polygon.last());
+    assert_eq!(
+        dir.read_json(".paint/project.json")["regions"][0]["feather"],
+        1.0
+    );
+}
+
+#[test]
+// ログの行は、なめらかにした後の点を polygon に書き、smooth は書かない。project.json の範囲と同じ中身で、形は --smooth なしと同じ。
+fn region_add_の_smooth_のログと_project_json_は_smooth_を書かず形が変わらない() {
+    let dir = Workdir::new("smooth_log");
+    init_wide(&dir);
+    let blobs_before = blob_names(&dir);
+
+    ran(
+        &dir,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "0",
+            "--smooth",
+        ],
+    );
+
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2]["op"], "region_add");
+    assert_eq!(lines[2]["seq"], 2);
+    assert_eq!(lines[2]["region"]["id"], "r1");
+    assert_eq!(
+        lines[2]["region"]["polygon"],
+        serde_json::json!(saved_polygon(&dir))
+    );
+    assert!(lines[2]["region"].get("smooth").is_none());
+    assert!(lines[2].get("smooth").is_none());
+    // 範囲だけを足すので、画像の blob は増えない。
+    assert_eq!(blob_names(&dir), blobs_before);
+    let project = dir.read_json(".paint/project.json");
+    assert!(project["regions"][0].get("smooth").is_none());
+    assert_eq!(project["next_region"], 2);
+}
+
+#[test]
+// --smooth を付けない範囲は、書いた点そのままの多角形で、Phase 1 と同じ絵になる（四角の中だけが赤で、画素の線に合う）。
+fn region_add_の_smooth_なしは書いた点そのままで_phase_1_と同じ絵になる() {
+    let dir = Workdir::new("smooth_off");
+    init_wide(&dir);
+
+    ran(
+        &dir,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "10,8 30,8 30,28 10,28",
+            "--feather",
+            "0",
+        ],
+    );
+    let pixels = fill_and_export(&dir);
+
+    assert_eq!(
+        saved_polygon(&dir),
+        serde_json::json!([[10.0, 8.0], [30.0, 8.0], [30.0, 28.0], [10.0, 28.0]])
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    );
+    for y in 0..40_u32 {
+        for x in 0..60_u32 {
+            let red = (10..30).contains(&x) && (8..28).contains(&y);
+            let expected = if red {
+                [255, 0, 0, 255]
+            } else {
+                [50, 60, 70, 255]
+            };
+            assert_eq!(pixel_at(&pixels, 60, x, y), expected, "{x},{y}");
+        }
+    }
+}
+
+#[test]
+// apply の region_add に smooth: true を書くと、コマンドの --smooth と同じ project.json・ログ・blob になる。smooth を省く・false は、--smooth なしと同じ。
+fn apply_の_region_add_の_smooth_はコマンドと同じ結果になる() {
+    let by_apply = Workdir::new("smooth_apply_a");
+    let by_command = Workdir::new("smooth_apply_b");
+    let plain_apply = Workdir::new("smooth_apply_c");
+    let plain_command = Workdir::new("smooth_apply_d");
+    for dir in [&by_apply, &by_command, &plain_apply, &plain_command] {
+        init_wide(dir);
+    }
+    write_ops(
+        &by_apply,
+        r##"{"op":"region_add","region":{"id":"r1","polygon":[[10,8],[50,10],[45,32],[14,30]],"feather":0.5,"smooth":true}}
+{"op":"fill","region":"r1","color":"#ff0000"}
+"##,
+    );
+    write_ops(
+        &plain_apply,
+        r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10],[45,32],[14,30]],"feather":0.5,"smooth":false}}
+{"op":"region_add","region":{"polygon":[[10,8],[50,10],[45,32],[14,30]],"feather":0.5}}
+"#,
+    );
+
+    let line = ran(&by_apply, &["apply", "ops.ndjson"]);
+    ran(
+        &by_command,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "0.5",
+            "--smooth",
+        ],
+    );
+    ran(
+        &by_command,
+        &["fill", "--region", "r1", "--color", "#ff0000"],
+    );
+    ran(&plain_apply, &["apply", "ops.ndjson"]);
+    for _ in 0..2 {
+        ran(
+            &plain_command,
+            &["region", "add", "--polygon", RING, "--feather", "0.5"],
+        );
+    }
+
+    assert_eq!(project_snapshot(&by_apply), project_snapshot(&by_command));
+    assert_eq!(line["steps"][0]["id"], "r1");
+    assert_eq!(
+        project_snapshot(&plain_apply),
+        project_snapshot(&plain_command)
+    );
+    // smooth: true と false で、保存される点の数が違う。
+    assert!(saved_polygon(&by_apply).len() > saved_polygon(&plain_apply).len());
+}
+
+#[test]
+// --dry-run は何も書かず、割った後の点の bbox とタイルの数を出す（書いたときと同じ）。
+fn region_add_の_smooth_の_dry_run_は何も書かず本番と同じ_bbox_を出す() {
+    let dry = Workdir::new("smooth_dry");
+    let real = Workdir::new("smooth_real");
+    init_wide(&dry);
+    init_wide(&real);
+    let before = snapshot(&dry.file(".paint"));
+
+    let preview = ran(
+        &dry,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "2",
+            "--smooth",
+            "--dry-run",
+        ],
+    );
+    let written = ran(
+        &real,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "2",
+            "--smooth",
+        ],
+    );
+
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["bbox"], written["bbox"]);
+    assert_eq!(preview["tiles"], written["tiles"]);
+    assert!(preview.get("region_id").is_none());
+    assert_eq!(snapshot(&dry.file(".paint")), before);
+}
+
+#[test]
+// 期待する版が違えば終了コード 4（--dry-run も）、合えば通る。何も書かない。
+fn region_add_の_smooth_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("smooth_revision");
+    init_wide(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [
+        &["--expected-revision", "9"][..],
+        &["--expected-revision", "9", "--dry-run"][..],
+    ] {
+        let mut args = vec![
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "0",
+            "--smooth",
+        ];
+        args.extend_from_slice(extra);
+
+        let output = dir.paint(&args);
+
+        assert_eq!(output.status.code(), Some(4), "{extra:?}");
+        assert_eq!(snapshot(&dir.file(".paint")), before);
+    }
+    let ok = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        RING,
+        "--feather",
+        "0",
+        "--smooth",
+        "--expected-revision",
+        "1",
+    ]);
+    assert_eq!(ok.status.code(), Some(0));
+}
+
+#[test]
+// 点の数の上限（1,000 個）・3 点未満・続けて同じ点・最後が最初と同じ点・一直線・画像の外は、終了コード 2 で何も書かない。--dry-run も同じ。
+fn region_add_の_smooth_の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("smooth_bad");
+    init_wide(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    let many = |count: u32| {
+        (0..count)
+            .map(|index| format!("{},{}", 2 + index % 2 * 30, 3 + index % 14))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let over = many(1001);
+    let cases: [(&str, &str); 7] = [
+        ("10,8 50,10", "0"),
+        ("10,8 50,10 50,10 45,32", "0"),
+        // 最後が最初と同じ点（輪を閉じる書き方）は、続けて同じ点として断る。
+        ("10,8 50,10 45,32 10,8", "0"),
+        (&over, "0"),
+        ("10,8 20,18 30,28", "0"),
+        ("500,500 600,500 600,600 500,600", "0"),
+        (RING, "-1"),
+    ];
+
+    for (polygon, feather) in cases {
+        for dry_run in [false, true] {
+            let mut args = vec![
+                "region",
+                "add",
+                "--polygon",
+                polygon,
+                "--feather",
+                feather,
+                "--smooth",
+            ];
+            if dry_run {
+                args.push("--dry-run");
+            }
+
+            let output = dir.paint(&args);
+
+            assert_eq!(output.status.code(), Some(2), "{polygon} {dry_run}");
+            assert!(output.stdout.is_empty(), "{polygon}");
+            assert_eq!(
+                error_json(&output)["error"]["kind"],
+                "invalid_input",
+                "{polygon}"
+            );
+        }
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    // 1,000 個ちょうどは通る。
+    let ok = dir.paint(&[
+        "region",
+        "add",
+        "--polygon",
+        &many(1000),
+        "--feather",
+        "0",
+        "--smooth",
+        "--dry-run",
+    ]);
+    assert_eq!(ok.status.code(), Some(0));
+}
+
+#[test]
+// apply の region_add の smooth の誤り（true か false でない・点が足りない・続けて同じ点・最後が最初と同じ点）は、行番号つきの終了コード 2 で、何も書かない。
+fn apply_の_region_add_の_smooth_の誤りは行番号つきの終了コード2で何も書かない() {
+    let dir = Workdir::new("smooth_apply_bad");
+    init_wide(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    let bad = [
+        r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10],[45,32]],"feather":0,"smooth":"true"}}"#,
+        r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10],[45,32]],"feather":0,"smooth":1}}"#,
+        r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10]],"feather":0,"smooth":true}}"#,
+        r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10],[50,10],[45,32]],"feather":0,"smooth":true}}"#,
+        r#"{"op":"region_add","region":{"polygon":[[10,8],[50,10],[45,32],[10,8]],"feather":0,"smooth":true}}"#,
+        // smooth は region の中の項目で、op の直下には書けない。
+        r#"{"op":"region_add","smooth":true,"region":{"polygon":[[10,8],[50,10],[45,32]],"feather":0}}"#,
+    ];
+
+    for text in bad {
+        write_ops(&dir, &format!("{{\"op\":\"checkpoint\"}}\n{text}\n"));
+
+        let output = dir.paint(&["apply", "ops.ndjson"]);
+
+        assert_eq!(output.status.code(), Some(2), "{text}");
+        assert_eq!(error_json(&output)["error"]["line"], 2, "{text}");
+        assert_eq!(snapshot(&dir.file(".paint")), before, "{text}");
+    }
+}
+
+#[test]
+// 空のフォルダで `paint apply log.ndjson --blobs <元>/.paint/blobs` を動かすと、smooth の範囲を足して塗った project.json・ログ・blob・書き出した画素が、元と同じになる。
+fn 空のフォルダで_smooth_のログを再生すると元と同じになる() {
+    let original = Workdir::new("smooth_replay_original");
+    let empty = Workdir::new("smooth_replay_empty");
+    init_wide(&original);
+    ran(
+        &original,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "1",
+            "--smooth",
+        ],
+    );
+    ran(
+        &original,
+        &["fill", "--region", "r1", "--color", "#00ffff80"],
+    );
+    fs::copy(original.file(".paint/log.ndjson"), empty.file("log.ndjson")).expect("複製できる");
+    let blobs = relative_blobs(&original);
+
+    let line = ran(&empty, &replay_args(&blobs));
+    ran(&original, &["export", "out.png"]);
+    ran(&empty, &["export", "out.png"]);
+
+    assert_eq!(project_snapshot(&empty), project_snapshot(&original));
+    assert_eq!(
+        read_png(&empty.file("out.png")),
+        read_png(&original.file("out.png"))
+    );
+    assert_eq!(line["replay"], true);
+    assert_eq!(line["ops"], 3);
+    assert_eq!(line["warnings"], serde_json::json!([]));
+}
+
+#[test]
+// ログを読むときの region_add は smooth を許さない。false でも、知らない項目として終了コード 2 で止まり、何も残さない。
+fn ログの_region_add_に_smooth_があると終了コード2で止まり何も残さない() {
+    let original = Workdir::new("smooth_logbad_original");
+    let empty = Workdir::new("smooth_logbad_empty");
+    init_wide(&original);
+    ran(
+        &original,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            RING,
+            "--feather",
+            "1",
+            "--smooth",
+        ],
+    );
+    let log = fs::read_to_string(original.file(".paint/log.ndjson")).expect("読める");
+
+    for smooth in ["true", "false"] {
+        fs::write(
+            empty.file("log.ndjson"),
+            log.replace(
+                "\"region\":{",
+                &format!("\"region\":{{\"smooth\":{smooth},"),
+            ),
+        )
+        .expect("書ける");
+
+        let output = empty.paint(&replay_args(&relative_blobs(&original)));
+
+        assert_eq!(output.status.code(), Some(2), "{smooth}");
+        assert_eq!(error_json(&output)["error"]["line"], 3, "{smooth}");
+        assert!(!empty.file(".paint").exists(), "{smooth}");
+    }
 }

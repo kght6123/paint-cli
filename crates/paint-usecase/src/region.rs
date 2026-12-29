@@ -3,14 +3,17 @@ use crate::error::Error;
 // 保存の順番（blob → ログ → project.json）と、版の確かめは、record.rs の部品を使う。
 use crate::record::{ensure_expected_revision, record_with};
 use crate::store::{LogLine, Project, ProjectReader, Region, Store};
+use paint_domain::curve::closed_curve_points;
 use paint_domain::region::{Bounds, Point, region_bounds, tile_count};
 
 // region add の頼み方。polygon は閉じた多角形の頂点（画像の座標）、feather はぼかしの σ（画素）、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
 // フィールドは名前順に並べる（clippy の決まり）。Vec<Point> は、借りずに持ち主ごと受け取る。
+// smooth が true なら、polygon の点を順に全部通る閉じた曲線を割った多角形を、範囲として保存する（false なら polygon そのまま）。
 pub struct RegionAdd {
     pub expected_revision: Option<u64>,
     pub feather: f64,
     pub polygon: Vec<Point>,
+    pub smooth: bool,
 }
 
 // region add の結果。bbox はぼかしの分も含む、マスクが値を持ちうる範囲。tiles はその範囲が触れるタイルの数。
@@ -40,8 +43,8 @@ pub fn region_add(
 ) -> Result<RegionAdded, Error> {
     // いまの project.json を読む。無ければ、対象なし（終了コード3）で抜ける。
     let project = store.read_project()?;
-    // 書く前に、版・多角形・ぼかし・範囲を全部確かめる。ここで失敗すれば、何も書かない。
-    let preview = plan(&project, request)?;
+    // 書く前に、版・多角形・ぼかし・範囲を全部確かめる。ここで失敗すれば、何も書かない。polygon は、保存する多角形（なめらかにしたあと）。
+    let (polygon, preview) = plan(&project, request)?;
     // 次に振る番号。増える一方の数を project.json が持っているので、rollback で範囲の一覧が戻っても、消えた範囲の id は二度と使わない。足すとあふれるなら、内部エラー（終了コード1）。
     // checked_add は、あふれたら None を返す足し算。ok_or_else は、None のときだけ Err を作る。
     let following = project
@@ -52,7 +55,7 @@ pub fn region_add(
     let region = Region {
         feather: request.feather,
         id: region_id(project.next_region),
-        polygon: request.polygon.clone(),
+        polygon,
     };
     // 結果に入れる id と、ログの行に渡す複製。クロージャが、それぞれ持ち去って使う。
     let id = region.id.clone();
@@ -92,8 +95,8 @@ pub fn region_preview(
     // 読むだけ。
     let project = source.read_project()?;
 
-    // 最後の式が、戻り値。
-    plan(&project, request)
+    // 最後の式が、戻り値。保存する多角形は使わず、preview だけ返す。
+    plan(&project, request).map(|(_, preview)| preview)
 }
 
 // 範囲の id の形（r の後ろに番号）。apply が、指定された id と比べるのにも使う。
@@ -101,24 +104,36 @@ pub(crate) fn region_id(number: u64) -> String {
     format!("r{number}")
 }
 
-// 版を確かめてから、bbox とタイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
+// 版を確かめてから、保存する多角形と、bbox・タイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
 // dry-run と本番の両方が、同じ確かめを通る。
-fn plan(project: &Project, request: &RegionAdd) -> Result<RegionPreview, Error> {
+fn plan(project: &Project, request: &RegionAdd) -> Result<(Vec<Point>, RegionPreview), Error> {
     ensure_expected_revision(project, request.expected_revision)?;
-    // 宣言 → 実行 → 戻り値の順を守るため、let の並びは preview に分けた。
-    preview(project, request)
+    // 宣言 → 実行 → 戻り値の順を守るため、let の並びは shaped に分けた。
+    shaped(project, request)
+}
+
+// 保存する多角形を決めてから、その bbox とタイルの数を出す。
+fn shaped(project: &Project, request: &RegionAdd) -> Result<(Vec<Point>, RegionPreview), Error> {
+    let polygon = outline(request)?;
+    let preview = preview(project, &polygon, request.feather)?;
+
+    Ok((polygon, preview))
+}
+
+// 保存する多角形。smooth なら、点を順に全部通る閉じた曲線を割った点（曲線の誤りは入力の誤り）。そうでなければ、頼まれた点のまま。
+fn outline(request: &RegionAdd) -> Result<Vec<Point>, Error> {
+    if request.smooth {
+        return closed_curve_points(&request.polygon).map_err(Error::from);
+    }
+
+    Ok(request.polygon.clone())
 }
 
 // 多角形と feather を確かめて、bbox（ぼかしを含む）とタイルの数を出す。
 // bbox は、ぼかしの半径も含めて、画像の中に切った範囲。
-fn preview(project: &Project, request: &RegionAdd) -> Result<RegionPreview, Error> {
+fn preview(project: &Project, polygon: &[Point], feather: f64) -> Result<RegionPreview, Error> {
     // region_bounds は、多角形と feather が不正なら Err、画像の中に何も無ければ Ok(None)。
-    let bounds = region_bounds(
-        &request.polygon,
-        request.feather,
-        project.image.width,
-        project.image.height,
-    )?;
+    let bounds = region_bounds(polygon, feather, project.image.width, project.image.height)?;
     // let ... else は、形が合うときだけ変数を作り、合わなければ else の中で抜ける。
     let Some(bbox) = bounds else {
         return Err(Error::InvalidInput(
@@ -138,6 +153,7 @@ mod tests {
     use super::{RegionAdd, region_add, region_preview};
     use crate::error::Error;
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
+    use paint_domain::curve::closed_curve_points;
 
     // 保存の偽物。呼ばれた段の記録と、書かれた行と project を持つ（record.rs のテストと同じ形）。
     #[derive(Default)]
@@ -235,6 +251,22 @@ mod tests {
                 (400.0, 300.0),
                 (100.0, 300.0),
             ],
+            smooth: false,
+        }
+    }
+
+    // なめらかな輪にする頼み。4 つの点（画像の中）を順に通る。
+    fn smooth_request() -> RegionAdd {
+        RegionAdd {
+            feather: 0.0,
+            polygon: vec![
+                (100.0, 100.0),
+                (400.0, 150.0),
+                (350.0, 400.0),
+                (150.0, 350.0),
+            ],
+            smooth: true,
+            ..request()
         }
     }
 
@@ -454,6 +486,110 @@ mod tests {
 
         assert_eq!(added.preview.bbox.x, 0);
         assert_eq!(added.preview.bbox.width, 50);
+    }
+
+    #[test]
+    fn smooth_を付けなければ頼んだ点がそのまま保存される() {
+        let mut store = stored(Vec::new());
+
+        region_add(&mut store, &request()).expect("足せる");
+
+        // request() は smooth が false。保存した点は、頼んだ 4 点のまま。
+        assert_eq!(
+            store.project.expect("書かれている").regions[0].polygon,
+            request().polygon
+        );
+    }
+
+    #[test]
+    fn smooth_を付けると曲線を割った点が保存され_書いた点を全部通る() {
+        let mut store = stored(Vec::new());
+        let asked = smooth_request();
+
+        region_add(&mut store, &asked).expect("足せる");
+
+        let saved = store.project.expect("書かれている").regions[0]
+            .polygon
+            .clone();
+        // 曲線を割った点は、元の 4 点より多く、元の点を全部含む。
+        assert!(saved.len() > asked.polygon.len());
+        for point in &asked.polygon {
+            assert!(saved.contains(point), "{point:?}");
+        }
+        // 閉じた輪の点の列は、最初の点を最後に繰り返さない。
+        assert_ne!(saved.first(), saved.last());
+        // 保存する点は、closed_curve_points の結果そのもの。
+        assert_eq!(Ok(saved), closed_curve_points(&asked.polygon));
+    }
+
+    #[test]
+    fn smooth_のログの行は曲線を割った後の点を持ち_smooth_は書かない() {
+        let mut store = stored(Vec::new());
+
+        region_add(&mut store, &smooth_request()).expect("足せる");
+
+        // LogLine::RegionAdd は region と seq だけを持つ（smooth の項目が無い）。region の polygon が、割った後の点。
+        let saved = store.project.expect("書かれている").regions;
+        assert_eq!(
+            store.lines,
+            [LogLine::RegionAdd {
+                region: saved[0].clone(),
+                seq: 5
+            }]
+        );
+        assert!(saved[0].polygon.len() > 4);
+    }
+
+    #[test]
+    fn smooth_の_dry_run_は割った後の点で_bbox_を出し何も書かない() {
+        let store = stored(Vec::new());
+        let mut written = stored(Vec::new());
+
+        let preview = region_preview(&store, &smooth_request()).expect("決められる");
+        let added = region_add(&mut written, &smooth_request()).expect("足せる");
+
+        assert_eq!(preview, added.preview);
+        assert!(store.calls.is_empty());
+        assert_eq!(store.project, Some(project_with(Vec::new())));
+    }
+
+    #[test]
+    fn smooth_の誤りは入力の誤りで何も書かない() {
+        let a = (100.0, 100.0);
+        let b = (400.0, 150.0);
+        let c = (350.0, 400.0);
+        let many: Vec<(f64, f64)> = (0..1001)
+            .map(|i| (f64::from(i), f64::from(i % 7)))
+            .collect();
+        let cases = [
+            // 3 点未満。
+            vec![a, b],
+            // 続けて同じ点。
+            vec![a, b, b, c],
+            // 最後が最初と同じ点（輪を閉じる書き方）。続けて同じ点として断る。
+            vec![a, b, c, a],
+            // 点が多すぎる（1,000 個まで）。
+            many,
+            // 全部が一直線（面積 0）。
+            vec![a, (200.0, 200.0), (300.0, 300.0)],
+        ];
+
+        for polygon in cases {
+            let mut store = stored(Vec::new());
+            let asked = RegionAdd {
+                polygon,
+                ..smooth_request()
+            };
+
+            let result = region_add(&mut store, &asked);
+
+            assert!(
+                matches!(result, Err(Error::InvalidInput(_))),
+                "{:?}",
+                asked.polygon
+            );
+            assert!(store.calls.is_empty());
+        }
     }
 
     #[test]

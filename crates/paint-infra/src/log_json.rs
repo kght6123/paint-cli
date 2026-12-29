@@ -79,7 +79,7 @@ fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
         .filter(|(name, _)| *name != "seq" && *name != "image")
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    let op = parse_op(&rest)?;
+    let op = logged_op(&rest)?;
     // id を省くと番号が振り直されるので、ログの行では必須。{ id: None, .. } は「id が無い」形。| は「または」。
     if matches!(
         op,
@@ -97,6 +97,27 @@ fn op_line(index: usize, line: &[u8]) -> Result<LoggedOp, String> {
         op,
         seq,
     })
+}
+
+// ログの op の行を読む。ops.ndjson と同じ読み方（parse_op）の前に、ログだけの決まり（smooth を書けない）を確かめる。
+fn logged_op(fields: &Fields) -> Result<Op, String> {
+    reject_smooth(fields)?;
+
+    parse_op(fields)
+}
+
+// ログの region_add は、なめらかにした後の点を polygon に持つので、smooth は書けない（知らない項目として断る。false でも同じ）。
+fn reject_smooth(fields: &Fields) -> Result<(), String> {
+    // region が文字（fill など）なら as_object は None。オブジェクトのときだけ smooth の有無を見る。
+    let found = fields
+        .get("region")
+        .and_then(Value::as_object)
+        .is_some_and(|region| region.contains_key("smooth"));
+    if found {
+        return Err("知らない項目です: smooth".to_string());
+    }
+
+    Ok(())
 }
 
 // 通し番号は行の順に 1 ずつ増える。抜けや入れ替わりは、壊れたログとして断る。
@@ -193,6 +214,26 @@ mod tests {
                 matches!(failed.error, Error::InvalidInput(_)),
                 "{without_id}"
             );
+        }
+    }
+
+    #[test]
+    fn ログの_region_add_は_smooth_を書けず_false_でも知らない項目として_3_行目の引数エラーになる()
+    {
+        for smooth in ["true", "false"] {
+            let line = ADD.replace(
+                "\"feather\":0",
+                &format!("\"feather\":0,\"smooth\":{smooth}"),
+            );
+            let text = format!(
+                "{HEADER}\n{INIT}\n{}\n",
+                line.replace("\"seq\":3", "\"seq\":2")
+            );
+
+            let failed = parse_log(text.as_bytes()).expect_err(&text);
+
+            assert_eq!(failed.line, Some(3), "{text}");
+            assert!(matches!(failed.error, Error::InvalidInput(_)), "{text}");
         }
     }
 

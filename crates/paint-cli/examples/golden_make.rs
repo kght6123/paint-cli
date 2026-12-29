@@ -81,6 +81,14 @@ fn region(polygon: &str, feather: f64) -> String {
     )
 }
 
+// 範囲 r1 を、点を順に通るなめらかな輪（smooth）で足す操作の1行。polygon は region と同じ [[x,y],…]。
+fn smooth_region(polygon: &str, feather: f64) -> String {
+    format!(
+        // region と同じ形に、"smooth":true の項目を足す（apply の入力だけが書ける）。
+        "{{\"op\":\"region_add\",\"region\":{{\"id\":\"r1\",\"polygon\":{polygon},\"feather\":{feather},\"smooth\":true}}}}\n"
+    )
+}
+
 // r1 を色で塗る操作の1行。
 fn fill(color: &str) -> String {
     format!("{{\"op\":\"fill\",\"region\":\"r1\",\"color\":\"{color}\"}}\n")
@@ -151,6 +159,12 @@ fn cases() -> Vec<Case> {
                 "#0040ff80",
                 1.0,
             ),
+        },
+        Case {
+            // 5 つの点を順に通る、なめらかな輪を塗る見本（ぼかし 0）。
+            name: "region_smooth",
+            input: flat,
+            ops: smooth_region("[[16,4],[27,11],[23,26],[9,25],[5,11]]", 0.0) + &fill("#ff8000"),
         },
     ]
 }

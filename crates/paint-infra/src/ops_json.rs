@@ -129,7 +129,11 @@ fn patch_self_op(fields: &Fields) -> Result<Op, String> {
 
 fn region_add_op(fields: &Fields) -> Result<Op, String> {
     let fields = known(fields, &["type", "op", "region"])?;
-    let region = known(object(fields, "region")?, &["id", "polygon", "feather"])?;
+    // smooth は、apply の入力だけが書ける（ログの行は log_json.rs が断る）。
+    let region = known(
+        object(fields, "region")?,
+        &["id", "polygon", "feather", "smooth"],
+    )?;
     let polygon = region
         .get("polygon")
         .and_then(Value::as_array)
@@ -142,6 +146,7 @@ fn region_add_op(fields: &Fields) -> Result<Op, String> {
             .ok_or_else(|| "feather は数にしてください".to_string())?,
         id: optional_text(region, "id")?,
         polygon: polygon.iter().map(point).collect::<Result<_, _>>()?,
+        smooth: optional_bool(region, "smooth")?.unwrap_or(false),
     })
 }
 
@@ -204,6 +209,15 @@ fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, String> 
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(found)) => Ok(Some(found.clone())),
         Some(_) => Err(format!("{name} は文字にしてください")),
+    }
+}
+
+// 無いか null は None。true か false 以外の値は断る。
+fn optional_bool(fields: &Fields, name: &str) -> Result<Option<bool>, String> {
+    match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(found)) => Ok(Some(*found)),
+        Some(_) => Err(format!("{name} は true か false にしてください")),
     }
 }
 
@@ -298,6 +312,7 @@ mod tests {
                     feather: region.feather,
                     id: Some(region.id),
                     polygon: region.polygon,
+                    smooth: false,
                 },
             ),
             (
@@ -404,6 +419,44 @@ mod tests {
             let parsed = parse_ops(value.to_string().as_bytes()).expect("読める");
 
             assert_eq!(parsed, [NumberedOp { line: 1, op }]);
+        }
+    }
+
+    #[test]
+    fn region_add_の_smooth_は_true_か_false_で読み_省くと_false() {
+        let line = |smooth: &str| {
+            format!(
+                "{{\"op\":\"region_add\",\"region\":{{\"polygon\":[[0,0],[3,0],[0,3]],\"feather\":0{smooth}}}}}"
+            )
+        };
+        let cases = [
+            (line(""), false),
+            (line(",\"smooth\":false"), false),
+            (line(",\"smooth\":true"), true),
+            (line(",\"smooth\":null"), false),
+        ];
+
+        for (text, expected) in cases {
+            let parsed = parse_ops(text.as_bytes()).expect(&text);
+
+            assert!(
+                matches!(parsed[0].op, Op::RegionAdd { smooth, .. } if smooth == expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn region_add_の_smooth_が_true_か_false_でなければ行番号つきの引数エラーになる() {
+        for smooth in ["\"true\"", "1", "0", "[]"] {
+            let text = format!(
+                "{{\"op\":\"region_add\",\"region\":{{\"polygon\":[[0,0],[3,0],[0,3]],\"feather\":0,\"smooth\":{smooth}}}}}"
+            );
+
+            let failed = parse_ops(text.as_bytes()).expect_err(&text);
+
+            assert_eq!(failed.line, Some(1), "{text}");
+            assert!(matches!(failed.error, Error::InvalidInput(_)), "{text}");
         }
     }
 
