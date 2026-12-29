@@ -5,14 +5,14 @@ use crate::color::srgb_to_linear_f64;
 use crate::image::Image;
 
 // 線形 sRGB → LMS（目の 3 種類の細胞の反応）の行列。
-const TO_LMS: [[f64; 3]; 3] = [
+pub(crate) const TO_LMS: [[f64; 3]; 3] = [
     [0.412_221_470_8, 0.536_332_536_3, 0.051_445_992_9],
     [0.211_903_498_2, 0.680_699_545_1, 0.107_396_956_6],
     [0.088_302_461_9, 0.281_718_837_6, 0.629_978_700_5],
 ];
 
 // LMS の立方根 → OKLab の行列。
-const TO_OKLAB: [[f64; 3]; 3] = [
+pub(crate) const TO_OKLAB: [[f64; 3]; 3] = [
     [0.210_454_255_3, 0.793_617_785_0, -0.004_072_046_8],
     [1.977_998_495_1, -2.428_592_205_0, 0.450_593_709_9],
     [0.025_904_037_1, 0.782_771_766_2, -0.808_675_766_0],
@@ -75,7 +75,7 @@ fn pixel_offset(image: &Image, x: u32, y: u32) -> Result<usize, PickError> {
 }
 
 // 3 つの数の内積（掛けて足す）。
-fn dot(row: [f64; 3], values: [f64; 3]) -> f64 {
+pub(crate) fn dot(row: [f64; 3], values: [f64; 3]) -> f64 {
     row[0] * values[0] + row[1] * values[1] + row[2] * values[2]
 }
 
