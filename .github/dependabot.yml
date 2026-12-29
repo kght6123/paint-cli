@@ -1,0 +1,76 @@
+# Dependabot の設定（ハーネス設計 §7）。決まった曜日に、使っているライブラリと GitHub Actions の新しい版を見て、上げる PR を自動で出す。
+# この設定ファイルを置くだけでは動かない。リポジトリの設定（Settings の Advanced Security）で、Dependabot version updates を人が有効にする。
+# YAML は、字下げ（空白）で入れ子を表す。「- 」で始まる行は、並びの1つ分。「キー: 値」は、名前と値の組。# から後ろはコメント。
+
+# version は、この設定ファイルの書式の版。Dependabot は 2 だけ。
+version: 2
+
+# updates は、見る対象の並び。ここでは3つ（cargo、web の npm、GitHub Actions）。
+updates:
+  # 1つ目: Rust のクレート（Cargo.toml と Cargo.lock）。
+  # package-ecosystem は、何の仕組みの依存を見るか。cargo は Rust。
+  - package-ecosystem: cargo
+    # directory は、設定ファイル（Cargo.toml）がある場所。/ はリポジトリの一番上。
+    directory: /
+    # schedule は、見に行く頻度。weekly は週1回、day は曜日。
+    schedule:
+      interval: weekly
+      day: monday
+    # cooldown は、新しい版が出てから、PR にするまで待つ日数。default-days: 7 は、公開から 7 日たってから上げる（出たばかりの版に、あとから問題が見つかることがあるため）。セキュリティの更新には効かず、待たずに出る。
+    cooldown:
+      default-days: 7
+    # open-pull-requests-limit は、同時に開いておく PR の上限（この対象の中で）。
+    open-pull-requests-limit: 3
+    # groups は、複数の更新を 1 つの PR にまとめる決まり。名前は自由。
+    groups:
+      cargo-minor-patch:
+        # update-types は、まとめる更新の種類。minor は x.Y.z の更新、patch は x.y.Z の更新。書いていない major（x.y.z の x の更新）は、まとめずに、1つずつ別の PR になる。
+        update-types:
+          - minor
+          - patch
+
+  # 2つ目: web/ の npm のライブラリ（web/package.json と web/package-lock.json）。
+  - package-ecosystem: npm
+    # web の中に package.json があるので、/web を指す。
+    directory: /web
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    # グループが3つあり、majors も別に出るので、cargo より少し多くしている。
+    open-pull-requests-limit: 5
+    groups:
+      # storybook の組。版をそろえて上げないと動かないので、種類を分けず、メジャーも含めて 1 つの PR にする。
+      # patterns は、パッケージ名の指定。* は「何でも」で、"@storybook/*" は @storybook/ で始まる全部。@ で始まる値は、YAML では " " で囲む。
+      # 1つのライブラリが複数の組に合うときは、先に書いた組に入る。そのため、storybook と tailwind を、いちばん下の組より前に書いている。
+      storybook:
+        patterns:
+          - storybook
+          - "@storybook/*"
+      # tailwind の組。tailwindcss 本体と、Vite 用の @tailwindcss/vite を、1 つの PR にする。
+      tailwind:
+        patterns:
+          - tailwindcss
+          - "@tailwindcss/*"
+      # 残りは、マイナーとパッチを 1 つの PR にまとめる。メジャーは1つずつ別の PR。
+      npm-minor-patch:
+        update-types:
+          - minor
+          - patch
+
+  # 3つ目: GitHub Actions（.github/workflows/ の uses:）。コミットの SHA で固定している行も、版の書かれたコメントを手がかりに、新しい SHA へ上げる PR が出る。
+  - package-ecosystem: github-actions
+    # github-actions の directory は、/ にすると .github/workflows/ を見る。
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      actions-minor-patch:
+        update-types:
+          - minor
+          - patch
