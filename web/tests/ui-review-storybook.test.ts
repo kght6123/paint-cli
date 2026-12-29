@@ -8,6 +8,7 @@ import { serve } from '../scripts/ui-review/static-server.mts';
 import { loadStories } from '../scripts/ui-review/stories.mts';
 
 const made: string[] = [];
+// (() => Promise<void>)[] は、「引数が無く、あとで終わる約束を返す関数」の並びの型。サーバーを止める関数を覚えておく。
 const closers: (() => Promise<void>)[] = [];
 
 // ビルドの置き場の見本を、一時フォルダに作る。index.json があれば Storybook のビルドとみなされる。
@@ -22,6 +23,7 @@ function makeBuild(files: Record<string, string>): string {
 }
 
 // 道を、そのまま送って、状態コードと中身と Content-Type を返す。fetch は道を畳んでしまうことがあるので、http.get を使う。
+// new Promise((resolve, reject) => ...) は、コールバックの結果を、await で待てる約束にする書き方。
 function request(url: string, path: string): Promise<{ status: number; type: string | undefined; text: string }> {
     return new Promise((resolve, reject) => {
         const { hostname, port } = new URL(url);

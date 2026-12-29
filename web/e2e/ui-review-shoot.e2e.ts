@@ -17,6 +17,7 @@ const id = new URLSearchParams(location.search).get('id');
 document.body.innerHTML = '<div style="width:100px;height:50px;background:' + colors[id] + '"></div><p>' + Date.now() + '</p>';
 </script></body>`;
 
+// let は、あとで入れ直す名前。ブラウザと偽の Storybook は、全テストで 1 つを使い回す（beforeAll で作り、afterAll で片付ける）。
 let browser: Browser;
 let root: string;
 let served: Served | null;

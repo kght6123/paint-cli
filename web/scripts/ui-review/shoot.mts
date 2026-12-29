@@ -3,6 +3,7 @@
 
 // createHash はハッシュ（中身から作る短い指紋のような値）を作る関数。同じ画像なら同じ値になる。
 import { createHash } from 'node:crypto';
+// import type は、型だけを読み込む（実行するときは消える）。Browser と Page は、ブラウザと、開いたタブの型。
 import type { Browser, Page } from 'playwright';
 
 // 動きを止める CSS。アニメーションや点滅するカーソルで、撮るたびに画像が変わるのを防ぐ。
@@ -20,23 +21,28 @@ const MAX_SHOTS = 8;
 const SHOT_INTERVAL = 200;
 
 // ブラウザの window に Storybook が付ける目印の型。? は、あってもなくてもよい項目。
+// A & B は、A と B の両方の項目を持つ型（交差型）。Window は、ブラウザの window の型。
 type PreviewWindow = Window & { __STORYBOOK_PREVIEW__?: { currentRender?: { phase?: string } } };
 
 // 標準出力に 1 行出す（console.log は使わない決まり）。
+// : void は、値を返さない関数の型。
 function log(text: string): void {
     process.stdout.write(`${text}\n`);
 }
 
 // sha256 の 16 進数の文字を作る。digest('hex') で 0-9a-f の文字にする。
+// Uint8Array は、バイト（0〜255）の並びの型。Buffer も、その仲間。
 export function sha256(data: Uint8Array): string {
     return createHash('sha256').update(data).digest('hex');
 }
 
 // Storybook の描画と play 関数が終わるまで待つ。最大 10 秒で時間切れ。古い Storybook などで値が無いときも、時間切れのあと撮影は続ける。
+// Promise<void> は、「あとで終わる（値は無い）約束」。
 async function waitForRender(page: Page, id: string): Promise<void> {
     // waitForFunction は「この関数が true を返すまで待つ」。関数はブラウザの中で動くので、外の変数は第 2 引数で渡す。
     await page
         .waitForFunction(
+            // (done: string[]) => ... は、引数の型を書いたアロー関数。(window as PreviewWindow) は、window を PreviewWindow として扱う（as）。?. は、無ければ undefined。
             (done: string[]) =>
                 done.includes((window as PreviewWindow).__STORYBOOK_PREVIEW__?.currentRender?.phase ?? ''),
             DONE_PHASES,
@@ -68,7 +74,9 @@ async function waitForImages(page: Page): Promise<void> {
 
 // 画像が落ち着くまで撮り直す。続けて撮った 2 枚がまったく同じなら「落ち着いた」とみなす。
 // play 関数のあとの通信（保存ボタンなど）が終わる前に撮ってしまうのを防ぐ。
+// Promise<{ png: Buffer; unstable: boolean }> は、「あとでこの形の値が届く約束」。
 async function settle(page: Page): Promise<{ png: Buffer; unstable: boolean }> {
+    // Buffer | null は「バイトの並びか、null（まだ撮っていない）」。let は、あとで入れ直す名前。
     let previous: Buffer | null = null;
     for (let i = 0; i < MAX_SHOTS; i++) {
         // fullPage: true はスクロールしないと見えない所まで撮る。
@@ -79,6 +87,7 @@ async function settle(page: Page): Promise<{ png: Buffer; unstable: boolean }> {
         await page.waitForTimeout(SHOT_INTERVAL);
     }
     // 8 回撮っても落ち着かなければ、最後の 1 枚を使い、unstable の印を付ける。
+    // previous as Buffer は、「ここでは必ず撮ってある」と型に伝える書き方。
     return { png: previous as Buffer, unstable: true };
 }
 
