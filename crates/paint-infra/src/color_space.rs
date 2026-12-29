@@ -338,15 +338,50 @@ mod tests {
         (0xE2, [b"ICC_PROFILE\0", &[index, total][..], part].concat())
     }
 
-    // EXIF（APP1）。IFD0 の ExifIFD への指し手から、ColorSpace だけを持つ IFD に行く（小さい順）。
-    fn exif_color_space(value: u16) -> (u8, Vec<u8>) {
-        // 先頭は EXIF の印とバイト順（II = 小さい順）。42 と IFD0 の場所（8）、IFD0 の項目 1 つ（0x8769 = ExifIFD、LONG、値 26）、次の IFD なし、ExifIFD の項目 1 つ（0xA001 = ColorSpace、SHORT、値）の順に、バイトで並べる。
-        let mut body = b"Exif\0\0II".to_vec();
-        body.extend([42, 0, 8, 0, 0, 0]);
-        body.extend([1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
-        body.extend([1, 0, 0x01, 0xA0, 3, 0, 1, 0, 0, 0]);
-        body.extend(value.to_le_bytes());
-        body.extend([0, 0, 0, 0, 0, 0]);
+    // EXIF（APP1）。IFD0 は 2 項目（向き、ExifIFD への指し手）、ExifIFD も 2 項目（版、ColorSpace）で、探す項目が先頭でない並びにする。big は、バイト順が MM（大きい順）か。
+    fn exif_color_space(value: u16, big: bool) -> (u8, Vec<u8>) {
+        let short = |number: u16| {
+            if big {
+                number.to_be_bytes()
+            } else {
+                number.to_le_bytes()
+            }
+        };
+        let long = |number: u32| {
+            if big {
+                number.to_be_bytes()
+            } else {
+                number.to_le_bytes()
+            }
+        };
+        let mut body = b"Exif\0\0".to_vec();
+        body.extend(if big { b"MM" } else { b"II" });
+        body.extend(short(42));
+        // IFD0 は 8 バイト目から: 項目の数 2、向き（0x0112・SHORT・1・値 1）、ExifIFD への指し手（0x8769・LONG・1・場所 38）、次の IFD なし。
+        body.extend(long(8));
+        body.extend(short(2));
+        for (tag, kind, count, field) in [
+            (0x0112, 3, 1, [short(1), [0, 0]].concat()),
+            (0x8769, 4, 1, long(38).to_vec()),
+        ] {
+            body.extend(short(tag));
+            body.extend(short(kind));
+            body.extend(long(count));
+            body.extend(field);
+        }
+        body.extend(long(0));
+        // ExifIFD は 38 バイト目から: 項目の数 2、版（0x9000・UNDEFINED・4・"0230"）、ColorSpace（0xA001・SHORT・1・値）、次の IFD なし。
+        body.extend(short(2));
+        for (tag, kind, count, field) in [
+            (0x9000, 7, 4, b"0230".to_vec()),
+            (0xA001, 3, 1, [short(value), [0, 0]].concat()),
+        ] {
+            body.extend(short(tag));
+            body.extend(short(kind));
+            body.extend(long(count));
+            body.extend(field);
+        }
+        body.extend(long(0));
         (0xE1, body)
     }
 
@@ -398,6 +433,15 @@ mod tests {
         let mut p3 = SRGB_CHRM;
         p3[1] = (0.68, 0.32);
         assert!(non_srgb_reason(&with_gamma_chromaticities(0.45455, Some(p3))).is_some());
+        // x だけ合って y が違う点、y だけ合って x が違う点も、sRGB の値とは見ない。
+        for point in [(0.64, 0.40), (0.70, 0.33)] {
+            let mut moved = SRGB_CHRM;
+            moved[1] = point;
+            assert!(
+                non_srgb_reason(&with_gamma_chromaticities(0.45455, Some(moved))).is_some(),
+                "{point:?}"
+            );
+        }
     }
 
     #[test]
@@ -449,21 +493,47 @@ mod tests {
 
     #[test]
     fn jpeg_の_exif_の_colorspace_が_1_なら黙り_未校正かほかなら警告する() {
-        assert_eq!(non_srgb_reason(&gray_jpeg(&[exif_color_space(1)])), None);
-        let reason = non_srgb_reason(&gray_jpeg(&[exif_color_space(0xFFFF)]));
+        for big in [false, true] {
+            assert_eq!(
+                non_srgb_reason(&gray_jpeg(&[exif_color_space(1, big)])),
+                None,
+                "big={big}"
+            );
+        }
+        let reason = non_srgb_reason(&gray_jpeg(&[exif_color_space(0xFFFF, false)]));
         assert!(
             reason
                 .as_ref()
                 .is_some_and(|text| text.contains("ColorSpace")),
             "{reason:?}"
         );
-        assert!(non_srgb_reason(&gray_jpeg(&[exif_color_space(2)])).is_some());
+        assert!(non_srgb_reason(&gray_jpeg(&[exif_color_space(2, true)])).is_some());
+    }
+
+    #[test]
+    fn jpeg_の_icc_は_印の合わない_app2_と空の区画を読み飛ばして見つける() {
+        // 印の合わない APP2（印の後ろの 0 が、番号 0 の断片に読まれると、つなぐ順で ICC より前に来て、プロファイルを壊す）と、中身が空の区画（長さ 2）。
+        let junk = [
+            (0xE2, [b"MPF\0".to_vec(), vec![0; 14]].concat()),
+            (0xE2, Vec::new()),
+        ];
+        let with_profile = |profile: &[u8]| {
+            let mut segments = junk.to_vec();
+            segments.push(icc_segment(1, 1, profile));
+            gray_jpeg(&segments)
+        };
+
+        assert_eq!(
+            non_srgb_reason(&with_profile(&icc(b"RGB ", Some(SRGB)))),
+            None
+        );
+        assert!(non_srgb_reason(&with_profile(&icc(b"RGB ", Some(P3)))).is_some());
     }
 
     #[test]
     fn jpeg_は_icc_があれば_exif_の_colorspace_より_icc_を優先する() {
         let srgb = icc(b"RGB ", Some(SRGB));
-        let segments = [icc_segment(1, 1, &srgb), exif_color_space(0xFFFF)];
+        let segments = [icc_segment(1, 1, &srgb), exif_color_space(0xFFFF, false)];
 
         assert_eq!(non_srgb_reason(&gray_jpeg(&segments)), None);
     }
