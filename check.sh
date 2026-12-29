@@ -77,8 +77,14 @@ bash web/check.sh unit
 # E2E と Storybook の撮影は CI だけで流す（手元の1分以内を保つため）。
 # ゴールデン画像は最後の段（ハーネス設計の順番: 書式 → 静的解析 → ユニット → ゴールデン画像）。tests/golden/ の見本の操作列を本物の paint で動かして、書き出した絵を見本と比べる（各チャンネル ±1 以内）。見本が0個なら、比べるものが無いので通る。
 # この段は --skip で絞り込まない（テストの名前が変わっても、比べる段が抜けないように）。cargo test の段は、同じテストを --skip で除いている。
+# PAINT_REPORT_DIR が決まっていれば、この段の出力も cargo-test.txt に足す（tee -a は、消さずに末尾へ足す）。テスト結果の1ページから、見本の絵の比較が消えない。
 step "ゴールデン画像（見本の絵と今の出力の比較）"
-cargo test -p paint-cli --test golden
+if [ -n "${PAINT_REPORT_DIR:-}" ]; then
+    mkdir -p "$PAINT_REPORT_DIR"
+    cargo test -p paint-cli --test golden 2>&1 | tee -a "$PAINT_REPORT_DIR/cargo-test.txt"
+else
+    cargo test -p paint-cli --test golden
+fi
 
 # SECONDS は、このスクリプトが動き始めてからの経過秒（bash の変数）。1分以内の目安を保てているか見る。
 echo "==> すべて通りました（${SECONDS} 秒）"

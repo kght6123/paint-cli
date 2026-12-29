@@ -151,7 +151,13 @@ describe('check.sh の cargo test の段と最後の段', () => {
         expect(unit.length).toBeGreaterThan(0);
         expect(unit.every((line) => line.includes(`-- --skip ${goldenTest}`))).toBe(true);
         const golden = body('ゴールデン画像').filter((line) => /^\s*cargo test\b/.test(line));
-        expect(golden).toHaveLength(1);
-        expect(golden[0]).not.toContain('--skip');
+        expect(golden.length).toBeGreaterThan(0);
+        expect(golden.some((line) => line.includes('--skip'))).toBe(false);
+    });
+
+    test('PAINT_REPORT_DIR が決まっていれば、最後の段の出力も cargo-test.txt に足す（テスト結果から見本の絵の比較が消えない）', () => {
+        const golden = body('ゴールデン画像').join('\n');
+        expect(golden).toContain('PAINT_REPORT_DIR');
+        expect(golden).toMatch(/tee -a "\$PAINT_REPORT_DIR\/cargo-test\.txt"/);
     });
 });
