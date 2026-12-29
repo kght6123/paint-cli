@@ -2,15 +2,17 @@
 import { describe, expect, test } from 'vitest';
 import { initialStatus, noiseLimit, pickStatus } from '../scripts/ui-review/status.mts';
 
-describe('ノイズとみなす画素数の上限', () => {
+describe('ノイズとみなす違いの割合の上限', () => {
     test.each([
-        ['', 50],
-        [undefined, 50],
-        ['abc', 50],
-        ['-1', 50],
-        ['1.5', 50],
+        ['', 0.00001],
+        [undefined, 0.00001],
+        ['abc', 0.00001],
+        ['-1', 0.00001],
+        ['2', 0.00001],
+        ['NaN', 0.00001],
         ['0', 0],
-        ['10', 10],
+        ['0.0001', 0.0001],
+        ['1', 1],
     ])('環境変数が %j のとき、上限は %j', (value, expected) => {
         expect(noiseLimit(value)).toBe(expected);
     });
@@ -34,19 +36,33 @@ describe('比べる前の状態', () => {
 });
 
 describe('比べたあとの状態', () => {
-    test('違う画素が 0 なら変化なし、1 つ以上なら変更', () => {
-        expect(pickStatus(null, 0, 50)).toEqual({ status: 'unchanged', noise: false });
-        expect(pickStatus(null, 500, 50)).toEqual({ status: 'changed', noise: false });
+    // 800 × 600 画素の画像（480000 画素）で、1 文字の差し替え（約 40 画素）と、描画のぶれ（3 画素）の割合。
+    const LIMIT = 0.00001;
+    const oneGlyph = 40 / 480_000;
+    const jitter = 3 / 480_000;
+
+    test('違いの割合が 0 なら変化なし、0 より大きければ変更', () => {
+        expect(pickStatus(null, 0, LIMIT)).toEqual({ status: 'unchanged', noise: false });
+        expect(pickStatus(null, 0.02, LIMIT)).toEqual({ status: 'changed', noise: false });
     });
 
-    test('違いが上限以下ならノイズとして、変化なしにして、印を付ける', () => {
-        expect(pickStatus(null, 50, 50)).toEqual({ status: 'unchanged', noise: true });
-        expect(pickStatus(null, 51, 50)).toEqual({ status: 'changed', noise: false });
+    test('1 文字の差し替え（約 40 画素 / 480000）は、ノイズにせず、変更として見つける', () => {
+        expect(pickStatus(null, oneGlyph, LIMIT)).toEqual({ status: 'changed', noise: false });
     });
 
-    test('追加・削除・先に決まった状態は、画素の数で変わらない', () => {
-        expect(pickStatus('added', null, 50)).toEqual({ status: 'added', noise: false });
-        expect(pickStatus('removed', null, 50)).toEqual({ status: 'removed', noise: false });
-        expect(pickStatus('unchanged', 999, 50)).toEqual({ status: 'unchanged', noise: false });
+    test('描画のぶれ（3 画素 / 480000）は、ノイズとして変化なしにし、印を付ける', () => {
+        expect(pickStatus(null, jitter, LIMIT)).toEqual({ status: 'unchanged', noise: true });
+    });
+
+    test('上限ちょうどはノイズ、わずかに超えれば変更。上限 0 なら、どんな違いもノイズにしない', () => {
+        expect(pickStatus(null, LIMIT, LIMIT).noise).toBe(true);
+        expect(pickStatus(null, LIMIT * 1.01, LIMIT).status).toBe('changed');
+        expect(pickStatus(null, jitter, 0)).toEqual({ status: 'changed', noise: false });
+    });
+
+    test('追加・削除・先に決まった状態は、割合で変わらない', () => {
+        expect(pickStatus('added', null, LIMIT)).toEqual({ status: 'added', noise: false });
+        expect(pickStatus('removed', null, LIMIT)).toEqual({ status: 'removed', noise: false });
+        expect(pickStatus('unchanged', 0.5, LIMIT)).toEqual({ status: 'unchanged', noise: false });
     });
 });

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { compare } from '../scripts/ui-review/compare.mts';
+import { noiseLimit, pickStatus } from '../scripts/ui-review/status.mts';
 
 // let は、あとで入れ直す名前。ブラウザは全テストで 1 つを使い回す。
 let browser: Browser;
@@ -45,14 +46,40 @@ test('色が違う画像は、全部の画素が違いになり、3 枚の JPEG 
     expect(result.base?.startsWith('data:image/jpeg;base64,')).toBe(true);
 });
 
-test('色の差が許す幅（16）以内なら、同じとみなす', async () => {
-    const result = await compare(
-        page,
-        await square('rgb(100,100,100)', 20, 10),
-        await square('rgb(110,100,100)', 20, 10),
-    );
+test('色の差が許す幅（2）以内なら同じ、それを超えれば違いとして見つける', async () => {
+    const gray = await square('rgb(100,100,100)', 20, 10);
 
-    expect(result.diffPixels).toBe(0);
+    const same = await compare(page, gray, await square('rgb(102,100,100)', 20, 10));
+    const differ = await compare(page, gray, await square('rgb(103,100,100)', 20, 10));
+
+    expect(same.diffPixels).toBe(0);
+    expect(differ.diffPixels).toBe(200);
+});
+
+// 文字・細い枠を描いた 400 × 300 画素の PNG。text は中の文字、border は 1 画素の枠の色。
+async function card(text: string, border: string): Promise<Buffer> {
+    const shot = await browser.newPage({ viewport: { width: 400, height: 300 } });
+    await shot.setContent(
+        `<body style="margin:0;background:#fff"><div style="margin:20px;width:120px;height:40px;border:1px solid ${border};font:16px sans-serif">${text}</div></body>`,
+    );
+    const png = await shot.screenshot();
+    await shot.close();
+    return png;
+}
+
+test('1 文字の差し替え（A → B）は、ノイズにされず、変更として見つかる', async () => {
+    const result = await compare(page, await card('A', '#ccc'), await card('B', '#ccc'));
+
+    expect(result.diffPixels).toBeGreaterThan(10);
+    // 既定の上限（noiseLimit(undefined)）でも、変更になる。
+    expect(pickStatus(null, result.diffRatio, noiseLimit(undefined)).status).toBe('changed');
+});
+
+test('細い枠（1 画素）の色のわずかな変化（#ccc → #c0c0c0）は、変更として見つかる', async () => {
+    const result = await compare(page, await card('A', '#ccc'), await card('A', '#c0c0c0'));
+
+    expect(result.diffPixels).toBeGreaterThan(100);
+    expect(pickStatus(null, result.diffRatio, noiseLimit(undefined)).status).toBe('changed');
 });
 
 test('大きさが違うと、はみ出した画素も違いに数える', async () => {
