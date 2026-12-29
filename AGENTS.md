@@ -9,6 +9,7 @@ Paint CLI: エージェント向けの Rust 製レタッチ CLI。正本は GitH
 4. `docs/react-guide.md` — React・TypeScript の読む順番と記号の表（学習用）
 5. `docs/rust-guide.md` — Rust の読む順番と記号の表（学習用）
 6. `acceptance.json` — 合格基準。変えてよいのは `passes` だけ
+7. `docs/golden-images.md` — ゴールデン画像（見本の絵）の置き方・作り方・更新の手順
 
 ## 置き場所
 - `crates/` Rust の5クレート（paint-domain / usecase / infra / web / cli）。バックの E2E は `crates/paint-cli/tests/`
@@ -17,7 +18,7 @@ Paint CLI: エージェント向けの Rust 製レタッチ CLI。正本は GitH
 - `check.sh` 手元と CI で同じ検査。順番は 書式（cargo fmt、vp fmt）→ 画面のビルド（vp build）→ 静的解析（clippy、vp check）→ 自作チェック（paint-check、web/checks）→ ユニット（cargo test、vitest）→ ゴールデン画像（cargo test -p paint-cli --test golden）。vp build は cargo より前（paint-web が web/dist を埋め込むため）。E2E と Storybook は手元に入れず CI だけ
 - `rust-toolchain.toml` Rust の版の固定。手元で版をそろえるには `~/.cargo/bin/cargo`（rustup の cargo）を使う
 - `deps-allowed.toml` 依存の許可表（`tools/paint-check/tests/deps.rs` が比べる）
-- ゴールデン画像（見本の絵）は `tests/golden/<名前>/`（`input.png`・`ops.ndjson`・`expected.png`）。比べるのは `crates/paint-cli/tests/golden.rs`（各チャンネル ±1 以内。見本が0個なら通る）
+- ゴールデン画像（見本の絵）は `tests/golden/<名前>/`（`input.png`・`ops.ndjson`・`expected.png`）。比べるのは `crates/paint-cli/tests/golden.rs`（各チャンネル ±1 以内。見本が0個なら通る）。見本の作り方のコードは `crates/paint-cli/examples/golden_make.rs`
 - `.github/` CI。`workflows/ci.yml` のジョブは、`check`（check.sh）・`storybook`（ビルドと操作テスト）・`e2e`（本物の `paint serve` を Chromium で開く）。`workflows/pr-guard.yml` の `pr-guard` は PR の差分の検査（ベース側の paint-check を使う）
 
 ## 守ること

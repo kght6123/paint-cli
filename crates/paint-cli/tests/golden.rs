@@ -429,6 +429,39 @@ fn write_png(path: &Path, image: &Image) {
 }
 
 // #[test] は、cargo test が動かす関数の印。名前は日本語で書く。
+// 本物の見本（tests/golden/<名前>/expected.png）の、(x, y) の画素 [R, G, B, A]。
+// 戻り値の [u8; 4] は、u8 が4つの配列（R・G・B・A）。配列どうしは == や assert_eq! で、中身を順に比べられる。
+fn golden_pixel(name: &str, x: u32, y: u32) -> [u8; 4] {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        // join を続けて書くと、場所を順につなげる（.. は1つ上のフォルダ）。CARGO_MANIFEST_DIR は paint-cli の Cargo.toml があるフォルダなので、../../ でリポジトリの一番上。
+        .join("../../tests/golden")
+        .join(name)
+        .join(EXPECTED_FILE);
+    // read_png は Result を返す。Err のときは、その文でテストを落とす（テストの外の補助関数では expect を使えないので、unwrap_or_else と panic!）。
+    let image = read_png(&path).unwrap_or_else(|message| panic!("{message}"));
+    // 画素の番号 = 行 * 幅 + 列。1画素が4バイトなので 4 倍すると、並びの中の位置になる。usize は、並びの番号に使う整数。
+    let start = usize::try_from((y * image.width + x) * 4).unwrap_or(usize::MAX);
+
+    [
+        // pixels[番号] は、並びの番号の位置の値（範囲の外なら、テストが落ちる）。start から4つが R・G・B・A。
+        image.pixels[start],
+        image.pixels[start + 1],
+        image.pixels[start + 2],
+        image.pixels[start + 3],
+    ]
+}
+
+// 4つのチャンネルが、どれも TOLERANCE 以内で合うか。
+// 配列を値のまま受け取る（u8 の4つ配列は小さいので、コピーされる）。
+fn near(actual: [u8; 4], want: [u8; 4]) -> bool {
+    actual
+        .iter()
+        // zip は、2つの並びを同じ番号どうしで組にする。配列は、そのまま zip に渡せる。
+        .zip(want)
+        // all(条件) は、全部が条件を満たすとき true（1つでも外れたら false）。|(got, want)| は、組をほどいて受け取るクロージャ。
+        .all(|(got, want)| got.abs_diff(want) <= TOLERANCE)
+}
+
 #[test]
 fn 同じ絵は一致する() {
     let image = flat(3, 2, [10, 20, 30, 255]);
@@ -659,6 +692,66 @@ fn 操作列が失敗すれば_paint_のエラーつきで_err() {
 
     // is_err_and(条件) は、Err で、かつ中身が条件を満たすとき true。contains は、文の中に含まれるか。
     assert!(result.is_err_and(|message| message.contains("apply")));
+}
+
+// 以下の「見本の数画素」のテストは、見本（expected.png）を、実装とは別に手で計算した値と比べる。見本が実装の出力の丸写しにならないようにするため。
+// 手計算の元: 入力は一色 (40, 90, 160, 255) か、x と y が増えるグラデーション（R = x*255/31、G = y*255/31、B = 128、整数の割り算）。範囲の中は塗った色が全部、外（半径 ceil(3σ) の外）は入力のまま。
+#[test]
+fn 四角の見本は中が塗った色で外が元の色で境目は画素の線に合う() {
+    let inside = [255, 204, 0, 255];
+    let outside = [40, 90, 160, 255];
+
+    // 四角は x が 8〜24、y が 8〜22（右と下は含まない）。#ffcc00 は 255, 204, 0。
+    assert_eq!(golden_pixel("rect_fill", 16, 15), inside);
+    assert_eq!(golden_pixel("rect_fill", 8, 8), inside);
+    assert_eq!(golden_pixel("rect_fill", 23, 21), inside);
+    // (x, y) の組の配列を、1組ずつ取り出して、同じ確かめを繰り返す。
+    for (x, y) in [(7, 8), (8, 7), (24, 21), (23, 22), (2, 2), (31, 31)] {
+        // 第3引数は、落ちたとき見える説明（どの画素か）。
+        assert_eq!(golden_pixel("rect_fill", x, y), outside, "{x},{y}");
+    }
+}
+
+#[test]
+fn 円の見本は円の中が白で外が元の色のまま() {
+    let outside = [40, 90, 160, 255];
+
+    // 中心 (16, 16)・半径 10 の円。(16, 7) は、4 つの角が中心から 9.06 以内なので、全部が円の中。(16, 5) は、円の上の端（y = 6）より外。
+    assert_eq!(golden_pixel("circle_fill", 16, 16), [255, 255, 255, 255]);
+    assert_eq!(golden_pixel("circle_fill", 16, 7), [255, 255, 255, 255]);
+    for (x, y) in [(16, 5), (1, 1), (30, 30)] {
+        assert_eq!(golden_pixel("circle_fill", x, y), outside, "{x},{y}");
+    }
+}
+
+#[test]
+fn ぼかしの塗りの中心は半透明の赤がリニア光で混ざった色になる() {
+    // 入力は (131, 131, 128, 255)（131 = 16*255/31）。#ff000080 は、赤で透明度 128/255。中心は、四角の縁から 10 画素（ぼかしの半径 9 の外）なので、塗りが全部かかる。
+    // sRGB を線形に直して 128/255 の割合で混ぜ、sRGB に戻すと (206, 94, 92)。手計算した値と ±1 で合う。
+    assert!(near(
+        golden_pixel("feather_fill", 16, 16),
+        [206, 94, 92, 255]
+    ));
+}
+
+#[test]
+fn 透明の縁は塗っても黒くならず外は元のまま() {
+    // 透明な画素 (0, 0) に、青の半透明（128/255）を、四角の角（縁の 0.5 画素内側）の被覆率 約 0.36（= Φ(0.25)² ≒ 0.598²）でかけた。透明度は 128 * 0.36 ≒ 46。色は、黒（0, 0, 0）ではなく青（0, 0, 255）のまま。
+    assert!(near(golden_pixel("alpha_edge", 0, 0), [0, 0, 255, 46]));
+    // [..3] は、並びの先頭から3つ（R・G・B）の範囲（スライス）。右辺の [0, 0, 255] は長さ3の配列で、スライスと == で比べられる。
+    assert_eq!(golden_pixel("alpha_edge", 0, 0)[..3], [0, 0, 255]);
+    // 不透明な (220, 60, 60) の上に、青の半透明をリニア光で混ぜると (161, 41, 192)。手計算した値と ±1 で合う。
+    assert!(near(golden_pixel("alpha_edge", 16, 8), [161, 41, 192, 255]));
+    // 四角の下の端（y = 18）から 11 画素（ぼかしの半径 6 の外）は元のまま。入力の透明度は (14 - 13.51) * 64 ≒ 31。
+    assert_eq!(golden_pixel("alpha_edge", 16, 29), [220, 60, 60, 31]);
+}
+
+#[test]
+fn 写し貼りの見本はずらした先の画素を持ってきて外は元のまま() {
+    // offset (8, 0) なので、(10, 10) の色は、(18, 10) の入力の色。(18*255/31, 10*255/31, 128) = (148, 82, 128)。範囲 [4, 16]（ぼかし 1）の中心なので、全部が置きかわる。
+    assert_eq!(golden_pixel("patch_self", 10, 10), [148, 82, 128, 255]);
+    // 範囲の外（ぼかしの半径 3 の外）は入力のまま。(30*255/31, 30*255/31, 128) = (246, 246, 128)。
+    assert_eq!(golden_pixel("patch_self", 30, 30), [246, 246, 128, 255]);
 }
 
 #[test]
