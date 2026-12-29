@@ -2,6 +2,7 @@
 
 // diff は、2 枚の画像を比べて、変わった画素の数・範囲・差の最大と、見比べる画像を作る計算。color は、sRGB と線形の色の変換。curve は、点を全部通る曲線（centripetal Catmull-Rom）を、ずれ 0.05px 以下の折れ線にする計算（閉じた輪も）。fill は、被覆率マスクで画像に単色を塗る計算（画素ごとに色を重ねる composite も）と、色の文字（#rrggbb）の読み書き。patch は、画像のほかの場所（self）か外部の画像（external、place に拡大・縮小する）の画素を、範囲の窓に重ねる計算。hash は、内容から決まる短い指紋（ハッシュ）を作る。image は、画像の型。pick は、1 画素の色を sRGB・線形・OKLab で返す。region は、多角形の被覆率マスクを作る。stroke は、折れ線と太さの列から、線の被覆率マスクを作る。view は、切り出して拡大・縮小する計算。
 pub mod color;
+// pub mod 名前; は、同じ名前のファイル（curve.rs）をモジュールとして外にも見せる（paint-check の lib.rs で説明済み）。
 pub mod curve;
 pub mod diff;
 pub mod fill;
@@ -11,5 +12,6 @@ pub mod orient;
 pub mod patch;
 pub mod pick;
 pub mod region;
+// stroke.rs も同じ。
 pub mod stroke;
 pub mod view;

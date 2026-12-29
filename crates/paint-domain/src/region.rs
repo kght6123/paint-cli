@@ -56,6 +56,7 @@ pub struct Bounds {
 
 // 被覆率マスク。bounds の中だけ値を持ち（幅 × 高さ、1 行ずつ左から右、上から下の順）、その外は厳密に 0.0。bounds が None なら、画像の中に値のある画素が無い。
 // f64 は NaN（数でない値）があるので Eq を付けられない。PartialEq だけで == は使える。
+// Default は、「何も無い」値を Mask::default() で作る機能。bounds は None、values は空の Vec になる（shape_mask が、画像の中に何も無いときに返す）。
 #[derive(Clone, Debug, Default, PartialEq)]
 // フィールドに pub が無いので、外からは直接作れない（作るのは、このファイルの関数だけ）。Option<Bounds> は Some(範囲) か None。Vec<f64> は f64 を並べた伸びる配列。
 pub struct Mask {
@@ -273,25 +274,35 @@ pub fn region_mask(
 // 被覆率を自分で数える図形（線など）の、ぼかし付きマスクを作る。bbox は、図形を囲む画素の範囲 [x0, y0, x1, y1]（x1 と y1 は含まない）。
 // count は、被覆率を数える範囲 [x0, y0, x1, y1]（画像の外に出ることもある）を受け取り、その範囲の被覆率を、1 行ずつ左から右、上から下の順に返す。
 // 範囲の決め方・大きさの上限・ぼかし・値を持つ範囲は、region_mask と同じ。
+// pub(crate) は、このクレートの中だけに見せる（view.rs で説明済み）。<E: From<RegionError>> は、型の引数。E は呼ぶ側が決めるエラーの型で、: の後ろは E が満たす条件（RegionError から From で直せること）。だから、中の ? が RegionError を E に変えられる（error.rs の From と同じ仕組み）。
 pub(crate) fn shape_mask<E: From<RegionError>>(
     bbox: [i64; 4],
     feather: f64,
+    // (u32, u32) は、幅と高さの組（タプル）。size.0 が幅、size.1 が高さ。
     size: (u32, u32),
+    // impl FnOnce(引数) -> 戻り値 は、「1 回だけ呼べる関数（クロージャ）」を受け取る型（check.rs で説明済み）。[i64; 4] の範囲を受け取り、被覆率の Vec か、E の失敗を返す。
     count: impl FnOnce([i64; 4]) -> Result<Vec<f64>, E>,
 ) -> Result<Mask, E> {
+    // 不正なら、? が RegionError を E に変えて、ここで抜ける。
     let radius = feather_radius(feather)?;
+    // 同じ名前 bbox で隠す（説明済み）。bbox[0]〜bbox[3] の配列を、名前つきの Rect にする。
     let bbox = Rect {
         x0: bbox[0],
         x1: bbox[2],
         y0: bbox[1],
         y1: bbox[3],
     };
+    // ? で Result を開け、let ... else で、Some のときだけ中身を plan に取り出す（None なら else）。
     let Some(plan) = plan_window(bbox, radius, size.0, size.1)? else {
+        // Mask::default() は、空のマスク（範囲なし）。画像の中に何も無いので、count は呼ばない。
         return Ok(Mask::default());
     };
+    // Rect は Copy なので、plan の中の cover をコピーして取り出す。
     let cover = plan.cover;
+    // 引数のクロージャ count も、関数と同じ count(...) で呼ぶ（FnOnce なので、呼べるのは 1 回だけ）。4 つの値を [ ] の配列にして渡し、失敗なら ? で E のまま抜ける。
     let coverage = count([cover.x0, cover.y0, cover.x1, cover.y1])?;
 
+    // region_mask と同じ形でマスクを返す。smooth が、被覆率をぼかす。
     Ok(Mask {
         bounds: Some(Bounds::from(plan.out)),
         values: smooth(coverage, &plan, feather),
@@ -691,10 +702,12 @@ fn plan_rect(
     width: u32,
     height: u32,
 ) -> Result<Option<Plan>, RegionError> {
+    // pixel_rect(polygon) で多角形の範囲を作り、plan_window に渡すだけ。最後の式なので、その結果をそのまま返す。
     plan_window(pixel_rect(polygon), radius, width, height)
 }
 
 // 図形を囲む範囲 bbox を、半径だけ広げて画像の中に切って、段取りにする。
+// plan_rect の本体を取り出した関数。多角形ではなく範囲 bbox（Rect）を直接受け取るので、shape_mask からも呼べる。
 fn plan_window(
     bbox: Rect,
     radius: i64,
