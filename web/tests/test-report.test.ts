@@ -1,7 +1,9 @@
 // テスト結果の1ページ（scripts/test-report/）のテスト。cargo test の文字出力と、JUnit の XML を読み、表にまとめる。
+// mkdtempSync は、重ならない名前の一時フォルダを作る。rmSync は消す（force は無くても失敗にしない、recursive は中ごと）。
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// afterEach は、各テストのあとに動かす処理を登録する。describe はテストのまとまり、test は 1 つのテスト、expect は値を確かめる。
 import { afterEach, describe, expect, test } from 'vitest';
 import { parseCargo, parseJunit, stripAnsi, toJunit } from '../scripts/test-report/junit.mts';
 import type { TestCase } from '../scripts/test-report/junit.mts';
@@ -9,6 +11,7 @@ import { renderHtml, renderMarkdown } from '../scripts/test-report/render.mts';
 import { buildReport } from '../scripts/test-report/report.mts';
 
 // cargo test の出力の見本。1つ目の実行（単体テスト）に、成功・失敗・飛ばしがあり、2つ目は Doc-tests。
+// テンプレート文字列（`...`）は、複数行を書ける。中の \` は ` そのもの。
 const CARGO = `   Compiling paint-domain v0.1.0
      Running unittests src/lib.rs (target/debug/deps/paint_domain-a685cb53680b5892)
 
@@ -35,12 +38,15 @@ running 1 test
 test src/lib.rs - (line 3) ... ok
 `;
 
+// 成功のテスト 1 件の見本。ほかの見本は、{ ...CASE, 項目: 値 } のように、これの一部だけ替えて作る。
 const CASE: TestCase = { suite: 's', name: 'a', status: 'passed', seconds: 0, message: '' };
 
 describe('cargo test の文字出力を読む', () => {
+    // describe の中の const は、中の test 全部から使える。
     const cases = parseCargo(CARGO);
 
     test('テスト1つが1件になり、成功・失敗・飛ばしを見分ける', () => {
+        // toEqual は、中身が同じかを深く比べる。toBe は、同じ値か。toContain は、含むか。cases[0]?.name の ?. は、無ければ undefined。
         expect(cases.map((item) => item.status)).toEqual(['passed', 'failed', 'skipped', 'passed']);
         expect(cases[0]?.name).toBe('color::tests::黒と白は線形でも0と1');
     });
@@ -60,6 +66,7 @@ describe('cargo test の文字出力を読む', () => {
     });
 
     test('色の記号（ANSI）が混じっていても読める', () => {
+        // \u001b は、ESC という文字。色の記号（ANSI）を、わざと混ぜる。
         const colored = CARGO.replace('... ok', '... \u001b[32mok\u001b[0m');
         expect(stripAnsi('\u001b[1m\u001b[32mok\u001b[0m')).toBe('ok');
         expect(parseCargo(colored)[0]?.status).toBe('passed');
@@ -79,6 +86,7 @@ describe('JUnit の XML を書いて、読み戻す', () => {
     });
 
     test('Vitest の形（失敗は failure、飛ばしは skipped、中身が空のテストも自己終了の形）を読める', () => {
+        // XML の &gt; は > の書き方。自己終了（<skipped/>）の形も混ぜる。
         const xml = `<testsuites><testsuite name="t.ts">
 <testcase classname="t.ts" name="外 &gt; 内" time="0.5"></testcase>
 <testcase classname="t.ts" name="落ちる" time="0.1"><failure message="差が出た" type="AssertionError">詳しい説明</failure></testcase>
@@ -103,6 +111,7 @@ describe('JUnit の XML を書いて、読み戻す', () => {
 
 describe('Markdown と HTML のまとめ', () => {
     const groups = [
+        // as const は、'failed' を、ただの文字でなく、その文字そのものの型として扱う印。
         { title: 'cargo test', cases: [CASE, { ...CASE, name: 'b|c', status: 'failed' as const, message: '壊れた' }] },
         { title: 'vitest', cases: [{ ...CASE, status: 'skipped' as const }] },
     ];
@@ -127,9 +136,11 @@ describe('Markdown と HTML のまとめ', () => {
 });
 
 describe('フォルダから1ページを作る', () => {
+    // made は、作った一時フォルダの場所を覚えておく（string[] は文字の並びの型）。
     const made: string[] = [];
 
     afterEach(() => {
+        // splice(0) は、並びを空にして、取り出した中身を返す。自分で作ったフォルダだけを消す。
         made.splice(0).forEach((dir) => rmSync(dir, { force: true, recursive: true }));
     });
 
