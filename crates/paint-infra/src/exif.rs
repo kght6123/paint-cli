@@ -125,9 +125,11 @@ pub fn color_space(jpeg: &[u8]) -> Option<u16> {
     let ifd0 = usize::try_from(tiff.long(4)?).ok()?;
     // IFD0 の中から ExifIFD への指し手（0x8769）の項目を探し、その値（8 バイト目の 4 バイト）が指す先の IFD に ColorSpace（0xA001）がある。
     let pointer = entry_of(&tiff, ifd0, EXIF_POINTER_TAG)?;
+    // checked_add(8) は、足してあふれたら None（orientation と同じく、巨大な場所で落ちない）。
     let exif_ifd = usize::try_from(tiff.long(pointer.checked_add(8)?)?).ok()?;
     let entry = entry_of(&tiff, exif_ifd, COLOR_SPACE_TAG)?;
     // 値は SHORT（2 バイト）で、項目の 8 バイト目に左づめで入る（どちらのバイト順でも同じ位置）。最後の式が戻り値。
+    // 値の場所も、あふれたら None。
     tiff.short(entry.checked_add(8)?)
 }
 
@@ -138,7 +140,9 @@ fn entry_of(tiff: &Tiff, ifd: usize, tag: u16) -> Option<usize> {
     let count = usize::from(tiff.short(ifd)?);
     // (0..count) は 0 から count 未満の範囲。map で各番号を項目の場所に変え、find で、タグが合う最初のものを探す。
     // |&entry| は、借りた値から中身を取り出す書き方。tiff.short(entry) == Some(tag) は、読めて、しかもタグが同じか。
+    // 項目の並びの始まり（項目の数の 2 バイトの後ろ）。
     let first = ifd.checked_add(2)?;
+    // find_map は、各番号に式を当てて、最初に Some になった値を返す。式の中の ? は、None ならその番号を飛ばす（式から None を返す）。checked_mul(12) は、掛けてあふれたら None。
     (0..count).find_map(|index| {
         let entry = first.checked_add(index.checked_mul(12)?)?;
         (tiff.short(entry)? == tag).then_some(entry)

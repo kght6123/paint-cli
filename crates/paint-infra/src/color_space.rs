@@ -10,10 +10,12 @@
 //        何も無い: 黙る
 //   PNG でも JPEG でもない・読めない PNG: 黙る（読む側がエラーにする）
 // use は、ほかのファイルの名前を使えるようにする（exif.rs の color_space は、EXIF の ColorSpace を読む関数）。
+// without_padding は exif.rs の関数で、区画の前の詰め物の 0xFF を除く（JPEG の区画をたどるとき、EXIF と ICC で同じものを使う）。
 use crate::exif::{color_space, without_padding};
 // input_codec.rs の PNG と JPEG の先頭の印（pub(crate) は、同じクレートの中だけに見せる印）。
 use crate::input_codec::{JPEG_MAGIC, PNG_MAGIC};
 // png は外のクレート。Decoder は PNG の見出しと付属情報（チャンク）を読む部品。
+// Limits は、png が使ってよいメモリの上限をまとめた設定。new_with_limits で Decoder に渡す。
 use png::{Decoder, Limits};
 // Cursor は、メモリ上のバイト列を「ファイルのように」読めるようにする。
 use std::io::Cursor;
@@ -34,6 +36,7 @@ const SRGB_GAMMA: f32 = 0.45455;
 // cHRM の sRGB の値（白・赤・緑・青の x, y）。
 const SRGB_CHRM: [(f32, f32); 4] = [(0.3127, 0.3290), (0.64, 0.33), (0.30, 0.60), (0.15, 0.06)];
 // png が iCCP を展開してよい大きさの上限（16MiB）。本物のプロファイルは数 MiB 以下。圧縮率の高い巨大な iCCP でも、これを超えたところで展開を止める（png の既定は 64MiB）。
+// 16 << 20 は、16 を左へ 20 ビットずらす（16 × 2 の 20 乗 = 16MiB）。
 const ICC_MAX_BYTES: usize = 16 << 20;
 // JPEG の ICC の区画（APP2）の先頭の印。\0 は値 0 のバイト。
 const ICC_SIGNATURE: &[u8] = b"ICC_PROFILE\0";
@@ -60,9 +63,11 @@ pub fn non_srgb_reason(bytes: &[u8]) -> Option<String> {
 // PNG の規格の優先順（cICP → iCCP → sRGB → gAMA と cHRM）で、最初に見つかったものだけで決める。読めない PNG は、画素を読む側が断るので、ここでは黙る。
 fn png_reason(bytes: &[u8]) -> Option<String> {
     // read_info は、見出しから最初の画素の前までのチャンクを読む。? は、Err（.ok() で None にしたもの）ならその場で None を返す。
+    // 上限つきの設定を作る。bytes は、png が確保してよい最大のバイト数（iCCP の展開もこの中）。
     let limits = Limits {
         bytes: ICC_MAX_BYTES,
     };
+    // new_with_limits は、Decoder::new と同じで、上限を自分で決める版。
     let reader = Decoder::new_with_limits(Cursor::new(bytes), limits)
         .read_info()
         .ok()?;
@@ -86,6 +91,7 @@ fn png_reason(bytes: &[u8]) -> Option<String> {
     }
     // sRGB チャンクがあれば、sRGB と書いてあるので黙る。is_some() は、値があるか。
     // iCCP のチャンクがあるのに、プロファイルを読めなかった（壊れている、展開の上限を超えた）ときは、sRGB と確認できない。png は、読めない iCCP を黙って捨てる。
+    // png は、読めない iCCP（壊れている・上限を超えた）の誤りを捨てて、プロファイルを None にする。名前だけ自分で探して、あるのに読めなかったら警告にする。
     if has_iccp(bytes) {
         return Some(
             "iCCP のプロファイルを読めません（壊れているか、展開の上限 16MiB を超えています）"
@@ -110,18 +116,25 @@ fn png_reason(bytes: &[u8]) -> Option<String> {
 
 // 画素（IDAT）より前に、iCCP のチャンクがあるか。チャンクは、長さ（4）・名前（4）・中身・CRC（4）の並び。
 fn has_iccp(bytes: &[u8]) -> bool {
+    // 署名（8 バイト）の後ろから、チャンクを順にたどる。
     let mut rest = bytes.get(PNG_MAGIC.len()..).unwrap_or_default();
+    // rest.get(4..8) は、チャンクの名前（4〜8 バイト目）。足りなければ None で、繰り返しが終わる。
     while let Some(name) = rest.get(4..8) {
+        // 名前が iCCP なら、あった。b"iCCP" は 4 バイトのバイト列。
         if name == b"iCCP" {
             return true;
         }
+        // 先頭の 4 バイトが中身の長さ。usize に入りきらなければ None。
         let length = be32(rest, 0).and_then(|length| usize::try_from(length).ok());
+        // let ... else は、形が合わなければ else の中で必ず抜ける。次のチャンクまで飛ばす長さは、中身 + 12（長さ 4・名前 4・CRC 4）。checked_add は、あふれたら None。
         let Some(skip) = length.and_then(|length| length.checked_add(12)) else {
             return false;
         };
+        // 画素（IDAT）に着いたら、これより後ろに iCCP は置けない（規格）。探すのをやめる。
         if name == b"IDAT" {
             return false;
         }
+        // 次のチャンクへ進む。足りなければ空にして、繰り返しを終える。
         rest = rest.get(skip..).unwrap_or_default();
     }
     false
@@ -177,6 +190,7 @@ fn jpeg_icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
     // 区画の前の詰め物の 0xFF（FF FF E2 のように続く）を、毎回先に除く（exif.rs の without_padding。除かないと、詰め物の後ろの ICC を見落とす）。
     // while let は、形が合う間だけ繰り返す。[0xFF, marker, high, low, ..] は、先頭が 0xFF で、次に種類・長さの上位と下位のバイトが続き、残りは .. で読み飛ばす形。
     while let [0xFF, marker, high, low, ..] = without_padding(rest) {
+        // while let の条件で見たのと同じ並び（詰め物を除いたもの）。以降は rest ではなく marked を読む。
         let marked = without_padding(rest);
         // from_be_bytes は、大きい順に並んだ 2 バイトを 1 つの数にする。usize::from で広げる。長さは、この 2 バイト自身を含む。
         let length = usize::from(u16::from_be_bytes([*high, *low]));
