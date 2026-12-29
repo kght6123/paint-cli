@@ -1,0 +1,2 @@
+{"op":"region_add","region":{"id":"r1","polygon":[[4,4],[28,4],[28,28],[4,28]],"feather":2}}
+{"op":"gradient","region":"r1","colors":["#ff2020","#ffe040","#2060ff"],"shape":"linear","start":[6,6],"end":[26,26]}

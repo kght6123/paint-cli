@@ -106,10 +106,17 @@ fn stroke(points: &str, widths: &str, color: &str, feather: f64) -> String {
     )
 }
 
-// 全部の見本。
+// r1 を、移り変わる色で塗る操作の1行。colors は ["#rrggbb",…]、shape は linear か radial、start と end は [x,y]。
+fn gradient_op(colors: &str, shape: &str, start: &str, end: &str) -> String {
+    format!(
+        "{{\"op\":\"gradient\",\"region\":\"r1\",\"colors\":{colors},\"shape\":\"{shape}\",\"start\":{start},\"end\":{end}}}\n"
+    )
+}
+
+// 全部の見本。gradient の見本は gradient_cases に分けた（関数の長さの上限のため）。
 fn cases() -> Vec<Case> {
     // vec![...] は、値を並べて Vec（長さを変えられる並び）を作るマクロ。
-    vec![
+    let basic = vec![
         // Case { 項目: 値, ... } で、struct の値を作る。input: flat は、関数 flat を値として渡す（呼ばない）。
         Case {
             name: "rect_fill",
@@ -169,6 +176,38 @@ fn cases() -> Vec<Case> {
             input: flat,
             // + &fill(..) は、文字（String）に、借りた文字をつなぐ。2 つの操作の行が 1 つの ops になる。
             ops: smooth_region("[[16,4],[27,11],[23,26],[9,25],[5,11]]", 0.0) + &fill("#ff8000"),
+        },
+    ];
+
+    basic.into_iter().chain(gradient_cases()).collect()
+}
+
+// gradient の見本。
+fn gradient_cases() -> Vec<Case> {
+    vec![
+        Case {
+            // 3 色を斜めに並べる見本。四角の縁は、ぼかし 2 でなじむ。
+            name: "gradient_linear",
+            input: flat,
+            ops: region(&rect(4.0, 4.0, 28.0, 28.0), 2.0)
+                + &gradient_op(
+                    "[\"#ff2020\",\"#ffe040\",\"#2060ff\"]",
+                    "linear",
+                    "[6,6]",
+                    "[26,26]",
+                ),
+        },
+        Case {
+            // 丸い範囲を、中心から外へ、白 → 桃色 → 透明な桃色で塗る見本（透明へ薄れても、間に別の色が出ない）。
+            name: "gradient_radial",
+            input: gradient,
+            ops: region(&circle(12.0), 1.0)
+                + &gradient_op(
+                    "[\"#ffffff\",\"#ff0080\",\"#ff008000\"]",
+                    "radial",
+                    "[16,16]",
+                    "[27,16]",
+                ),
         },
     ]
 }
