@@ -182,7 +182,7 @@ mod tests {
         Applied, ApplyRequest, NumberedOp, Step, apply, apply_preview, run_all, within_limit,
     };
     use crate::error::Error;
-    use crate::op::tests::{MemoryStore, RED, all_ops, stored};
+    use crate::op::tests::{MemoryStore, RED, all_ops, stored, stroke_op};
     use crate::op::{Op, run_op};
     use crate::staging::Staging;
     use crate::store::{LogLine, Project, ProjectReader, Store};
@@ -306,6 +306,20 @@ mod tests {
         assert_eq!(applied.steps[7].id.as_deref(), Some("r3"));
         assert_eq!(applied.steps[7].name, "region_add");
         assert_eq!(applied.steps[7].line, 8);
+    }
+
+    #[test]
+    fn stroke_もまとめて実行した結果は_1つずつ実行した結果と同じになる() {
+        let mut together = stored();
+        let mut one_by_one = stored();
+
+        let applied =
+            apply(&mut together, &request(vec![stroke_op(), stroke_op()])).expect("実行できる");
+        run_op(&mut one_by_one, &stroke_op()).expect("実行できる");
+        run_op(&mut one_by_one, &stroke_op()).expect("実行できる");
+
+        assert_eq!(together, one_by_one);
+        assert_eq!(applied.steps[1].name, "stroke");
     }
 
     #[test]

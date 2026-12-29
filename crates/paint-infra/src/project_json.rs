@@ -44,12 +44,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "app_version": app_version,
             "input_blake3": input_blake3,
         }),
-        LogLine::Init { image, seq } => json!({
-            "type": "op",
-            "seq": seq,
-            "op": "init",
-            "image": image_json(image),
-        }),
+        LogLine::Init { image, seq } => init_log_json(image, *seq),
         // patch_external の行は、長いので別の関数（patch_external_json）に分ける。image・region・source は借りた値（&）のまま渡す。place と seq は Copy なので、* で値を取り出す。
         LogLine::PatchExternal {
             image,
@@ -80,6 +75,15 @@ pub fn log_line_json(line: &LogLine) -> Value {
             restored_from,
             seq,
         } => rollback_log_json(id, image, restored_from, *seq),
+        // stroke の行も別の関数に分ける。points と widths は、元の点と太さのまま書く。
+        LogLine::Stroke {
+            color,
+            feather,
+            image,
+            points,
+            seq,
+            widths,
+        } => stroke_log_json(*color, *feather, image, points, *seq, widths),
     }
 }
 
@@ -451,6 +455,37 @@ fn fill_log_json(color: Rgba, image: &ImageRef, region: &str, seq: u64) -> Value
         "op": "fill",
         "region": region,
         "color": format_color(color),
+        "image": image_json(image),
+    })
+}
+
+// init の行。
+fn init_log_json(image: &ImageRef, seq: u64) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "init",
+        "image": image_json(image),
+    })
+}
+
+// stroke の行。points は [x, y] の配列の配列、widths は数の配列。
+fn stroke_log_json(
+    color: Rgba,
+    feather: f64,
+    image: &ImageRef,
+    points: &[Point],
+    seq: u64,
+    widths: &[f64],
+) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "stroke",
+        "points": points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        "widths": widths,
+        "color": format_color(color),
+        "feather": feather,
         "image": image_json(image),
     })
 }
@@ -884,6 +919,30 @@ mod tests {
             json!({
                 "type": "op", "seq": 6, "op": "fill",
                 "region": "r2", "color": "#ff00ab80",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
+    #[test]
+    fn stroke_の行は元の点と太さと小文字8桁の色とぼかしと結果の画像と通し番号を持つ() {
+        let line = LogLine::Stroke {
+            color: [255, 0, 171, 128],
+            feather: 1.5,
+            image: image(),
+            points: vec![(0.5, -2.0), (7.0, 3.25)],
+            seq: 6,
+            widths: vec![4.0, 0.5],
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 6, "op": "stroke",
+                "points": [[0.5, -2.0], [7.0, 3.25]], "widths": [4.0, 0.5],
+                "color": "#ff00ab80", "feather": 1.5,
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );

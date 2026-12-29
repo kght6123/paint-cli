@@ -5,7 +5,7 @@ use paint_usecase::op::Op;
 use paint_usecase::store::ImageRef;
 use paint_usecase::{Place, Point, parse_color};
 // Map は JSON のオブジェクト（名前 → 値）。Value は何でも入る JSON の値。
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, from_value};
 
 // type は型の別名。長い型の名前を短く呼ぶ。
 pub(crate) type Fields = Map<String, Value>;
@@ -67,6 +67,7 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
         "patch_self" => patch_self_op(fields),
         "region_add" => region_add_op(fields),
         "rollback" => rollback_op(fields),
+        "stroke" => stroke_op(fields),
         other => Err(format!("知らない op です: {other}")),
     }
 }
@@ -147,6 +148,29 @@ fn rollback_op(fields: &Fields) -> Result<Op, String> {
     Ok(Op::Rollback {
         id: optional_text(fields, "id")?,
         restored_from: text(fields, "restored_from")?,
+    })
+}
+
+fn stroke_op(fields: &Fields) -> Result<Op, String> {
+    let fields = known(
+        fields,
+        &["type", "op", "points", "widths", "color", "feather"],
+    )?;
+    let color = text(fields, "color")?;
+    // 点は [x, y] の組の配列、太さは数の配列として、そのまま読む（形が違えば断る）。
+    let points = fields.get("points").cloned().unwrap_or_default();
+    let widths = fields.get("widths").cloned().unwrap_or_default();
+
+    Ok(Op::Stroke {
+        color: parse_color(&color)
+            .map_err(|_| format!("color は #rrggbb か #rrggbbaa の形にしてください: {color}"))?,
+        feather: fields
+            .get("feather")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "feather は数にしてください".to_string())?,
+        points: from_value(points)
+            .map_err(|_| "points は [x, y] の配列にしてください".to_string())?,
+        widths: from_value(widths).map_err(|_| "widths は数の配列にしてください".to_string())?,
     })
 }
 
@@ -280,6 +304,26 @@ mod tests {
         ]
     }
 
+    // stroke の行と、それと同じ意味の操作の組。
+    fn stroke_pair() -> (LogLine, Op) {
+        (
+            LogLine::Stroke {
+                color: RED,
+                feather: 0.5,
+                image: image("a"),
+                points: vec![(0.5, 1.0), (7.0, -2.5)],
+                seq: 8,
+                widths: vec![3.0, 0.0],
+            },
+            Op::Stroke {
+                color: RED,
+                feather: 0.5,
+                points: vec![(0.5, 1.0), (7.0, -2.5)],
+                widths: vec![3.0, 0.0],
+            },
+        )
+    }
+
     // 画像を書き換える操作の組。
     fn paint_pairs() -> Vec<(LogLine, Op)> {
         let place = Place {
@@ -333,7 +377,11 @@ mod tests {
     #[test]
     fn ログの_op_の行から_seq_と_image_を除いた形を読める() {
         // into_iter は中身を順に取り出し、chain は 2 つの並びをつなぐ。
-        for (line, op) in state_pairs().into_iter().chain(paint_pairs()) {
+        for (line, op) in state_pairs()
+            .into_iter()
+            .chain(paint_pairs())
+            .chain([stroke_pair()])
+        {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");
             fields.remove("seq");
@@ -386,6 +434,15 @@ mod tests {
             r#"{"op":"region_add","region":{"polygon":[],"feather":"0"}}"#,
             r#"{"op":"region_add","region":{"polygon":[],"feather":0,"color":1}}"#,
             r#"{"op":"rollback"}"#,
+            r##"{"op":"stroke","points":[[1,1]],"widths":[2],"color":"#ff0000"}"##,
+            r##"{"op":"stroke","points":[[1,1]],"widths":[2],"color":"#ff0000","feather":"0"}"##,
+            r##"{"op":"stroke","points":[[1,1]],"widths":[2],"color":"red","feather":0}"##,
+            r##"{"op":"stroke","points":[[1]],"widths":[2],"color":"#ff0000","feather":0}"##,
+            r##"{"op":"stroke","points":[[1,1]],"widths":["2"],"color":"#ff0000","feather":0}"##,
+            r##"{"op":"stroke","points":[[1,1]],"widths":2,"color":"#ff0000","feather":0}"##,
+            r##"{"op":"stroke","points":"1,1","widths":[2],"color":"#ff0000","feather":0}"##,
+            r##"{"op":"stroke","widths":[2],"color":"#ff0000","feather":0}"##,
+            r##"{"op":"stroke","points":[[1,1]],"width":[2],"color":"#ff0000","feather":0}"##,
         ];
 
         for line in bad {

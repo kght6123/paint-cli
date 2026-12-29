@@ -334,6 +334,309 @@ const BAD_PATCH_EXTERNAL_ARGS: [(&[&str], &str); 17] = [
     ),
 ];
 
+// y = 10 を x = 8 から 32 まで引く、太さ 4 の赤い線の引数。
+const RED_LINE: [&str; 9] = [
+    "stroke",
+    "--points",
+    "8,10 32,10",
+    "--width",
+    "4",
+    "--color",
+    "#ff0000",
+    "--feather",
+    "0",
+];
+
+// stroke の引数の誤り。(引数, 期待する error.kind)。画像は 40×20（init_back）の前提。
+const BAD_STROKE_ARGS: [(&[&str], &str); 21] = [
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "stroke",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "4",
+            "--feather",
+            "0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "red",
+            "--feather",
+            "0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 x,y",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "a",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "z",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 8,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "0",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "0,0,0",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "1001",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "-1",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "NaN",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10",
+            "--width",
+            "2,3",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "-1",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "1001",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "NaN,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "1e10,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "stroke",
+            "--points",
+            "500,500 600,500",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        "invalid_input",
+    ),
+];
+
 // apply のテストで使う操作。すべての op を 1 回以上使う。SOURCE は、貼る外部の画像の blob の名前に置きかえる。
 // r##"..."## は、中の " や # をそのまま書ける文字列。
 const APPLY_OPS: &str = r##"{"op":"region_add","region":{"id":"r1","polygon":[[0.5,0.5],[3.5,0.5],[3.5,2.5],[0.5,2.5]],"feather":0.5}}
@@ -4882,4 +5185,601 @@ fn 再生は作成用の一時フォルダの中の_blobs_を終了コード2で
         assert_eq!(output.status.code(), Some(2), "{blobs}");
         assert_eq!(snapshot(&empty.path), before, "{blobs}");
     }
+}
+
+// ここから stroke の E2E。
+
+// 幅×高さの、一色の画像を init する。
+fn init_canvas(dir: &Workdir, width: u32, height: u32, rgba: [u8; 4]) {
+    let pixels = rgba.repeat((width * height) as usize);
+    write_png_sized(&dir.file("in.png"), width, height, &pixels);
+    assert_eq!(
+        dir.paint(&["init", "--from", "in.png"]).status.code(),
+        Some(0)
+    );
+}
+
+// 40×20 の不透明な (50, 60, 70) の画像を init する。
+fn init_back(dir: &Workdir) {
+    init_canvas(dir, 40, 20, [50, 60, 70, 255]);
+}
+
+// 画素の透明度（0〜1）を全部足したもの。透明な画像に不透明な色で引いたとき、線の面積になる。
+fn covered_area(pixels: &[u8]) -> f64 {
+    pixels
+        .chunks(4)
+        .map(|pixel| f64::from(pixel[3]) / 255.0)
+        .sum()
+}
+
+#[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。fill と同じ項目（region_id は無し）に、点・太さ・ぼかしを足す。project_revision は init の 1 から 2 に上がる。
+fn stroke_は線を引いて_json_を1行だけ出す() {
+    let dir = Workdir::new("stroke_ok");
+    init_back(&dir);
+
+    let output = dir.paint(&RED_LINE);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "stroke");
+    assert_eq!(line["dry_run"], false);
+    assert!(line.get("region_id").is_none());
+    assert_eq!(
+        line["points"],
+        serde_json::json!([[8.0, 10.0], [32.0, 10.0]])
+    );
+    assert_eq!(line["widths"], serde_json::json!([4.0]));
+    assert_eq!(line["color"], "#ff0000ff");
+    assert_eq!(line["feather"], 0.0);
+    assert_eq!(line["project_revision"], 2);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 5, "y": 7, "w": 29, "h": 5})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(line["blob"].as_str().map(str::len), Some(64));
+}
+
+#[test]
+// 新しい画像は新しい blob に書かれ、元の blob は残る。ログには stroke の行（元の点・太さ・色・ぼかし・結果の blob）が増え、project.json の image は新しい blob を指す。
+fn stroke_は新しい_blob_とログと_project_json_を書く() {
+    let dir = Workdir::new("stroke_files");
+    init_back(&dir);
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&[
+        "stroke",
+        "--points",
+        "8,10 20,4 32,10",
+        "--width",
+        "4,1",
+        "--color",
+        "#ff000080",
+        "--feather",
+        "0.5",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let blob = blob_name(&output);
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 2);
+    assert_eq!(project["last_seq"], 2);
+    assert_eq!(project["image"]["blob"], blob.as_str());
+    assert_ne!(project["image"]["blob"], before["image"]["blob"]);
+    assert_eq!(project["regions"], before["regions"]);
+    let blobs_after = blob_names(&dir);
+    assert_eq!(blobs_after.len(), blobs_before.len() + 1);
+    assert!(blobs_before.iter().all(|name| blobs_after.contains(name)));
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2]["type"], "op");
+    assert_eq!(lines[2]["seq"], 2);
+    assert_eq!(lines[2]["op"], "stroke");
+    assert_eq!(
+        lines[2]["points"],
+        serde_json::json!([[8.0, 10.0], [20.0, 4.0], [32.0, 10.0]])
+    );
+    assert_eq!(lines[2]["widths"], serde_json::json!([4.0, 1.0]));
+    assert_eq!(lines[2]["color"], "#ff000080");
+    assert_eq!(lines[2]["feather"], 0.5);
+    assert_eq!(lines[2]["image"], project["image"]);
+}
+
+#[test]
+// 線の中は塗った色になり、bbox（ぼかしを含む）の外の画素は 8bit で 1 つも変わらない。
+fn stroke_の線の外の画素は変わらない() {
+    let dir = Workdir::new("stroke_outside");
+    init_back(&dir);
+    let before = exported_pixels(&dir);
+
+    let output = dir.paint(&[
+        "stroke",
+        "--points",
+        "8,10 20,5 32,10",
+        "--width",
+        "3",
+        "--color",
+        "#00ff00",
+        "--feather",
+        "1.2",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let bbox = stdout_json(&output)["bbox"].clone();
+    let (x0, y0) = (
+        bbox["x"].as_u64().unwrap_or(0),
+        bbox["y"].as_u64().unwrap_or(0),
+    );
+    let (x1, y1) = (
+        x0 + bbox["w"].as_u64().unwrap_or(0),
+        y0 + bbox["h"].as_u64().unwrap_or(0),
+    );
+    let after = exported_pixels(&dir);
+    let mut changed = 0;
+    for y in 0..20_u32 {
+        for x in 0..40_u32 {
+            let inside = (x0..x1).contains(&u64::from(x)) && (y0..y1).contains(&u64::from(y));
+            if !inside {
+                assert_eq!(
+                    pixel_at(&after, 40, x, y),
+                    pixel_at(&before, 40, x, y),
+                    "({x}, {y})"
+                );
+            } else if pixel_at(&after, 40, x, y) != pixel_at(&before, 40, x, y) {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 20, "{changed}");
+    // 線の頂上（20, 5）は、ぼかしても緑がはっきり出る。
+    assert!(pixel_at(&after, 40, 20, 5)[1] > 150);
+}
+
+#[test]
+// 太さ 10・3・0.5 の線を透明な画像に引き、塗った面積（透明度の合計）が、理論の値（長さ × 太さ ＋ 両端の半円）の 1% 以内になる。細い線は、細さに合わせて薄くなる。
+fn stroke_の太さ一定でぼかし0の線の面積は理論の値の1パーセント以内() {
+    for width in ["10", "3", "0.5"] {
+        let dir = Workdir::new(&format!("stroke_area_{width}"));
+        init_canvas(&dir, 120, 80, [0, 0, 0, 0]);
+
+        let output = dir.paint(&[
+            "stroke",
+            "--points",
+            "20.3,15.7 100.1,60.9",
+            "--width",
+            width,
+            "--color",
+            "#ffffff",
+            "--feather",
+            "0",
+        ]);
+
+        assert_eq!(output.status.code(), Some(0), "{width}");
+        let thickness: f64 = width.parse().unwrap_or(0.0);
+        let length = (79.8_f64).hypot(45.2);
+        let expected = length * thickness + std::f64::consts::PI * (thickness / 2.0).powi(2);
+        let area = covered_area(&exported_pixels(&dir));
+        assert!(
+            (area - expected).abs() <= expected * 0.01,
+            "太さ {width}: 面積 {area}、理論 {expected}"
+        );
+    }
+}
+
+#[test]
+// 太さ 3 の線の縁（y = 11 の画素）の被覆率は 0.5。半透明の線が右へ行って同じ道を戻っても、重なった縁は、1 回だけ引いたときと同じ色で、濃くならない。
+fn stroke_の半透明の線は自分と重なっても濃くならない() {
+    let once = Workdir::new("stroke_alpha_once");
+    let twice = Workdir::new("stroke_alpha_twice");
+    init_back(&once);
+    init_back(&twice);
+    let args = |points: &'static str| {
+        [
+            "stroke",
+            "--points",
+            points,
+            "--width",
+            "3",
+            "--color",
+            "#ff000080",
+            "--feather",
+            "0",
+        ]
+    };
+
+    assert_eq!(once.paint(&args("8,10 32,10")).status.code(), Some(0));
+    assert_eq!(
+        twice.paint(&args("8,10 32,10 8.5,10")).status.code(),
+        Some(0)
+    );
+
+    let (a, b) = (exported_pixels(&once), exported_pixels(&twice));
+    assert_eq!(pixel_at(&a, 40, 20, 11), pixel_at(&b, 40, 20, 11));
+    assert_ne!(pixel_at(&a, 40, 20, 11), pixel_at(&a, 40, 20, 10));
+    assert_ne!(pixel_at(&a, 40, 20, 11), &[50, 60, 70, 255]);
+}
+
+#[test]
+// 太さは線の長さを等分した位置に当てる。--width 2,10,2 なら、真ん中（x = 20）の太さが 10 で、両端は 2。
+fn stroke_の太さは長さを等分した位置に当て_間は直線でつなぐ() {
+    let dir = Workdir::new("stroke_taper");
+    init_back(&dir);
+
+    let output = dir.paint(&[
+        "stroke",
+        "--points",
+        "4,10 36,10",
+        "--width",
+        "2,10,2",
+        "--color",
+        "#ff0000",
+        "--feather",
+        "0",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let pixels = exported_pixels(&dir);
+    let (red, back) = ([255, 0, 0, 255], [50, 60, 70, 255]);
+    // 真ん中の半径は 5 で、y = 6〜13 の画素は丸ごと線の中。y = 4 と 15 は半径の外。
+    assert_eq!(pixel_at(&pixels, 40, 20, 6), &red);
+    assert_eq!(pixel_at(&pixels, 40, 20, 13), &red);
+    assert_eq!(pixel_at(&pixels, 40, 20, 4), &back);
+    assert_eq!(pixel_at(&pixels, 40, 20, 15), &back);
+    // 始まりの近く（x = 6）の半径は 1.6 なので、y = 5 には届かず、芯の y = 10 は塗られる。
+    assert_eq!(pixel_at(&pixels, 40, 6, 5), &back);
+    assert_eq!(pixel_at(&pixels, 40, 6, 10), &red);
+}
+
+#[test]
+// --dry-run は何も書かず、command・dry_run・bbox・tiles だけを出す。
+fn stroke_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("stroke_dry");
+    init_back(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&[&RED_LINE[..], &["--dry-run"]].concat());
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "stroke");
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 5, "y": 7, "w": 29, "h": 5})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert!(line.get("blob").is_none());
+    assert!(line.get("project_revision").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 期待する版が違えば終了コード 4（conflict）で何も書かない。dry-run でも同じ。合えば通る。
+fn stroke_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("stroke_revision");
+    init_back(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [
+        &["--expected-revision", "9"][..],
+        &["--expected-revision", "9", "--dry-run"][..],
+    ] {
+        let output = dir.paint(&[&RED_LINE[..], extra].concat());
+
+        assert_eq!(output.status.code(), Some(4), "{extra:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    let output = dir.paint(&[&RED_LINE[..], &["--expected-revision", "1"]].concat());
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+// 引数の誤り・上限超え・線が画像に届かない、は終了コード 2 で、何も書かない。--feather が無いのも 2（usage）。
+fn stroke_の引数の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("stroke_bad_args");
+    init_back(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for (args, kind) in BAD_STROKE_ARGS {
+        for extra in [&[][..], &["--dry-run"][..]] {
+            let output = dir.paint(&[args, extra].concat());
+
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(error_json(&output)["error"]["kind"], kind, "{args:?}");
+        }
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 点が 1,000 個を超えると終了コード 2。1,000 個までは通る。
+fn stroke_の点の数の上限は千個() {
+    let dir = Workdir::new("stroke_points");
+    init_back(&dir);
+    let points = |count: u32| {
+        (0..count)
+            .map(|index| format!("{},{}", 2 + index % 2 * 30, 3 + index % 14))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    let over = dir.paint(&[
+        "stroke",
+        "--points",
+        &points(1001),
+        "--width",
+        "1",
+        "--color",
+        "#ff0000",
+        "--feather",
+        "0",
+        "--dry-run",
+    ]);
+    let ok = dir.paint(&[
+        "stroke",
+        "--points",
+        &points(1000),
+        "--width",
+        "1",
+        "--color",
+        "#ff0000",
+        "--feather",
+        "0",
+        "--dry-run",
+    ]);
+
+    assert_eq!(over.status.code(), Some(2));
+    assert_eq!(ok.status.code(), Some(0));
+}
+
+#[test]
+// 計算の量（直線ごとに調べる四角の画素数の合計）が 2^28 を超えると終了コード 2 で、何も書かない。2000×2000 の画像に、太さ 1000 の直線を 399 本（太さの変わり目が 398 個）重ねる。
+fn stroke_の計算の量が上限を超えると終了コード2で何も書かない() {
+    let dir = Workdir::new("stroke_heavy");
+    init_canvas(&dir, 2000, 2000, [0, 0, 0, 0]);
+    let before = snapshot(&dir.file(".paint"));
+    let widths = ["1000"; 400].join(",");
+
+    let output = dir.paint(&[
+        "stroke",
+        "--points",
+        "1000,1000 1010,1000",
+        "--width",
+        &widths,
+        "--color",
+        "#ff0000",
+        "--feather",
+        "0",
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 線のマスクが 2^25 画素を超える（ぼかしの分も含めて数える）と終了コード 2 で、何も書かない。5800×5800 の画像の真ん中に、ぼかし 1000 の細い線を引く。
+fn stroke_のマスクが上限を超えると終了コード2で何も書かない() {
+    let dir = Workdir::new("stroke_mask_large");
+    init_canvas(&dir, 5800, 5800, [0, 0, 0, 0]);
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&[
+        "stroke",
+        "--points",
+        "2900,2900 2910,2900",
+        "--width",
+        "10",
+        "--color",
+        "#ff0000",
+        "--feather",
+        "1000",
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// プロジェクトが無ければ 3、blob が壊れていれば 5、書く側が排他ロックを持っていれば 4。
+fn stroke_は_paint_が無い_blob_が壊れた_ロック中を断り何も書かない() {
+    let missing = Workdir::new("stroke_missing");
+    assert_eq!(missing.paint(&RED_LINE).status.code(), Some(3));
+
+    let broken = Workdir::new("stroke_corrupt");
+    init_back(&broken);
+    let name = blob_names(&broken).remove(0);
+    let path = broken.file(".paint/blobs").join(&name);
+    let mut bytes = fs::read(&path).expect("読める");
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).expect("書ける");
+    let before = snapshot(&broken.file(".paint"));
+    let output = broken.paint(&RED_LINE);
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(snapshot(&broken.file(".paint")), before);
+
+    let locked = Workdir::new("stroke_locked");
+    init_back(&locked);
+    let lock = fs::File::open(locked.file(".paint/lock")).expect("開ける");
+    lock.lock().expect("ロックを取れる");
+    assert_eq!(locked.paint(&RED_LINE).status.code(), Some(4));
+}
+
+#[test]
+// apply の stroke の行は、コマンドを 1 つずつ動かしたのと同じ project.json・ログ・blob を作る。
+fn apply_の_stroke_はコマンドを順に動かしたのと同じ結果になる() {
+    let together = Workdir::new("stroke_apply_a");
+    let one_by_one = Workdir::new("stroke_apply_b");
+    init_back(&together);
+    init_back(&one_by_one);
+    write_ops(
+        &together,
+        r##"{"op":"stroke","points":[[8,10],[20,4],[32,10]],"widths":[4,1],"color":"#ff000080","feather":0.5}
+{"op":"stroke","points":[[5,15]],"widths":[6],"color":"#00ff00","feather":0}
+"##,
+    );
+
+    let line = ran(&together, &["apply", "ops.ndjson"]);
+    ran(
+        &one_by_one,
+        &[
+            "stroke",
+            "--points",
+            "8,10 20,4 32,10",
+            "--width",
+            "4,1",
+            "--color",
+            "#ff000080",
+            "--feather",
+            "0.5",
+        ],
+    );
+    ran(
+        &one_by_one,
+        &[
+            "stroke",
+            "--points",
+            "5,15",
+            "--width",
+            "6",
+            "--color",
+            "#00ff00",
+            "--feather",
+            "0",
+        ],
+    );
+
+    assert_eq!(project_snapshot(&together), project_snapshot(&one_by_one));
+    assert_eq!(line["ops"], 2);
+    assert_eq!(line["project_revision"], 3);
+    assert_eq!(line["steps"][1]["line"], 2);
+}
+
+#[test]
+// apply の --dry-run は何も書かず、操作の範囲を出す。
+fn apply_の_stroke_の_dry_run_は何も書かず線の範囲を出す() {
+    let dir = Workdir::new("stroke_apply_dry");
+    init_back(&dir);
+    write_ops(
+        &dir,
+        r##"{"op":"stroke","points":[[8,10],[32,10]],"widths":[4],"color":"#ff0000","feather":0}
+"##,
+    );
+    let before = snapshot(&dir.file(".paint"));
+
+    let line = ran(&dir, &["apply", "ops.ndjson", "--dry-run"]);
+
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 5, "y": 7, "w": 29, "h": 5})
+    );
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// apply の stroke の行の誤り（feather が無い・形の違う値・上限超え・知らない項目）は、行番号つきの終了コード 2 で、何も書かない。
+fn apply_の_stroke_の誤りは行番号つきの終了コード2で何も書かない() {
+    let dir = Workdir::new("stroke_apply_bad");
+    init_back(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    let bad = [
+        r##"{"op":"stroke","points":[[8,10],[32,10]],"widths":[4],"color":"#ff0000"}"##,
+        r##"{"op":"stroke","points":[[8,10],[32,10]],"widths":["4"],"color":"#ff0000","feather":0}"##,
+        r##"{"op":"stroke","points":[[8,10,1],[32,10]],"widths":[4],"color":"#ff0000","feather":0}"##,
+        r##"{"op":"stroke","points":[[8,10],[32,10]],"widths":[4],"color":"#ff0000","feather":0,"region":"r1"}"##,
+        r##"{"op":"stroke","points":[[8,10],[8,10]],"widths":[4],"color":"#ff0000","feather":0}"##,
+        r##"{"op":"stroke","points":[[8,10],[32,10]],"widths":[0],"color":"#ff0000","feather":0}"##,
+        r##"{"op":"stroke","points":[[500,500],[600,500]],"widths":[4],"color":"#ff0000","feather":0}"##,
+    ];
+
+    for text in bad {
+        write_ops(&dir, &format!("{{\"op\":\"checkpoint\"}}\n{text}\n"));
+
+        let output = dir.paint(&["apply", "ops.ndjson"]);
+
+        assert_eq!(output.status.code(), Some(2), "{text}");
+        assert_eq!(error_json(&output)["error"]["line"], 2, "{text}");
+        assert_eq!(snapshot(&dir.file(".paint")), before, "{text}");
+    }
+}
+
+#[test]
+// 空のフォルダで `paint apply log.ndjson --blobs <元>/.paint/blobs` を動かすと、project.json・ログ・blob・書き出した画素が、元と同じになる。
+fn 空のフォルダで_stroke_のログを再生すると元と同じになる() {
+    let original = Workdir::new("stroke_replay_original");
+    let empty = Workdir::new("stroke_replay_empty");
+    init_back(&original);
+    ran(
+        &original,
+        &[
+            "stroke",
+            "--points",
+            "6,14 14,4 26,16 34,6",
+            "--width",
+            "1,7,2",
+            "--color",
+            "#ff000080",
+            "--feather",
+            "1",
+        ],
+    );
+    ran(
+        &original,
+        &[
+            "stroke",
+            "--points",
+            "10,10",
+            "--width",
+            "9",
+            "--color",
+            "#00ffff",
+            "--feather",
+            "0",
+        ],
+    );
+    fs::copy(original.file(".paint/log.ndjson"), empty.file("log.ndjson")).expect("複製できる");
+    let blobs = relative_blobs(&original);
+
+    let line = ran(&empty, &replay_args(&blobs));
+    ran(&original, &["export", "out.png"]);
+    ran(&empty, &["export", "out.png"]);
+
+    assert_eq!(project_snapshot(&empty), project_snapshot(&original));
+    assert_eq!(
+        read_png(&empty.file("out.png")),
+        read_png(&original.file("out.png"))
+    );
+    assert_eq!(line["replay"], true);
+    assert_eq!(line["ops"], 3);
+    assert_eq!(line["warnings"], serde_json::json!([]));
+}
+
+#[test]
+// 旧版の paint が知らない op は、終了コード 2 で止まる（既存の仕組み）。stroke の行を知らない版の代わりに、知らない名前の行で確かめる。
+fn 知らない_op_のログの行は終了コード2で止まり何も残さない() {
+    let original = Workdir::new("stroke_unknown_original");
+    let empty = Workdir::new("stroke_unknown_empty");
+    init_back(&original);
+    ran(&original, &RED_LINE);
+    let log = fs::read_to_string(original.file(".paint/log.ndjson")).expect("読める");
+    fs::write(
+        empty.file("log.ndjson"),
+        log.replace("\"op\":\"stroke\"", "\"op\":\"brush\""),
+    )
+    .expect("書ける");
+
+    let output = empty.paint(&replay_args(&relative_blobs(&original)));
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["line"], 3);
+    assert!(!empty.file(".paint").exists());
 }

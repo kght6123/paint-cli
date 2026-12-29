@@ -246,9 +246,9 @@ mod tests {
         LoggedInit, LoggedOp, ReplayLog, ReplayRequest, Warning, preview, replay, replay_preview,
     };
     use crate::error::Error;
-    use crate::op::tests::{MemoryStore, all_ops, region_op, stored};
+    use crate::op::tests::{MemoryStore, all_ops, region_op, stored, stroke_op};
     use crate::op::{Op, run_op};
-    use crate::store::{BlobSource, ImageRef, LogLine};
+    use crate::store::{BlobSource, ImageRef, LogLine, ProjectReader};
     use std::collections::BTreeMap;
 
     // 名前なしのフィールドを 1 つ持つ型。self.0 で中身を取り出す。
@@ -332,7 +332,8 @@ mod tests {
             | LogLine::Init { image, .. }
             | LogLine::PatchExternal { image, .. }
             | LogLine::PatchSelf { image, .. }
-            | LogLine::Rollback { image, .. } => Some(image.clone()),
+            | LogLine::Rollback { image, .. }
+            | LogLine::Stroke { image, .. } => Some(image.clone()),
             LogLine::Header { .. } | LogLine::RegionAdd { .. } => None,
         }
     }
@@ -358,6 +359,24 @@ mod tests {
         assert_eq!(replayed.applied.steps.len(), 9);
         assert_eq!(replayed.applied.steps[0].name, "init");
         assert_eq!(replayed.applied.steps[8].id.as_deref(), Some("r3"));
+    }
+
+    #[test]
+    fn stroke_のログを空の保存先で再生すると元と同じになる() {
+        let first = recorded(&[stroke_op()]);
+        let log = read_log_of(&first, vec![stroke_op()]);
+        let mut again = MemoryStore::default();
+
+        let replayed =
+            replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
+
+        // 元の保存先には、init で入れた外部の画像の blob が余分にあるので、ログと project.json と画像の blob を比べる。
+        let image = first.read_project().expect("読める").image;
+        assert_eq!(again.lines, first.lines);
+        assert_eq!(again.read_project(), first.read_project());
+        assert_eq!(again.blobs.get(&image.blob), first.blobs.get(&image.blob));
+        assert_eq!(replayed.warnings, []);
+        assert_eq!(replayed.applied.steps[1].name, "stroke");
     }
 
     #[test]
@@ -429,7 +448,8 @@ mod tests {
                 | Op::Fill { .. }
                 | Op::PatchSelf { .. }
                 | Op::RegionAdd { .. }
-                | Op::Rollback { .. } => None,
+                | Op::Rollback { .. }
+                | Op::Stroke { .. } => None,
             })
             .expect("貼る操作がある");
 

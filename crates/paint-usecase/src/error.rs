@@ -1,8 +1,10 @@
 // use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
 // :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
+use paint_domain::curve::{CurveError, MAX_POINTS};
 use paint_domain::image::ImageError;
 // メッセージに上限の値を入れるので、定数も取り込む。
 use paint_domain::region::{MAX_COORD, MAX_FEATHER, RegionError};
+use paint_domain::stroke::{MAX_WIDTH, StrokeError};
 use paint_domain::view::ViewError;
 use std::fmt;
 
@@ -126,13 +128,44 @@ impl From<RegionError> for Error {
     }
 }
 
+// 曲線の誤りも、頼み方の誤り（入力の誤り、終了コード2）にそろえる。
+impl From<CurveError> for Error {
+    fn from(error: CurveError) -> Self {
+        match error {
+            CurveError::DuplicatePoint => Self::InvalidInput("同じ点が続いています".to_string()),
+            CurveError::NotFinite => Self::InvalidInput("点は有限の数にしてください".to_string()),
+            CurveError::OutOfRange => Self::InvalidInput(format!("点は絶対値 {MAX_COORD} 以下")),
+            CurveError::TooFewPoints => Self::InvalidInput("点が足りません".to_string()),
+            CurveError::TooManyPoints => Self::InvalidInput(format!("点は {MAX_POINTS} 個まで")),
+        }
+    }
+}
+
+// 線の誤りも、同じく入力の誤り（終了コード2）。範囲の誤り（ぼかし・大きさ）は、region と同じ文にする。
+impl From<StrokeError> for Error {
+    fn from(error: StrokeError) -> Self {
+        match error {
+            StrokeError::InvalidPoints => {
+                Self::InvalidInput("点は 1 つ以上にしてください".to_string())
+            }
+            StrokeError::InvalidWidth => Self::InvalidInput(format!(
+                "--width は 0 以上 {MAX_WIDTH} 以下で、全部 0 は不可"
+            )),
+            StrokeError::Region(inner) => Self::from(inner),
+            StrokeError::TooHeavy => Self::InvalidInput("線の計算が大きすぎます".to_string()),
+        }
+    }
+}
+
 // cfg(test) は「テストを動かすときだけ」の指示。mod は、まとまり（モジュール）を作る。
 #[cfg(test)]
 mod tests {
     // super は1つ上のモジュール。ここでは、上のファイルの Error を使う。
     use super::Error;
+    use paint_domain::curve::CurveError;
     use paint_domain::image::ImageError;
     use paint_domain::region::RegionError;
+    use paint_domain::stroke::StrokeError;
     use paint_domain::view::ViewError;
 
     // test は、テスト関数の印。cargo test が動かす。
@@ -192,6 +225,30 @@ mod tests {
         ];
 
         for error in errors {
+            assert!(matches!(Error::from(error), Error::InvalidInput(_)));
+        }
+    }
+
+    #[test]
+    fn 曲線と線の誤りはどれも入力の誤りになる() {
+        let curves = [
+            CurveError::DuplicatePoint,
+            CurveError::NotFinite,
+            CurveError::OutOfRange,
+            CurveError::TooFewPoints,
+            CurveError::TooManyPoints,
+        ];
+        let strokes = [
+            StrokeError::InvalidPoints,
+            StrokeError::InvalidWidth,
+            StrokeError::Region(RegionError::TooLarge),
+            StrokeError::TooHeavy,
+        ];
+
+        for error in curves {
+            assert!(matches!(Error::from(error), Error::InvalidInput(_)));
+        }
+        for error in strokes {
             assert!(matches!(Error::from(error), Error::InvalidInput(_)));
         }
     }

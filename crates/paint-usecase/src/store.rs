@@ -79,6 +79,15 @@ pub enum LogLine {
         restored_from: String,
         seq: u64,
     },
+    // stroke の操作。曲線の元の点・太さ・色・ぼかしと、できた画像。曲線の折れ線は、リプレイが同じ計算でもう一度作る。
+    Stroke {
+        color: Rgba,
+        feather: f64,
+        image: ImageRef,
+        points: Vec<Point>,
+        seq: u64,
+        widths: Vec<f64>,
+    },
 }
 
 // 範囲（region）。id は r1、r2… の順。polygon は閉じた多角形の頂点（画像の座標、f64）、feather はぼかしの σ（画素）。画像は変わらないので、blob は持たない。

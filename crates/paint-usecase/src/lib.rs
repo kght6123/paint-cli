@@ -31,6 +31,8 @@ pub mod replay;
 pub mod rollback;
 mod staging;
 pub mod store;
+// stroke は stroke コマンドのユースケース（太さの変わるなめらかな線を引いて、新しい画像にする）。
+pub mod stroke;
 // view は view コマンドのユースケース（読むだけで、切り出して拡大・縮小した画像を記録する）。
 pub mod view;
 // watch は、project.json の変更を知る約束（paint serve の SSE が使う）。実装は paint-infra。

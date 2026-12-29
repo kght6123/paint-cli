@@ -86,6 +86,13 @@ fn fill(color: &str) -> String {
     format!("{{\"op\":\"fill\",\"region\":\"r1\",\"color\":\"{color}\"}}\n")
 }
 
+// 線を引く操作の1行。points は [[x,y],…]、widths は [太さ,…]（太さは直径）。
+fn stroke(points: &str, widths: &str, color: &str, feather: f64) -> String {
+    format!(
+        "{{\"op\":\"stroke\",\"points\":{points},\"widths\":{widths},\"color\":\"{color}\",\"feather\":{feather}}}\n"
+    )
+}
+
 // 全部の見本。
 fn cases() -> Vec<Case> {
     // vec![...] は、値を並べて Vec（長さを変えられる並び）を作るマクロ。
@@ -122,6 +129,21 @@ fn cases() -> Vec<Case> {
             input: gradient,
             ops: region(&rect(4.0, 4.0, 16.0, 16.0), 1.0)
                 + "{\"op\":\"patch_self\",\"region\":\"r1\",\"offset\":[8,0]}\n",
+        },
+        Case {
+            name: "stroke_taper",
+            input: flat,
+            ops: stroke("[[3,25],[11,8],[20,24],[29,7]]", "[1,8,2]", "#ffcc00", 0.0),
+        },
+        Case {
+            name: "stroke_overlap",
+            input: gradient,
+            ops: stroke(
+                "[[4,8],[28,8],[28,26],[14,26],[14,4]]",
+                "[5]",
+                "#0040ff80",
+                1.0,
+            ),
         },
     ]
 }

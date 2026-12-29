@@ -29,6 +29,7 @@ use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
 use paint_usecase::rollback::{RollbackRequest, rollback, rollback_preview};
 use paint_usecase::store::Project;
+use paint_usecase::stroke::{Stroke, stroke, stroke_preview};
 use paint_usecase::view::{ViewRequest, view};
 // Place は、貼る長方形（paint-usecase が再公開したもの）。
 use paint_usecase::{
@@ -42,6 +43,10 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 // ( ) で値を持つ struct（タプル構造体）。中の値は .0 で取り出す。#[derive(Clone, Debug, PartialEq)] は、複製・デバッグ表示・== の比べ方を自動で作る。
 pub struct Polygon(pub Vec<Point>);
+
+// --width の値。Polygon と同じ理由で、Vec を包む。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Widths(pub Vec<f64>);
 
 // --from に渡せる PNG ファイルの大きさの上限。
 // --from に渡せる PNG ファイルの大きさの上限。意味は MAX_BYTES（画素列＝幅×高さ×4 の上限）とは違うが、同じ 512 MiB にそろえる。値は MAX_BYTES から作り、2か所に同じ数を書かない。u64::try_from は、usize を u64 に直す（入らなければ最大値）。const では try_from を使えないので、関数にしている。
@@ -203,6 +208,17 @@ fn parse_pair(text: &str) -> Result<Point, String> {
             "点は x,y の形（2 つの数をカンマで区切る）で、空白で区切って指定してください（受け取った値: {text}）"
         )),
     }
+}
+
+/// --width の値 "w1,w2,..."（カンマで区切った数。1 個以上）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。範囲の確かめは、線を作るときに paint-domain がする。
+/// # Errors
+/// 数でない値があるとき。
+pub fn parse_widths(text: &str) -> Result<Widths, String> {
+    text.split(',')
+        .map(|part| part.parse().ok())
+        .collect::<Option<Vec<f64>>>()
+        .map(Widths)
+        .ok_or_else(|| format!("太さは数のカンマ区切りで指定してください（受け取った値: {text}）"))
 }
 
 /// --color の値 `#rrggbb`（不透明）か `#rrggbbaa` を読む。16 進の数字は大文字でも小文字でもよい。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
@@ -422,6 +438,51 @@ fn fill_line(filled: &Filled, request: &Fill) -> Value {
         "bbox": bbox_json(&filled.preview.bbox),
         "tiles": filled.preview.tiles,
         "project_revision": filled.project_revision,
+    })
+}
+
+/// paint stroke --points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ [--dry-run] [--expected-revision N]: 太さの変わるなめらかな線を引いて、新しい画像（blob）にする。
+/// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
+/// # Errors
+/// .paint か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、点・太さ・feather が不正・計算の量が上限を超える・線が画像に届かない（2）、読めない・書けない（1）。
+// run_fill と同じ作り。dry-run は読む側、本番は書く側で開く。
+pub fn run_stroke(request: &Stroke, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_stroke_preview(request)
+    } else {
+        run_stroke_write(request)
+    }
+}
+
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+fn run_stroke_preview(request: &Stroke) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let preview = stroke_preview(&store, request)?;
+    println!("{}", region_preview_line(&preview, "stroke"));
+    Ok(())
+}
+
+// 引く。書くので、排他ロックを取る書く側（FsStore）で開く。
+fn run_stroke_write(request: &Stroke) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let drawn = stroke(&mut store, request)?;
+    println!("{}", stroke_line(&drawn, request));
+    Ok(())
+}
+
+// 引いた結果の 1 行。fill と同じ項目（region_id は無し）に、頼んだ点・太さ・ぼかしを足す。
+fn stroke_line(drawn: &Filled, request: &Stroke) -> Value {
+    json!({
+        "command": "stroke",
+        "dry_run": false,
+        "points": request.points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        "widths": request.widths,
+        "color": format_color(request.color),
+        "feather": request.feather,
+        "blob": drawn.blob,
+        "bbox": bbox_json(&drawn.preview.bbox),
+        "tiles": drawn.preview.tiles,
+        "project_revision": drawn.project_revision,
     })
 }
 
@@ -699,13 +760,15 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::{
-        Polygon, external_input_bytes, fill_line, init_line, max_input_bytes, parse_bbox,
+        Polygon, Widths, external_input_bytes, fill_line, init_line, max_input_bytes, parse_bbox,
         parse_offset, parse_place, parse_point, parse_polygon, parse_rgba, parse_sampling,
-        patch_external_line, patch_self_line, pick_line, planned_line, region_added_line,
-        region_preview_line, rollback_line, rollback_planned_line, round6, saved_line,
+        parse_widths, patch_external_line, patch_self_line, pick_line, planned_line,
+        region_added_line, region_preview_line, rollback_line, rollback_planned_line, round6,
+        saved_line, stroke_line,
     };
     use paint_usecase::Picked;
     use paint_usecase::fill::{Fill, Filled};
+    use paint_usecase::stroke::Stroke;
     // テストで、頼み方を作る。
     use paint_usecase::Place;
     use paint_usecase::checkpoint::{Planned, Saved};
@@ -1129,6 +1192,49 @@ mod tests {
             })
         );
     }
+    #[test]
+    fn 引いた結果の行は_fill_と同じ項目から範囲の_id_を除き点と太さとぼかしを足す() {
+        let drawn = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        let request = Stroke {
+            color: [1, 171, 255, 0],
+            expected_revision: None,
+            feather: 0.5,
+            points: vec![(1.0, 2.5), (-3.0, 4.0)],
+            widths: vec![2.0, 0.0],
+        };
+
+        let line = stroke_line(&drawn, &request);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "stroke", "dry_run": false,
+                "points": [[1.0, 2.5], [-3.0, 4.0]], "widths": [2.0, 0.0],
+                "color": "#01abff00", "feather": 0.5, "blob": "abc",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 9
+            })
+        );
+    }
+
+    #[test]
+    fn 太さはカンマで区切った数で読み_数でなければ読めない() {
+        assert_eq!(parse_widths("1,4.5,0"), Ok(Widths(vec![1.0, 4.5, 0.0])));
+        assert_eq!(parse_widths("-2"), Ok(Widths(vec![-2.0])));
+        for text in ["", "1,,2", "1, 2", "a", "1,2,"] {
+            let message = parse_widths(text).expect_err("読めない");
+
+            assert!(message.contains(text), "{message}");
+        }
+    }
+
     #[test]
     // i32::MIN と i32::MAX は、i32 の最小と最大の値。
     fn offset_は符号つきの整数2つで読む() {
