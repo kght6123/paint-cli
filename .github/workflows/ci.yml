@@ -206,3 +206,110 @@ jobs:
       # --locked は、Cargo.lock を書き換えず、そのとおりの版で見る。check は、deny.toml の 4 つ（advisories・bans・licenses・sources）を全部流す。advisories は、RustSec のデータベース（GitHub）を取りにいく。
       - name: cargo-deny check
         run: cargo-deny --locked check
+
+  # ジョブ5: cargo-mutants（変えた行だけをわざと壊し、テストが落ちるかを見る。ハーネス設計 §4）。結果を、ジョブのサマリに載せるだけ。手元の check.sh には入れず、CI だけで流す。
+  # 失敗にしない: 終了コードは、下の手順で受けて、サマリに書く。ジョブも continue-on-error: true にする（時間切れなどで止まっても、PR を赤くしない）。必須のチェックにもしない。
+  # cargo-mutants の Action（taiki-e/install-action など）は足さない。公式のリリースのバイナリを、固定した版（27.1.0）で取り、sha256 を確かめてから使う（deny ジョブと同じ流儀）。
+  # PR のときだけ動く（push の main には、比べる元が無い）。フォークの PR でも、権限は contents: read のままで、秘密も書き込みも無い。
+  mutants:
+    # if: は、ジョブを動かす条件。github.event_name は、動かしたきっかけ（pull_request か push か）。== は等しいか。
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    # timeout-minutes は、この分数を超えたらジョブを止める（上限）。
+    timeout-minutes: 50
+    # continue-on-error: true は、このジョブが失敗しても、ワークフロー全体は失敗にしない。
+    continue-on-error: true
+    # steps は、上から順に流す手順の並び。- で始まる行が、1 つの手順。
+    steps:
+      # uses: は、ほかの人が作った部品（Action）を使う。actions/checkout は、コミットの SHA で固定している（上の check ジョブと同じ）。
+      # with: は、その部品に渡す設定。ref は取り出すコミット（既定では、マージ用の仮のコミットになるため、PR の head にする）。
+      # fetch-depth: 0 は、履歴を全部取る（PR の base との共通の祖先を求めるため）。persist-credentials: false は、あとの手順にトークンを残さない。
+      # ${{ ... }} は、GitHub が値を入れる書き方。head.sha はコミットの SHA（英数字だけ）なので、with: に直接入れてよい。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # name: は、画面に出す手順の名前。run: は、シェルのコマンド。| のあとの字下げした行が、複数行のコマンド。
+      - name: Rust を入れる
+        run: |
+          # sed -n 's/.../\1/p' は、channel = "版" の行から版だけを取り出す。$(...) は、コマンドの出力を値にする。
+          version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          # [ -n "$version" ] は、版が空でないか。|| は、前が失敗したときだけ次を流す。{ ...; } は、コマンドのまとまり。>&2 は標準エラーへ出す。exit 1 は、失敗で終える。
+          [ -n "$version" ] || { echo "rust-toolchain.toml の channel を読めません" >&2; exit 1; }
+          # --profile minimal は最小の構成。--no-self-update は、rustup 自身を更新しない。default は、使う版にする。
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          rustup default "$version"
+      # Node は、サマリの表を作るスクリプト（web/scripts/mutants-report/）と、画面のビルド（下）に使う。setup-node は、SHA で固定している（e2e ジョブと同じ作りで、npm のキャッシュも使う）。
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # env: は、この手順のシェルに渡す環境変数。版と sha256 を、ここ 1 か所に書く。版を上げるときは、MUTANTS_VERSION と MUTANTS_SHA256（リリースページの digest。gh api repos/sourcefrog/cargo-mutants/releases/latest の assets）を、一緒に直す。Dependabot はこの版を見ないので、人が上げる。
+      - name: cargo-mutants を入れる
+        env:
+          MUTANTS_VERSION: 27.1.0
+          # x86_64-unknown-linux-gnu のアーカイブの sha256（リリース v27.1.0。gh api の digest と、ダウンロードして数えた値が一致した）。
+          MUTANTS_SHA256: dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e
+        run: |
+          archive="cargo-mutants-x86_64-unknown-linux-gnu.tar.gz"
+          # $RUNNER_TEMP は、この実行の一時フォルダ。curl の --proto '=https' --tlsv1.2 は、https だけ・TLS 1.2 以上だけを許す。-f は HTTP のエラーで失敗、-sS は進み具合を出さずエラーだけ出す、-L は転送に従う、-o は書き込む場所。
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/sourcefrog/cargo-mutants/releases/download/v${MUTANTS_VERSION}/${archive}"
+          # sha256sum --check は、「値  ファイル」の行（空白 2 つで区切る）を読み、合わなければ失敗にする。合わないアーカイブは展開しない。
+          echo "${MUTANTS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check -
+          mkdir "$RUNNER_TEMP/cargo-mutants"
+          # tar -xzf は、.tar.gz を展開する。-C は展開先。このアーカイブは、一番上のフォルダが無く、実行ファイル cargo-mutants だけが入っている（だから --strip-components は付けない）。
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/cargo-mutants"
+          # $GITHUB_PATH に書いたフォルダは、このあとの手順の PATH に入る。cargo は cargo-mutants を、cargo mutants として呼べる。
+          echo "$RUNNER_TEMP/cargo-mutants" >> "$GITHUB_PATH"
+      # PR の base との差分を作る。base...HEAD（3 つの点）は、base と head の共通の祖先から head までの差（PR が変えた分だけ）。-- '*.rs' は、Rust のファイルだけに絞る。> は、出力をファイルに書く。
+      # base のブランチ名は、シェルに直接書かず、環境変数に入れて渡す（ブランチ名の記号が、命令として動かないように）。origin/ は、取り出した元のリポジトリ。
+      # id: は、あとの手順が steps.diff.outputs で、この手順の出力を読むための名前。$GITHUB_OUTPUT に「名前=値」を書くと、出力になる。差分が空でないときだけ changed=true を書く（空のときは、画面のビルドを飛ばすため）。
+      - name: 変えた Rust の差分を作る
+        id: diff
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git diff "origin/${BASE_REF}...HEAD" -- '*.rs' > "$RUNNER_TEMP/mutants.diff"
+          if [ -s "$RUNNER_TEMP/mutants.diff" ]; then
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      # 変異を入れる前の cargo test は、web/dist（画面のビルド結果）を埋め込んだバイナリを前提にしている（serve の E2E が、ルートの HTML を確かめる）。なので、Rust の差分があるときだけ、e2e ジョブと同じ手順で画面を作る。
+      # if: steps.diff.outputs.changed == 'true' は、上の手順が changed=true を書いたときだけ流す条件。npm ci の --ignore-scripts は、ライブラリの install スクリプトを動かさない。
+      - name: web のライブラリを入れる
+        if: steps.diff.outputs.changed == 'true'
+        working-directory: web
+        run: npm ci --ignore-scripts
+      - name: 画面を作る
+        if: steps.diff.outputs.changed == 'true'
+        working-directory: web
+        run: npm run build
+      # 差分が空（Rust を変えていない PR）のときは、cargo-mutants を流さず、skip と書いて終える。if [ ! -s ファイル ] は、ファイルが空か無いとき真。fi は if の終わり。exit 0 は、成功で終える。
+      # cargo mutants の終了コード: 0=全部捕まえた、2=生き残りあり、3=時間切れ、4=変異の前のテストが失敗、1・5・6・70=実行できず。どれも || code=$? で受けて、手順を失敗にしない（$? は、直前のコマンドの終了コード）。
+      # --in-diff は、差分に出てくる行の変異だけを試す。--output は mutants.out を作る親のフォルダ。--cargo-arg=--locked は、Cargo.lock を書き換えない。--no-shuffle は、順番を毎回そろえる。
+      # --in-place は、ソースのコピーを作らず、この checkout の中で動かす（元に戻しながら 1 つずつ試す）。コピーは .gitignore のファイル（web/dist）を持っていかず、基準のテストが落ちるため。CI の checkout は使い捨てなので、書き換えてよい。
+      # --in-place は、ソースを書き換えながら試すので、40 分で打ち切られると、書き換えたソースが元に戻らないことがある。このジョブの checkout は使い捨てで、あとの手順は、サマリの表を作るのと、成果物を上げるだけ（ソースは読まない）なので、実害は無い。
+      # この手順だけ 40 分で打ち切る（ジョブは 50 分）。止まっても、状態のファイルが無いので、次のサマリの手順が「途中で止まった」と書く。ここまでの結果は、txt に追記されているので、サマリに載る。
+      - name: 変異テストを流す
+        timeout-minutes: 40
+        run: |
+          if [ ! -s "$RUNNER_TEMP/mutants.diff" ]; then
+              echo skip > "$RUNNER_TEMP/mutants-status"
+              exit 0
+          fi
+          code=0
+          cargo mutants --in-diff "$RUNNER_TEMP/mutants.diff" --output "$RUNNER_TEMP/mutants" --cargo-arg=--locked --no-shuffle --in-place || code=$?
+          echo "$code" > "$RUNNER_TEMP/mutants-status"
+      # if: always() は、前の手順が失敗しても止まっても、この手順を流す。状態のファイルが無ければ unknown を渡す（cat の失敗を 2>/dev/null で隠し、|| echo unknown で代わりの値にする）。>> は、出力をファイルの終わりに足す（$GITHUB_STEP_SUMMARY は、ジョブのサマリの画面になるファイル）。
+      - name: 変異テストの結果をまとめる
+        if: always()
+        run: node web/scripts/mutants-report/run.mts "$RUNNER_TEMP/mutants/mutants.out" "$(cat "$RUNNER_TEMP/mutants-status" 2>/dev/null || echo unknown)" >> "$GITHUB_STEP_SUMMARY"
+      # 元の結果（missed.txt や各変異のログ）を、成果物に残す。upload-artifact は、check ジョブと同じ版（SHA 固定）。name は成果物の名前、path は入れる場所、if-no-files-found: ignore は、ファイルが無くても失敗にしない、retention-days は、残す日数。
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: mutants-out
+          path: ${{ runner.temp }}/mutants/mutants.out
+          if-no-files-found: ignore
+          retention-days: 7
