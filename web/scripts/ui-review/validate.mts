@@ -6,6 +6,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CaptureError } from './checklist.mts';
 import type { Report, ReportStory } from './report.mts';
+// import { 名前 } from '場所' は、ほかのファイルが export した名前を読み込む。撮影と同じ決まり（story-id.mts）を読む。
 import { IMAGE_RE, STORY_ID_MAX, STORY_ID_RE } from './story-id.mts';
 
 // 大きさの上限。reportBytes は report.json、stories は見本の数、imageBytes は画像 1 枚、totalBytes は画像の合計（バイト）。

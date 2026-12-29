@@ -71,14 +71,17 @@ describe('撮影が付けた名前を、検査が読み戻す', () => {
             const dir = mkdtempSync(join(tmpdir(), 'paint-ui-validate-'));
             made.push(dir);
             mkdirSync(join(dir, 'images'));
+            // as const は、並びを「この 3 つの文字だけ」の型として読ませる（imageFile の kind の型に合わせる）。
             const kinds = ['base', 'head', 'diff'] as const;
             kinds.forEach((kind) => writeFileSync(join(dir, imageFile(id, kind)), JPEG));
+            // { base: ..., head: ..., diff: ... } は、名前と値の組を持つ値（オブジェクト）。story({ id, ...files }) の ... は、中身を並べて広げる。
             const files = { base: imageFile(id, 'base'), head: imageFile(id, 'head'), diff: imageFile(id, 'diff') };
             const report = { baseSha: null, headSha: null, stories: [story({ id, ...files })], errors: [] };
             writeFileSync(join(dir, 'report.json'), JSON.stringify(report));
 
             const checked = await validateCapture(dir);
 
+            // toBeNull は、null であること（使えない理由が無い）。toEqual は、中身が同じこと。
             expect(storyIdProblem(id)).toBeNull();
             expect(checked.stories.map((item) => item.id)).toEqual([id]);
         },
