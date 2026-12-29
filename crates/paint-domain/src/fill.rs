@@ -12,6 +12,7 @@ use crate::region::Mask;
 pub type Rgba = [u8; 4];
 
 /// 線形の色（赤・緑・青。straight で、透明度は掛けない）と、透明度（0.0〜1.0）の組。
+// type は別名（Rgba と同じ）。(A, B) は、型の違う値を 1 つにした組（タプル。Point と同じ）。1 つ目は f32 が 3 つの配列、2 つ目は f64。
 pub type LinearPaint = ([f32; 3], f64);
 
 // 色の書き方の誤り。BadDigit は 16 進の数字でない文字、BadLength は桁の数が 6 でも 8 でもない、NoHash は先頭に # が無い。
@@ -80,13 +81,17 @@ pub fn composite(
     source: impl Fn(u32, u32) -> Option<Rgba>,
 ) -> Result<Image, ImageError> {
     // 8bit の色を、線形の色と透明度（0.0〜1.0）にして、composite_linear に渡す。線形の値の表は、composite_linear が 1 回だけ作ったものを受け取る（powf を何度も呼ばない）。
+    // |x, y, table| { ... } は、3 つの引数を取るクロージャ（説明済み）。composite_linear が、画素ごとに呼ぶ。外の変数 source を借りて使える。
     composite_linear(image, mask, |x, y, table| {
+        // Option の map は、Some のときだけクロージャで中身を変え、None はそのまま None にする（説明済み）。ここでは 8bit の色を、（線形の色, 透明度）の組にする。
         source(x, y).map(|color| {
+            // 赤・緑・青を、table から引いた線形の値にする。usize::from(u8) は、番号に使える整数に広げる（失敗しない）。透明度は色ではなく、別に返す。
             let paint = [
                 table[usize::from(color[0])],
                 table[usize::from(color[1])],
                 table[usize::from(color[2])],
             ];
+            // (a, b) は組。; が無い最後の式なので、このクロージャの値（Some の中身）になる。f64::from(u8) は広げる変換で、255 で割って 0.0〜1.0 の透明度にする。
             (paint, f64::from(color[3]) / 255.0)
         })
     })
@@ -99,6 +104,7 @@ pub fn composite_linear(
     image: &Image,
     mask: &Mask,
     // 引数は (x, y, 線形の値の表)。戻り値の Some は、重ねる線形の色と透明度。None は重ねない。表は、0〜255 の sRGB を線形にした値で、色を線形にするときに使える。
+    // impl Fn(...) -> ... は、composite の source と同じ書き方（説明済み）。引数が 3 つになり、&[f32; 256] は、長さ 256 の配列を借りる型。戻り値の型に、別名 LinearPaint を使っている。
     source: impl Fn(u32, u32, &[f32; 256]) -> Option<LinearPaint>,
 ) -> Result<Image, ImageError> {
     // 0〜255 の線形の値の表を 1 回だけ作り、画素ごとに引く。下の画素を線形にする blend と、source に渡す。
@@ -116,6 +122,7 @@ pub fn composite_linear(
         for y in bounds.y..bottom {
             for x in bounds.x..right {
                 // 重ねる色が無い画素は触れない。
+                // Some((paint, alpha)) は、Some の中の組を、paint と alpha の 2 つの名前に分けて取り出す（if let の中でも、組を分けられる）。&table は、表を借りて渡す。
                 if let Some((paint, alpha)) = source(x, y, &table) {
                     // 重ねる強さ = マスクの値 × 色の透明度。f64 で掛けてから、as f32 で f32 に変える（合成は f32）。
                     let weight = (mask.get(x, y) * alpha) as f32;
