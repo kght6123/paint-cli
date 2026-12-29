@@ -26,6 +26,19 @@ const CHANNELS: [char; 4] = ['R', 'G', 'B', 'A'];
 const EXPECTED_FILE: &str = "expected.png";
 const INPUT_FILE: &str = "input.png";
 const OPS_FILE: &str = "ops.ndjson";
+// 落ちたときに書き出す絵と説明のファイル名。出力（actual.png）は、run_case が書く out.png のコピー。
+const ACTUAL_FILE: &str = "actual.png";
+const DIFF_FILE: &str = "diff.png";
+const PROBLEM_FILE: &str = "problem.txt";
+const OUTPUT_FILE: &str = "out.png";
+
+// 差分の絵の色。差のある画素は赤、差の無い画素は薄い灰色。
+const DIFF_COLOR: [u8; 4] = [255, 0, 0, 255];
+const SAME_COLOR: [u8; 4] = [230, 230, 230, 255];
+
+// 落ちたときの絵を書き出す場所を決める環境変数（CI が決める）。無ければ何も書かない。
+// DIFF_COLOR と SAME_COLOR（上）の [u8; 4] は、u8 が4つの配列。1画素の R・G・B・A。
+const REPORT_DIR_ENV: &str = "PAINT_GOLDEN_REPORT_DIR";
 
 // 画素を並べた絵。pixels は1画素4バイトの RGBA（straight alpha、8bit）。
 // struct は、いくつかの値を1つにまとめる型。ここでは幅・高さ・画素の並び。
@@ -111,6 +124,19 @@ impl fmt::Display for Problem {
                 "{name}: ±{TOLERANCE} を超える違いが {count} チャンネルあります（最大 {max}、最初は x={} y={} の {}）",
                 first.0, first.1, first.2
             ),
+        }
+    }
+}
+
+impl Problem {
+    // どの見本の食い違いか（見本のフォルダの名前）。
+    // -> &str は、借り物の文字を返す（&self から借りているので、Problem が生きている間だけ使える）。
+    fn name(&self) -> &str {
+        match self {
+            // | は、2つの形をまとめて、同じ処理にする書き方（or パターン）。どちらも name を取り出すので、1つの腕で書ける。
+            Problem::OnlyExpected(name) | Problem::OnlyActual(name) => name,
+            // { name, .. } の .. は、「残りの項目は使わない」。
+            Problem::SizeDiffers { name, .. } | Problem::PixelsDiffer { name, .. } => name,
         }
     }
 }
@@ -300,7 +326,7 @@ fn run_case(case: &Path, work: &Path) -> Result<Image, String> {
     let input = case.join(INPUT_FILE);
     let ops = case.join(OPS_FILE);
     // Path::new は、文字から Path を作る（コピーせず、借りる）。
-    let out = Path::new("out.png");
+    let out = Path::new(OUTPUT_FILE);
 
     // paint init --from <入力> と同じ。? で、失敗ならここで Err を返して止める。&[...] は、並びを借りる。
     run_paint(work, &[Path::new("init"), Path::new("--from"), &input])?;
@@ -360,6 +386,89 @@ fn describe(problems: &[Problem]) -> String {
         .collect::<Vec<_>>()
         // join は、文字の並びを、間に文字をはさんでつなぐ。\n は改行。
         .join("\n")
+}
+
+// 見本と出力の差の絵。許す幅（TOLERANCE）を超えるチャンネルのある画素は赤、それ以外は薄い灰色。大きさが違えば比べられないので None。
+fn diff_image(expected: &Image, actual: &Image) -> Option<Image> {
+    // 幅と高さの組どうしを比べる（compare_images と同じ）。
+    let same_size = (expected.width, expected.height) == (actual.width, actual.height);
+    // 大きさが違えば、画素が対応しないので、差分の絵は作れない。None を返して抜ける。
+    if !same_size {
+        return None;
+    }
+    // as_chunks::<4>() は、並びを4個ずつの配列（1画素 = R・G・B・A）に区切る。.0 は、区切った配列の並び（端数は .1）。
+    let pixels = expected
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(actual.pixels.as_chunks::<4>().0)
+        // flat_map は、1つずつ並び（ここでは4バイトの配列）に変えて、全部を1本の並びにつなぐ。(want, got) は、見本の画素と出力の画素の組。
+        .flat_map(|(want, got)| {
+            // any(条件) は、1つでも条件に合えば true。1チャンネルでも許す幅を超えれば、その画素は「違う」。*b は、借りている値の中身。
+            let differs = want
+                .iter()
+                .zip(got)
+                .any(|(a, b)| a.abs_diff(*b) > TOLERANCE);
+            // if ... { 値 } else { 値 } は、値を返す式。違えば赤、同じなら灰色の4バイト。
+            if differs { DIFF_COLOR } else { SAME_COLOR }
+        })
+        // collect() は、並びを集める。pixels の型は、下の Image の項目（Vec<u8>）から決まる。
+        .collect();
+
+    // Some(値) は「ある」。
+    Some(Image {
+        width: expected.width,
+        height: expected.height,
+        pixels,
+    })
+}
+
+// from があれば to へコピーする。無ければ何もしない。
+fn copy_if_exists(from: &Path, to: &Path) -> Result<(), String> {
+    // is_file() は、ファイルがあるか。
+    if from.is_file() {
+        // fs::copy は、ファイルをコピーする（中身は同じ）。map_err と ? は、失敗を説明の文にして、その場で返す書き方（read_png と同じ）。
+        fs::copy(from, to).map_err(|error| format!("{} を写せません: {error}", from.display()))?;
+    }
+    // Ok(()) は「成功で、返す値は無い」。
+    Ok(())
+}
+
+// 落ちた見本ごとに、out/<名前>/ へ、見本（expected.png）・出力（actual.png）・差分（diff.png）・説明（problem.txt）を書く。
+// 有るものだけ書く（片方しか無い名前、大きさが違う名前は、差分を書かない）。食い違いが無ければ、out も作らない。
+fn save_failures(
+    problems: &[Problem],
+    golden: &Path,
+    work: &Path,
+    out: &Path,
+) -> Result<(), String> {
+    // for 名前 in 並び は、1つずつ取り出して繰り返す。problems は &[Problem]（借りた並び）なので、problem も借り物（&Problem）。食い違いが無ければ、1回も回らず、out は作られない。
+    for problem in problems {
+        // 見本のフォルダの名前。見本（golden/名前/expected.png）と、出力（work/名前/out.png。run_case が書いたもの）の場所と、書き出す先（out/名前）。
+        let name = problem.name();
+        let expected = golden.join(name).join(EXPECTED_FILE);
+        let actual = work.join(name).join(OUTPUT_FILE);
+        let dir = out.join(name);
+        // create_dir_all は、途中のフォルダも含めて作る（あっても失敗にしない）。
+        fs::create_dir_all(&dir)
+            .map_err(|error| format!("{} を作れません: {error}", dir.display()))?;
+        // fs::write(場所, 中身) は、ファイルに書く。to_string() は、Display で作った説明の文（describe と同じ文）。
+        fs::write(dir.join(PROBLEM_FILE), problem.to_string())
+            .map_err(|error| format!("{} を書けません: {error}", dir.display()))?;
+        // 見本と出力は、有れば、そのままコピーする。
+        copy_if_exists(&expected, &dir.join(EXPECTED_FILE))?;
+        copy_if_exists(&actual, &dir.join(ACTUAL_FILE))?;
+        // && は「かつ」。両方あるときだけ、差分の絵を作る。大きさが違えば diff_image が None なので、何も書かない。
+        if expected.is_file() && actual.is_file() {
+            let diff = diff_image(&read_png(&expected)?, &read_png(&actual)?);
+            // if let Some(image) = 値 は、Some のときだけ中身を取り出して実行する。
+            if let Some(image) = diff {
+                write_png(&dir.join(DIFF_FILE), &image);
+            }
+        }
+    }
+    Ok(())
 }
 
 // 全チャンネルが同じ値の絵（比べるテスト用）。
@@ -755,6 +864,111 @@ fn 写し貼りの見本はずらした先の画素を持ってきて外は元�
 }
 
 #[test]
+fn 差分の絵は差のある画素だけ赤で_残りは灰色になる() {
+    let expected = flat(3, 2, [100, 100, 100, 255]);
+    // 4番目の画素（x=0, y=1）の R だけ 2 ずらす（許す幅 ±1 を超える）。5番目は 1 だけずらす（許す幅の中）。
+    let actual = nudged(&nudged(&expected, 3, 0, 2), 4, 1, 1);
+
+    let diff = diff_image(&expected, &actual);
+
+    // unwrap_or_else(|| ...) は、None のときだけ、クロージャ（引数の無い無名関数）を動かす。panic! で、説明つきでテストを落とす。
+    let diff = diff.unwrap_or_else(|| panic!("同じ大きさなので作れるはず"));
+    assert_eq!((diff.width, diff.height), (3, 2));
+    // 4バイト（1画素）ごとに分けた並び。chunks(4) は、4個ずつに区切る。
+    // &[u8] は、u8 の並びの借り物（スライス）。chunks(4) は、4個ずつに区切る。
+    let pixels: Vec<&[u8]> = diff.pixels.chunks(4).collect();
+    assert_eq!(pixels[3], [255, 0, 0, 255]);
+    assert_eq!(pixels[4], [230, 230, 230, 255]);
+    assert_eq!(
+        pixels
+            .iter()
+            // filter の引数は借りた値への借りなので、* を重ねて中身を取り出し、配列と == で比べる。count() は、条件に合った数。
+            .filter(|pixel| ***pixel == [255, 0, 0, 255])
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn 大きさが違う2枚からは差分の絵を作らない() {
+    let small = flat(2, 2, [0, 0, 0, 255]);
+    let large = flat(3, 2, [0, 0, 0, 255]);
+
+    assert!(diff_image(&small, &large).is_none());
+}
+
+#[test]
+fn 落ちた見本は名前のフォルダに見本と出力と差分と説明を書く() {
+    let temp = TempDir::new("save");
+    let golden = temp.path.join("golden");
+    let work = temp.path.join("work");
+    let out = temp.path.join("out");
+    write_case(&golden, "far", Some(&flat(2, 2, [253, 0, 0, 255])), true);
+    let problems = check_golden(&golden, &work).unwrap_or_default();
+
+    let saved = save_failures(&problems, &golden, &work, &out);
+
+    // Ok(()) は「成功で、値は無い」。Result どうしも assert_eq! で比べられる。
+    assert_eq!(saved, Ok(()));
+    let dir = out.join("far");
+    // Result の map は、Ok のときだけ中の値を変える（Err はそのまま）。ここでは、読んだ絵の最初のバイト（R）を取り出す。
+    assert_eq!(
+        read_png(&dir.join("expected.png")).map(|image| image.pixels[0]),
+        Ok(253)
+    );
+    assert_eq!(
+        read_png(&dir.join("actual.png")).map(|image| image.pixels[0]),
+        Ok(255)
+    );
+    // 全 4 画素が R で 2 違うので、差分の絵は全部赤。repeat(4) は、[255, 0, 0, 255] を4回つなげた並び。
+    assert_eq!(
+        read_png(&dir.join("diff.png")).map(|image| image.pixels),
+        Ok([255, 0, 0, 255].repeat(4))
+    );
+    assert!(
+        fs::read_to_string(dir.join("problem.txt"))
+            .unwrap_or_default()
+            .contains("far")
+    );
+}
+
+#[test]
+fn 大きさが違う見本は差分の絵だけ無く_片方しか無い名前は有る方だけ書く() {
+    let temp = TempDir::new("partial");
+    let golden = temp.path.join("golden");
+    let work = temp.path.join("work");
+    let out = temp.path.join("out");
+    write_case(&golden, "size", Some(&flat(3, 2, [255, 0, 0, 255])), true);
+    write_case(
+        &golden,
+        "no_ops",
+        Some(&flat(2, 2, [255, 0, 0, 255])),
+        false,
+    );
+    let problems = check_golden(&golden, &work).unwrap_or_default();
+
+    let saved = save_failures(&problems, &golden, &work, &out);
+
+    assert_eq!(saved, Ok(()));
+    assert!(out.join("size/expected.png").is_file() && out.join("size/actual.png").is_file());
+    assert!(!out.join("size/diff.png").exists());
+    assert!(out.join("no_ops/expected.png").is_file());
+    assert!(!out.join("no_ops/actual.png").exists());
+    assert!(out.join("no_ops/problem.txt").is_file());
+}
+
+#[test]
+fn 食い違いが無ければ何も書かず_出力のフォルダも作らない() {
+    let temp = TempDir::new("nothing");
+    let out = temp.path.join("out");
+
+    let saved = save_failures(&[], &temp.path, &temp.path, &out);
+
+    assert_eq!(saved, Ok(()));
+    assert!(!out.exists());
+}
+
+#[test]
 fn 見本の絵は今の出力と各チャンネル1以内で一致する() {
     // CARGO_MANIFEST_DIR は、paint-cli の Cargo.toml があるフォルダ（cargo が入れる）。そこから ../../ で、リポジトリの一番上の tests/golden/ を指す。
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
@@ -768,6 +982,12 @@ fn 見本の絵は今の出力と各チャンネル1以内で一致する() {
     // 見本が0個のときは、通る。ただし、何も比べていないことが分かるよう、標準エラーに出す（cargo test は、落ちたときと --nocapture のときに見せる）。eprintln! は、標準エラーに1行出すマクロ。
     if found == 0 {
         eprintln!("見本が0個です（tests/golden/ に見本を置くと比べます）");
+    }
+    // 環境変数があれば、落ちた見本の絵を書き出す（CI が成果物にする）。食い違いが無ければ何も書かない。
+    // var_os(名前) は、環境変数の値を Option で返す（無ければ None）。Some(dir) のときだけ書き出す。Path::new(&dir) は、その値を場所として借りる。
+    if let Some(dir) = std::env::var_os(REPORT_DIR_ENV) {
+        save_failures(&problems, &golden, &temp.path, Path::new(&dir))
+            .unwrap_or_else(|message| panic!("落ちた絵を書き出せません: {message}"));
     }
     assert!(problems.is_empty(), "\n{}", describe(&problems));
 }

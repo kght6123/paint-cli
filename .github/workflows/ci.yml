@@ -50,6 +50,7 @@ jobs:
       - name: check.sh
         env:
           PAINT_REPORT_DIR: ${{ runner.temp }}/test-report
+          PAINT_GOLDEN_REPORT_DIR: ${{ runner.temp }}/golden-report
         run: ./check.sh
       # if: always() は、前の手順が失敗しても、この手順を流す（落ちたテストこそ見たいため）。
       # node は、結果を1ページにまとめ、まとめの表（Markdown）を標準出力に出す。>> は、出力をファイルの終わりに足す。$GITHUB_STEP_SUMMARY は、ジョブのサマリの画面になるファイル。
@@ -65,6 +66,20 @@ jobs:
         with:
           name: test-report
           path: ${{ runner.temp }}/test-report
+          if-no-files-found: ignore
+          retention-days: 7
+      # if: failure() は、前の手順のどれかが失敗したときだけ、この手順を流す（常に流す always() との違い）。
+      # ゴールデン画像が落ちたときだけ、見本・出力・差分の絵を1枚の HTML にまとめ、サマリに名前を足し、成果物 golden-report に残す。
+      # PAINT_GOLDEN_REPORT_DIR（上の check.sh の env:）は、落ちたときだけ cargo test（golden.rs）が絵を書く場所。落ちていなければフォルダが無く、何も足さない（ほかの理由で落ちたときも、フォルダが無ければ何も足さない）。
+      - name: ゴールデン画像の差分をまとめる
+        if: failure()
+        run: node web/scripts/golden-report/run.mts "$RUNNER_TEMP/golden-report" >> "$GITHUB_STEP_SUMMARY"
+      # 上の upload-artifact と同じ部品・同じ版（SHA 固定）。フォルダが無ければ、if-no-files-found: ignore で、何もしない。
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: golden-report
+          path: ${{ runner.temp }}/golden-report
           if-no-files-found: ignore
           retention-days: 7
 
