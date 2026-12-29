@@ -2,7 +2,7 @@
 // 色は 2〜16 色を start から end までに等間隔で並べ、間の色は OKLab で混ぜる。混ぜるときはアルファを掛けた値（premultiplied）で混ぜるので、透明へ薄れる塗りでも、間に別の色が出ない。
 // 塗り方（範囲のぼかし、アルファ、リニアでの合成）は fill と同じ（fill.rs の composite_linear）。全部同じ色なら、fill と同じ絵になる。
 
-use crate::color::{linear_table, srgb_to_linear_f64};
+use crate::color::srgb_to_linear_f64;
 use crate::fill::{LinearPaint, Rgba, composite_linear};
 use crate::image::{Image, ImageError};
 // pick.rs の OKLab の行列を使う。逆の行列は、ここで作る。
@@ -17,11 +17,12 @@ const MAX_COLORS: usize = 16;
 const FROM_OKLAB: [[f64; 3]; 3] = invert(TO_OKLAB);
 const FROM_LMS: [[f64; 3]; 3] = invert(TO_LMS);
 
-// 色の並べ方の誤り。BadColorCount は色の数が 2〜16 の外、SamePoints は start と end が同じ点、Image は結果の画像を作れなかった（内部の誤り）。
+// 色の並べ方の誤り。BadColorCount は色の数が 2〜16 の外、NotFinite は start か end の座標が有限の数でない（NaN・±inf）、SamePoints は start と end が同じ点、Image は結果の画像を作れなかった（内部の誤り）。
 #[derive(Debug, Eq, PartialEq)]
 pub enum GradientError {
     BadColorCount,
     Image(ImageError),
+    NotFinite,
     SamePoints,
 }
 
@@ -97,7 +98,7 @@ impl Axis {
 /// `Shape::Linear` は `start` から `end` への向きに変わり、その手前と先は端の色。`Shape::Radial` は `start` を中心、`end` までの距離を半径とする円で、外は最後の色。
 /// 間の色は、OKLab にアルファを掛けた値で混ぜる。全部同じ色なら、`fill_image` と同じ絵になる。マスクが 0 の画素は、バイトを 1 つも変えない。
 /// # Errors
-/// 色の数が 2〜16 の外のとき、`start` と `end` が同じ点のとき、画像を作れないとき。
+/// 色の数が 2〜16 の外のとき、`start` か `end` の座標が有限の数でないとき、`start` と `end` が同じ点のとき、画像を作れないとき。
 pub fn gradient_image(
     image: &Image,
     mask: &Mask,
@@ -109,15 +110,20 @@ pub fn gradient_image(
     if !(MIN_COLORS..=MAX_COLORS).contains(&colors.len()) {
         return Err(GradientError::BadColorCount);
     }
+    if ![start.0, start.1, end.0, end.1]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(GradientError::NotFinite);
+    }
     if start == end {
         return Err(GradientError::SamePoints);
     }
-    let table = linear_table();
     let stops: Vec<Stop> = colors.iter().map(|color| Stop::new(*color)).collect();
     let axis = Axis::new(shape, start, end);
 
-    composite_linear(image, mask, |x, y| {
-        Some(color_at(&stops, axis.position(x, y), &table))
+    composite_linear(image, mask, |x, y, table| {
+        Some(color_at(&stops, axis.position(x, y), table))
     })
     .map_err(GradientError::Image)
 }
@@ -201,9 +207,9 @@ fn mix(from: &Stop, to: &Stop, ratio: f64) -> LinearPaint {
 #[cfg(test)]
 mod tests {
     use super::{
-        GradientError, Shape, Stop, color_at, gradient_image, linear_table, linear_to_oklab,
-        oklab_to_linear,
+        GradientError, Shape, Stop, color_at, gradient_image, linear_to_oklab, oklab_to_linear,
     };
+    use crate::color::linear_table;
     use crate::fill::{Rgba, fill_image};
     use crate::image::Image;
     use crate::region::{Mask, Point, region_mask};
@@ -282,7 +288,7 @@ mod tests {
         let image = patterned(30, 20);
         let mask = square(4.0, 3.0, 25.5, 16.5, 2.0, 30, 20);
 
-        for color in [[10, 200, 30, 255], [250, 10, 10, 200], [3, 4, 5, 0]] {
+        for color in [[10, 200, 30, 255], [250, 10, 10, 200], [40, 90, 200, 128]] {
             let expected = fill_image(&image, &mask, color).expect("塗れる");
             for shape in [Shape::Linear, Shape::Radial] {
                 let painted = gradient_image(
@@ -323,6 +329,20 @@ mod tests {
         )
         .expect("塗れる");
         assert_eq!(pixel(&painted, 1, 0), [140, 83, 162, 255]);
+    }
+
+    #[test]
+    fn 半透明と不透明の間の色は割って戻した色とアルファが手計算と合う() {
+        // 赤（アルファ 128）と青（アルファ 255）の真ん中。OKLab にアルファを掛けた値を平均し、アルファ 0.75098039 で割る。
+        // 割って戻した OKLab は (0.51081406, 0.05354032, -0.16535601)。線形 sRGB は (0.13086712, 0.07568795, 0.53924584)。
+        let stops = [Stop::new([255, 0, 0, 128]), Stop::new(BLUE)];
+        let (paint, alpha) = color_at(&stops, 0.5, &linear_table());
+        let expected = [0.130_867_12, 0.075_687_95, 0.539_245_84];
+
+        for (value, want) in paint.iter().zip(expected) {
+            assert!((f64::from(*value) - want).abs() < 1e-5, "{paint:?}");
+        }
+        assert!((alpha - 0.750_980_39).abs() < 1e-7, "{alpha}");
     }
 
     #[test]
@@ -403,6 +423,27 @@ mod tests {
         );
 
         assert_eq!(result, Err(GradientError::SamePoints));
+    }
+
+    #[test]
+    fn start_か_end_が有限の数でなければ誤りになる() {
+        for (start, end) in [
+            ((f64::NAN, 0.0), (3.0, 3.0)),
+            ((0.0, 0.0), (3.0, f64::INFINITY)),
+            ((0.0, f64::NEG_INFINITY), (3.0, 3.0)),
+            ((f64::NAN, 0.0), (f64::NAN, 0.0)),
+        ] {
+            let result = gradient_image(
+                &blank(4, 4),
+                &whole(4, 4),
+                &[RED, BLUE],
+                Shape::Radial,
+                start,
+                end,
+            );
+
+            assert_eq!(result, Err(GradientError::NotFinite), "{start:?} {end:?}");
+        }
     }
 
     #[test]

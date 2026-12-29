@@ -79,11 +79,8 @@ pub fn composite(
     // Fn は、何度呼んでも状態を変えない関数の約束。引数は (x, y)、戻り値は Option<Rgba>（Some は重ねる色、None は重ねない）。
     source: impl Fn(u32, u32) -> Option<Rgba>,
 ) -> Result<Image, ImageError> {
-    // 0〜255 の線形の値の表を 1 回だけ作り、画素ごとに引く（powf を何度も呼ばない）。
-    let table = linear_table();
-
-    // 8bit の色を、線形の色と透明度（0.0〜1.0）にして、composite_linear に渡す。
-    composite_linear(image, mask, |x, y| {
+    // 8bit の色を、線形の色と透明度（0.0〜1.0）にして、composite_linear に渡す。線形の値の表は、composite_linear が 1 回だけ作ったものを受け取る（powf を何度も呼ばない）。
+    composite_linear(image, mask, |x, y, table| {
         source(x, y).map(|color| {
             let paint = [
                 table[usize::from(color[0])],
@@ -101,10 +98,10 @@ pub fn composite(
 pub fn composite_linear(
     image: &Image,
     mask: &Mask,
-    // 戻り値の Some は、重ねる線形の色と透明度。None は重ねない。
-    source: impl Fn(u32, u32) -> Option<LinearPaint>,
+    // 引数は (x, y, 線形の値の表)。戻り値の Some は、重ねる線形の色と透明度。None は重ねない。表は、0〜255 の sRGB を線形にした値で、色を線形にするときに使える。
+    source: impl Fn(u32, u32, &[f32; 256]) -> Option<LinearPaint>,
 ) -> Result<Image, ImageError> {
-    // 下の画素を線形にするための表（blend が引く）。
+    // 0〜255 の線形の値の表を 1 回だけ作り、画素ごとに引く。下の画素を線形にする blend と、source に渡す。
     let table = linear_table();
     let width = image.width();
     // to_vec() は、借りたスライスの複製（持ち主のある Vec）。mut は、あとで書き換える印。元の画像は変えない。
@@ -119,7 +116,7 @@ pub fn composite_linear(
         for y in bounds.y..bottom {
             for x in bounds.x..right {
                 // 重ねる色が無い画素は触れない。
-                if let Some((paint, alpha)) = source(x, y) {
+                if let Some((paint, alpha)) = source(x, y, &table) {
                     // 重ねる強さ = マスクの値 × 色の透明度。f64 で掛けてから、as f32 で f32 に変える（合成は f32）。
                     let weight = (mask.get(x, y) * alpha) as f32;
                     // 強さが 0 の画素（範囲の外・ぼかしの外・色が透明）は、バイトに触れない。
