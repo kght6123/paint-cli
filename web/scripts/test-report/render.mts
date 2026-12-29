@@ -5,7 +5,8 @@ import { escapeXml } from './junit.mts';
 import type { TestCase } from './junit.mts';
 
 // 表の題名と、その中のテストの並び。
-export type Group = { title: string; cases: TestCase[] };
+// problem は、結果を読めなかったときの理由（あってもなくてもよい項目）。
+export type Group = { title: string; cases: TestCase[]; problem?: string };
 
 // 成功・失敗・飛ばしの数。export の無い type は、このファイルの中だけで使える。
 type Counts = { passed: number; failed: number; skipped: number };
@@ -34,6 +35,23 @@ function cell(text: string): string {
     return text.replaceAll('|', '\\|').replaceAll('\n', ' ');
 }
 
+// 文の中でいちばん長い ` の並びの長さ。match(/`+/g) は、` が続く所を全部取り出す。
+function longestRun(text: string): number {
+    return Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+}
+
+// 文を囲む ` の並び。中の ` の並びより 1 つ長くして、囲みが途中で閉じないようにする（最低 min 個）。repeat(n) は、n 回くり返した文。
+function ticks(text: string, min: number): string {
+    return '`'.repeat(Math.max(min, longestRun(text) + 1));
+}
+
+// 1 行の中のコード（`...`）にする。中身が ` で始まる・終わるときは、空白を足す（Markdown の決まり）。
+function inlineCode(text: string): string {
+    const mark = ticks(text, 1);
+    const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+    return `${mark}${pad}${text}${pad}${mark}`;
+}
+
 // Markdown にする。戻り値の1つの文が、そのままジョブのサマリに足せる。
 export function renderMarkdown(groups: Group[]): string {
     // map は、並びの 1 つずつを別の値（ここでは表の 1 行）に変える。${ } は、テンプレート文字列に値を入れる。
@@ -47,17 +65,23 @@ export function renderMarkdown(groups: Group[]): string {
     );
     // [a, b, ...rows] は、並びの途中に、別の並び rows の中身を展開して入れる。
     const lines = ['## テスト結果', '', '| 種類 | 成功 | 失敗 | 飛ばし |', '| --- | ---: | ---: | ---: |', ...rows];
+    // 読めなかった種類は、成功の数が 0 に見えて安心させないよう、理由つきで書く。
+    groups.forEach((group) => {
+        if (group.problem) lines.push('', `⚠ ${group.title}: 結果を読めませんでした。${inlineCode(group.problem)}`);
+    });
     if (failed.length > 0) {
         lines.push('', `### 失敗したテスト（${failed.length} 件）`, '');
         // ({ group, item }) => は、引数のオブジェクトを、項目の名前でほどいて受け取る書き方（分割代入）。
-        // バッククォートの中の \` は、` という文字そのもの。replaceAll で、説明の改行ごとに字下げを足し、コードブロックの中に収める。
+        // 説明は、中に ``` があっても閉じないよう、それより長い ` の並びの枠で囲む。replaceAll で、説明の改行ごとに字下げを足し、リストの中に収める。
         failed.slice(0, FAILED_LIMIT).forEach(({ group, item }) => {
+            const message = cut(item.message);
+            const fence = ticks(message, 3);
             lines.push(
-                `- ${group}: \`${cell(item.name)}\``,
+                `- ${group}: ${inlineCode(cell(item.name))}`,
                 '',
-                '  ```',
-                `  ${cut(item.message).replaceAll('\n', '\n  ')}`,
-                '  ```',
+                `  ${fence}`,
+                `  ${message.replaceAll('\n', '\n  ')}`,
+                `  ${fence}`,
             );
         });
     }
@@ -80,8 +104,11 @@ export function renderHtml(groups: Group[]): string {
             (item) =>
                 `<tr class="${item.status}"><td>${escapeXml(item.suite)}</td><td>${escapeXml(item.name)}</td><td>${item.status}</td><td><pre>${escapeXml(cut(item.message))}</pre></td></tr>`,
         );
-        const open = group.cases.some((item) => item.status === 'failed') ? ' open' : '';
-        return `<details${open}><summary>${escapeXml(group.title)}（${group.cases.length} 件）</summary><table>${rows.join('')}</table></details>`;
+        const open = group.cases.some((item) => item.status === 'failed') || group.problem ? ' open' : '';
+        const problem = group.problem
+            ? `<p class="failed">結果を読めませんでした: ${escapeXml(group.problem)}</p>`
+            : '';
+        return `<details${open}><summary>${escapeXml(group.title)}（${group.cases.length} 件）</summary>${problem}<table>${rows.join('')}</table></details>`;
     });
     return `<!doctype html><html lang="ja"><meta charset="utf-8"><title>テスト結果</title><style>${STYLE}</style><h1>テスト結果</h1><table><tr><th>種類</th><th>成功</th><th>失敗</th><th>飛ばし</th></tr>${summary.join('')}</table>${details.join('')}</html>\n`;
 }
