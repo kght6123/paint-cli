@@ -1,7 +1,7 @@
 # DESIGN.md — Paint CLI / Web Preview（Pure Rust / ComfyUI非依存）
 
 - ステータス: Phase 1（PoC）確定設計（レビュー2回目＋追加確定事項＋リプレイの `--blobs`＋5クレートとReact＋監視の置き場所の反映）。5 章のコマンドは全部実装済み
-- 最終更新: 2026-12-29（`paint serve` の動きを 2・3・5・7 章に反映）
+- 最終更新: 2026-12-29（`paint serve` の動きを 2・3・5・7 章に、sRGB でない入力の警告を 4・5 章に反映）
 - 言語・基盤: Pure Rust（シングルバイナリ配布、ImageMagick / 外部Cライブラリ / ComfyUI 依存なし）。Web プレビューの画面だけ React + TypeScript + Tailwind CSS で書き、ビルド済みのファイルを埋め込む（Node は開発とビルドのときだけ）
 - 基本方針:
   - 既定のワンバイナリは AI推論非依存・ComfyUI完全排除。
@@ -71,7 +71,7 @@
 | 拡大縮小の計算 | リニア・premultiplied（`--place` / `view` 共通） | 結果を [0.0, 1.0] に収めて（clamp）から straight に戻す |
 | 描画マスク生成 | f64 の面積計算の自作（被覆率のみ） | 8bit の被覆率では 50% の境目が決められないため。8bit RGBA Pixmap を直接の最終色バッファにしない |
 | 演算と確定の丸め | 合成は f32 リニア、結果確定は sRGB 8bit | 各操作の結果は straight alpha の sRGB 8bit RGBA に丸めて確定する。`apply` の中でも 1 操作ごとに丸める。次の操作は確定した 8bit のみを入力にする |
-| 色調整・スポイト | OKLab（`pick` で取得） | 非 sRGB（Display P3 等）の入力は警告を出す（未実装） |
+| 色調整・スポイト | OKLab（`pick` で取得） | 非 sRGB（Display P3 等）の入力は警告を出す（色は変換しない。5 章） |
 | 数学・乱数 | libm 固定、乱数は ChaCha8 | 入力画像・外部PNGは `.paint/blobs/` へ複製し、再生はパスではなく BLAKE3 ハッシュで参照（空のディレクトリでは `--blobs` の場所から取り込む） |
 | リプレイ合格基準 | 同環境: 完全一致 / 別環境: ゴールデンテストの操作列で各ch ±1 以内 | `--region` 外（+半径 `ceil(3σ)` 外）のピクセル差分は 8bit 出力後 0 |
 
@@ -111,6 +111,10 @@
 | 5 | 入力ハッシュ不一致 |
 
 - エラーは JSON 形式で返す。
+- 警告: `init` と `patch --from external` は、入力の画像が sRGB と確認できないとき、成功したあとに `{"warning": {"kind": "non_srgb", "message": "..."}}` を 1 行、標準エラーに出す（`patch` は `--dry-run` でも出す）。色は変換せず、終了コードと標準出力も変えない。
+  - 見るもの: PNG は cICP → iCCP → sRGB → gAMA と cHRM の順、JPEG は ICC → EXIF の ColorSpace の順で、最初に見つかったもの。ICC は原色だけを見る。
+  - RGB でない ICC（グレーなど）、壊れた ICC、展開すると 16MiB を超える iCCP は、確認できないとして警告する。
+  - 何も書かれていない画像と、`apply` の再生では出さない。
 - `--dry-run`: 実ファイル（`project.json` / `log.ndjson`）を変更せず、推定 bbox と対象タイル数のみ返す。
 - `--expected-revision`: 任意の引数として残し、指定時に現在の `project.json` と一致しなければ終了コード 4 で弾く。
 - `checkpoint --dry-run` は何も書かず、新しい ID と、画像全体の bbox・タイル数を返す。
