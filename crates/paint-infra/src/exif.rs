@@ -11,7 +11,9 @@ const EXIF_HEADER: &[u8] = b"Exif\0\0";
 const ORIENTATION_TAG: u16 = 0x0112;
 
 // EXIF の ColorSpace の項目の場所。IFD0 の ExifIFD（0x8769）が指す先の IFD に、ColorSpace（0xA001）がある。
+// 0x8769 は ExifIFD への指し手のタグ番号（16 進数）。
 const EXIF_POINTER_TAG: u16 = 0x8769;
+// 0xA001 は ColorSpace のタグ番号。
 const COLOR_SPACE_TAG: u16 = 0xA001;
 
 // TIFF の中身（EXIF の印の後ろ）と、バイト順。
@@ -107,25 +109,35 @@ pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
 }
 
 /// JPEG の EXIF の ColorSpace（1 は sRGB、0xFFFF は未校正）。EXIF か項目が無い・読めないときは `None`（壊れた EXIF は `orientation` が断る）。
+// #[must_use] は、戻り値を捨てると警告が出る指示。Option<u16> は、値がある（Some）か、無い（None）か。
 #[must_use]
 pub fn color_space(jpeg: &[u8]) -> Option<u16> {
+    // exif_body は EXIF の区画の中身（TIFF）を返す。? は、None ならその場で None を返す。
     let body = exif_body(jpeg)?;
+    // バイト順の印。match の腕の b"II" は、2 バイトのバイト列と比べる形。_ は残り全部で、読めないので None を返す。
     let big = match body.get(..2)? {
         b"II" => false,
         b"MM" => true,
         _ => return None,
     };
     let tiff = Tiff { big, bytes: body };
+    // IFD0（最初の項目の並び）の場所は、4 バイト目の 4 バイト。usize::try_from(x).ok()? は、入りきらなければ None で抜ける。
     let ifd0 = usize::try_from(tiff.long(4)?).ok()?;
+    // IFD0 の中から ExifIFD への指し手（0x8769）の項目を探し、その値（8 バイト目の 4 バイト）が指す先の IFD に ColorSpace（0xA001）がある。
     let pointer = entry_of(&tiff, ifd0, EXIF_POINTER_TAG)?;
     let exif_ifd = usize::try_from(tiff.long(pointer + 8)?).ok()?;
     let entry = entry_of(&tiff, exif_ifd, COLOR_SPACE_TAG)?;
+    // 値は SHORT（2 バイト）で、項目の 8 バイト目に左づめで入る（どちらのバイト順でも同じ位置）。最後の式が戻り値。
     tiff.short(entry + 8)
 }
 
-// IFD（項目の数 2 バイト＋項目 12 バイトずつ）から、タグの合う項目の場所を探す。
+// IFD（項目の数 2 バイト＋項目 12 バイトずつ）から、タグの合う項目の場所を探す。見つからなければ None。
+// &Tiff は借りた Tiff（'_ は省略）。
 fn entry_of(tiff: &Tiff, ifd: usize, tag: u16) -> Option<usize> {
+    // usize::from(x) は、u16 を usize に広げる。短い値を読めなければ ? で None。
     let count = usize::from(tiff.short(ifd)?);
+    // (0..count) は 0 から count 未満の範囲。map で各番号を項目の場所に変え、find で、タグが合う最初のものを探す。
+    // |&entry| は、借りた値から中身を取り出す書き方。tiff.short(entry) == Some(tag) は、読めて、しかもタグが同じか。
     (0..count)
         .map(|index| ifd + 2 + index * 12)
         .find(|&entry| tiff.short(entry) == Some(tag))

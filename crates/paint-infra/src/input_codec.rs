@@ -7,6 +7,7 @@ use paint_usecase::{Image, MAX_BYTES};
 
 // JPEG は、SOI（FF D8）のあとに、次の区画の FF が続く。
 // &[u8] の定数。[0xFF, 0xD8, 0xFF] は 3 バイトの配列で、& で借りてスライスにしている。
+// pub(crate) は、同じクレートの中（color_space.rs）だけに見せる印。
 pub(crate) const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF];
 // PNG の署名の 8 バイト。
 // b"..." はバイト列。\x89 は 16 進で書いたバイト、\r \n は改行のバイト。

@@ -1,46 +1,71 @@
 // 入力画像（PNG・JPEG）が sRGB と確認できるかを調べる（DESIGN §4「非 sRGB の入力は警告を出す」）。色は変換しない。確認できないときの理由だけを返す。
+// 警告にするかどうかの表（上から順に見て、最初に当てはまった行で決める）:
+//   PNG  cICP あり: 原色 1 かつ 伝達特性 13 なら黙る、それ以外は警告
+//        iCCP あり: RGB で原色が sRGB と合えば黙る、それ以外は警告
+//        sRGB あり: 黙る
+//        gAMA / cHRM あり: 両方あって sRGB の値なら黙る、片方だけ・値が違うは警告
+//        何も無い: 黙る（非 sRGB の証拠が無いので、Web の慣習どおり sRGB として扱う）
+//   JPEG ICC（APP2）あり: PNG の iCCP と同じ
+//        EXIF ColorSpace が 1 なら黙る、0xFFFF（未校正）とほかの値は警告
+//        何も無い: 黙る
+//   PNG でも JPEG でもない・読めない PNG: 黙る（読む側がエラーにする）
+// use は、ほかのファイルの名前を使えるようにする（exif.rs の color_space は、EXIF の ColorSpace を読む関数）。
 use crate::exif::color_space;
+// input_codec.rs の PNG と JPEG の先頭の印（pub(crate) は、同じクレートの中だけに見せる印）。
 use crate::input_codec::{JPEG_MAGIC, PNG_MAGIC};
+// png は外のクレート。Decoder は PNG の見出しと付属情報（チャンク）を読む部品。
 use png::Decoder;
+// Cursor は、メモリ上のバイト列を「ファイルのように」読めるようにする。
 use std::io::Cursor;
 
+// const は、ずっと変わらない値。usize は、並びの場所や長さを表す整数。
 // ICC プロファイルの見出しは 128 バイト。色空間（RGB など）は 16〜20 バイト目、タグの表は 128 バイト目から（数が 4 バイト、1 つ 12 バイト）。
 const ICC_HEADER_LEN: usize = 128;
+// [(&[u8; 4], [f64; 3]); 3] は「(4 バイトの名前, 3 つの小数) の組が 3 つ」の配列。b"rXYZ" は、4 バイトの文字（バイト列）。
 // 原色のタグ（赤・緑・青）と、sRGB の値（D50 に合わせた XYZ。ICC の sRGB プロファイルの値）。
 const SRGB_PRIMARIES: [(&[u8; 4], [f64; 3]); 3] = [
     (b"rXYZ", [0.4360, 0.2225, 0.0139]),
     (b"gXYZ", [0.3851, 0.7169, 0.0971]),
     (b"bXYZ", [0.1431, 0.0606, 0.7141]),
 ];
-// gAMA と cHRM の sRGB の値（PNG の規格が sRGB の代わりに書くと決めた値。白・赤・緑・青の x, y）。
+// f32 は 32 ビットの小数（png クレートが、この型で返す）。
+// gAMA の sRGB の値（PNG の規格が sRGB の代わりに書くと決めた値）。
 const SRGB_GAMMA: f32 = 0.45455;
+// cHRM の sRGB の値（白・赤・緑・青の x, y）。
 const SRGB_CHRM: [(f32, f32); 4] = [(0.3127, 0.3290), (0.64, 0.33), (0.30, 0.60), (0.15, 0.06)];
-// JPEG の ICC の区画（APP2）の先頭の印。
+// JPEG の ICC の区画（APP2）の先頭の印。\0 は値 0 のバイト。
 const ICC_SIGNATURE: &[u8] = b"ICC_PROFILE\0";
-// EXIF の ColorSpace: 1 は sRGB、0xFFFF は未校正（Adobe RGB などのことがある）。
+// EXIF の ColorSpace: 1 は sRGB、0xFFFF（16 進数。10 進で 65535）は未校正（Adobe RGB などのことがある）。
 const EXIF_SRGB: u16 = 1;
 const EXIF_UNCALIBRATED: u16 = 0xFFFF;
 
 /// 入力のバイト列が sRGB と確認できなければ、その理由を返す。確認できる・何も書かれていない・PNG でも JPEG でもないときは `None`。
 /// 何も書かれていない画像は、書かれた情報が無いだけで非 sRGB の証拠が無いので、警告しない（Web の慣習どおり sRGB として扱う）。
+// #[must_use] は、戻り値を使わずに捨てると警告が出る指示。Option<String> は、理由の文がある（Some）か、無い（None）か。
 #[must_use]
 pub fn non_srgb_reason(bytes: &[u8]) -> Option<String> {
+    // starts_with は、先頭が同じか。拡張子は見ない（input_codec.rs と同じ見分け方）。return は関数をここで終える。
     if bytes.starts_with(PNG_MAGIC) {
         return png_reason(bytes);
     }
     if bytes.starts_with(JPEG_MAGIC) {
         return jpeg_reason(bytes);
     }
+    // どちらでもなければ、調べない（読む側が入力の誤りにする）。
     None
 }
 
 // PNG の規格の優先順（cICP → iCCP → sRGB → gAMA と cHRM）で、最初に見つかったものだけで決める。読めない PNG は、画素を読む側が断るので、ここでは黙る。
 fn png_reason(bytes: &[u8]) -> Option<String> {
+    // read_info は、見出しから最初の画素の前までのチャンクを読む。? は、Err（.ok() で None にしたもの）ならその場で None を返す。
     let reader = Decoder::new(Cursor::new(bytes)).read_info().ok()?;
+    // info は、読んだ付属情報。借りて使う。
     let info = reader.info();
+    // if let Some(code) = 値 は、値があるときだけ中身を code に取り出して実行する。cICP は、原色と伝達特性の番号（ITU-T H.273）。
     if let Some(code) = info.coding_independent_code_points {
-        // 原色 1 は BT.709（sRGB と同じ）、伝達特性 13 は sRGB。
+        // 原色 1 は BT.709（sRGB と同じ）、伝達特性 13 は sRGB。&& は「かつ」。
         let srgb = code.color_primaries == 1 && code.transfer_function == 13;
+        // (!srgb) は真偽をひっくり返す。bool.then(|| 値) は、true のときだけ Some(値)、false なら None。つまり sRGB でなければ理由を返す。
         return (!srgb).then(|| {
             format!(
                 "cICP の原色が {}・伝達特性が {} で、sRGB（原色 1・伝達特性 13）ではありません",
@@ -48,47 +73,62 @@ fn png_reason(bytes: &[u8]) -> Option<String> {
             )
         });
     }
+    // &info.icc_profile は、Option の中身を借りる。プロファイルがあれば、その判定をそのまま返す。
     if let Some(profile) = &info.icc_profile {
         return icc_reason(profile);
     }
+    // sRGB チャンクがあれば、sRGB と書いてあるので黙る。is_some() は、値があるか。
     if info.srgb.is_some() {
         return None;
     }
+    // match は、値の形で分ける。(a, b) は 2 つの値の組で、gAMA と cHRM を同時に見る。
     match (info.gama_chunk, info.chrm_chunk) {
+        // どちらも無ければ、何も書かれていないので黙る。
         (None, None) => None,
+        // `形 if 条件 =>` は、形が合って、さらに条件も真のときだけ当てはまる（マッチガード）。そろって sRGB の値なら黙る。
         (Some(gamma), Some(chrm)) if gamma_is_srgb(gamma.into_value()) && chrm_is_srgb(&chrm) => {
             None
         }
+        // _ は残り全部（片方だけ・値が違う）。
         _ => Some("gAMA と cHRM が、そろって sRGB の値であるとは確認できません".to_string()),
     }
 }
 
+// gAMA が sRGB の値（0.45455）に近いか。
 fn gamma_is_srgb(gamma: f32) -> bool {
     near(gamma, SRGB_GAMMA, 0.001)
 }
 
+// cHRM の 4 点（白・赤・緑・青）が、どれも sRGB の値に近いか。&png::SourceChromaticities は、png クレートの型を借りる。
 fn chrm_is_srgb(chrm: &png::SourceChromaticities) -> bool {
+    // 4 点を並びにする。
     let points = [chrm.white, chrm.red, chrm.green, chrm.blue];
+    // iter().zip(別の並び) は、2 つの並びを同じ位置どうしの組にする。all(|…| 条件) は、全部の組で条件が真か。|(point, want)| は、組を 2 つの名前にほどくクロージャ。
+    // point.0 と point.1 は、組の 1 つ目（x）と 2 つ目（y）。into_value() は、png の固定小数（10 万倍の整数）を f32 にする。
     points.iter().zip(SRGB_CHRM).all(|(point, want)| {
         near(point.0.into_value(), want.0, 0.001) && near(point.1.into_value(), want.1, 0.001)
     })
 }
 
+// 2 つの値の差（abs は絶対値）が許す幅（tolerance）以内か。
 fn near(value: f32, want: f32, tolerance: f32) -> bool {
     (value - want).abs() <= tolerance
 }
 
 // JPEG は ICC（APP2）を優先し、無ければ EXIF の ColorSpace を見る。どちらも無ければ黙る。
 fn jpeg_reason(bytes: &[u8]) -> Option<String> {
+    // プロファイルがあれば、その判定を返す（EXIF は見ない）。&profile で借りて渡す。
     if let Some(profile) = jpeg_icc_profile(bytes) {
         return icc_reason(&profile);
     }
+    // EXIF の ColorSpace（Option<u16>）で分ける。None | Some(EXIF_SRGB) は「無い、または 1」。定数もパターンに書ける。
     match color_space(bytes) {
         None | Some(EXIF_SRGB) => None,
         Some(EXIF_UNCALIBRATED) => Some(
             "EXIF の ColorSpace が未校正（0xFFFF）です。Adobe RGB などの可能性があります"
                 .to_string(),
         ),
+        // Some(other) は、残りの値を other という名前で受ける。{other} は、format! の中にその値を埋める。
         Some(other) => Some(format!(
             "EXIF の ColorSpace が {other} で、sRGB（1）ではありません"
         )),
@@ -97,23 +137,34 @@ fn jpeg_reason(bytes: &[u8]) -> Option<String> {
 
 // APP2 の ICC の区画を、番号の順につないだプロファイル。区画は、印（12 バイト）・何番目・全部でいくつ（各 1 バイト）・断片。SOS か EOI の前までを順にたどる。
 fn jpeg_icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
+    // (番号, 断片) の組を集める入れ物。Vec<(u8, &[u8])> は、組の並び。&[u8] は、元のバイト列を借りた断片。
     let mut parts: Vec<(u8, &[u8])> = Vec::new();
+    // 先頭の 2 バイト（SOI の印）を飛ばす。get(2..) は 2 番目から後ろ（足りなければ None）。
     let mut rest = jpeg.get(2..)?;
+    // while let は、形が合う間だけ繰り返す。[0xFF, marker, high, low, ..] は、先頭が 0xFF で、次に種類・長さの上位と下位のバイトが続き、残りは .. で読み飛ばす形。
     while let [0xFF, marker, high, low, ..] = rest {
+        // from_be_bytes は、大きい順に並んだ 2 バイトを 1 つの数にする。usize::from で広げる。長さは、この 2 バイト自身を含む。
         let length = usize::from(u16::from_be_bytes([*high, *low]));
+        // SOS（画素の始まり、0xDA）か EOI（終わり、0xD9）に着くか、長さがおかしければ止める。matches! は、値が形に合うか。break は、繰り返しを抜ける。
         if matches!(marker, 0xD9 | 0xDA) || length < 2 {
             break;
         }
+        // 区画の中身（印の 4 バイトを除いた分）。unwrap_or_default() は、足りないとき空の並びにする。
         let body = rest.get(4..length + 2).unwrap_or_default();
+        // 種類が APP2（0xE2）で、先頭が ICC の印なら、中身を取り出す。*marker の * は、借りた値の中身。
         if *marker == 0xE2 && body.starts_with(ICC_SIGNATURE) {
             let after = body.get(ICC_SIGNATURE.len()..).unwrap_or_default();
+            // [index, _total, data @ ..] は、先頭の 2 バイトに名前を付け、残り全部を data として取る形。_ で始まる名前は使わない値。
             if let [index, _total, data @ ..] = after {
                 parts.push((*index, data));
             }
         }
+        // 次の区画へ進む。
         rest = rest.get(length + 2..).unwrap_or_default();
     }
+    // sort_by_key は、キー（組の 1 つ目＝番号）の小さい順に並べ替える。
     parts.sort_by_key(|part| part.0);
+    // 1 つもなければ None。あれば、断片を順につないで 1 本の Vec にする（flat_map は、断片ごとのバイトを 1 列にほどく。copied は、借りたバイトを値にする）。
     (!parts.is_empty()).then(|| {
         parts
             .iter()
@@ -124,13 +175,16 @@ fn jpeg_icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
 
 // ICC プロファイルが、RGB で、原色（rXYZ・gXYZ・bXYZ）が sRGB と合うかを見る。伝達特性（曲線）は見ない。原色を持たないプロファイル（LUT 型など）は、確認できないとして警告する。
 fn icc_reason(profile: &[u8]) -> Option<String> {
+    // 16〜20 バイト目がデータの色空間。"RGB " 以外（GRAY など）は、確認できない。Some(b"RGB ") は、借りた 4 バイトと比べる形。
     if profile.get(16..20) != Some(b"RGB ") {
         return Some("ICC プロファイルの色空間が RGB ではありません".to_string());
     }
+    // 3 つの原色の全部（all）が、タグを読めて（is_some_and）、3 つの値がどれも 0.005 以内で sRGB の値と合うこと。
     let matches = SRGB_PRIMARIES.iter().all(|(name, want)| {
         icc_xyz(profile, name)
             .is_some_and(|got| got.iter().zip(want).all(|(a, b)| (a - b).abs() <= 0.005))
     });
+    // 合っていなければ理由を返す（(!matches).then(...) は、上の PNG と同じ書き方）。
     (!matches).then(|| {
         "ICC プロファイルの原色が sRGB と一致しません（原色を読めない場合を含みます）".to_string()
     })
@@ -138,23 +192,33 @@ fn icc_reason(profile: &[u8]) -> Option<String> {
 
 // タグの表から名前の合うタグを探し、XYZ 型（印 4・予約 4・s15Fixed16 が 3 つ）の 3 つの値を返す。
 fn icc_xyz(profile: &[u8], name: &[u8; 4]) -> Option<[f64; 3]> {
+    // タグの数（128 バイト目の 4 バイト）。usize::try_from(x).ok()? は、入りきらなければ None で抜ける。
     let count = usize::try_from(be32(profile, ICC_HEADER_LEN)?).ok()?;
+    // 0..count は 0 から count 未満の範囲。表の外を読むと get が None になり、? でそこで抜ける（数が大きくても、プロファイルの長さで止まる）。
     for index in 0..count {
+        // 1 つ目の項目は、数（4 バイト）の後ろ。1 項目は 12 バイト（名前 4・場所 4・大きさ 4）。
         let entry = ICC_HEADER_LEN + 4 + index * 12;
+        // 名前が違えば、次の項目へ。continue は、繰り返しの残りを飛ばして次へ進む。
         if profile.get(entry..entry + 4)? != name {
             continue;
         }
+        // タグの中身の場所（項目の 2 つ目の 4 バイト）。XYZ 型は 20 バイト。checked_add は、あふれたら None。
         let at = usize::try_from(be32(profile, entry + 4)?).ok()?;
         let data = profile.get(at..at.checked_add(20)?)?;
+        // |offset: usize| ... は、引数に型を書いたクロージャ。大きい順の 4 バイトを i32（符号つき）に直し、65536 で割る（s15Fixed16 は、下 16 ビットが小数）。
         let fixed = |offset: usize| {
             be32(data, offset).map(|raw| f64::from(i32::from_be_bytes(raw.to_be_bytes())) / 65536.0)
         };
+        // 先頭 4 バイトが "XYZ " のときだけ、3 つの値を返す。then_some(値) は、true のとき Some(値)（値は先に作られる）。
         return (data.get(..4)? == b"XYZ ").then_some([fixed(8)?, fixed(12)?, fixed(16)?]);
     }
+    // 見つからなければ None。
     None
 }
 
+// バイト列の at 番目から、大きい順の 4 バイトを u32 にする。足りなければ None。
 fn be32(bytes: &[u8], at: usize) -> Option<u32> {
+    // try_into() は、4 バイトのスライスを [u8; 4] の配列に変える（長さが違えば Err）。
     let raw: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
     Some(u32::from_be_bytes(raw))
 }
@@ -184,10 +248,15 @@ mod tests {
 
     // 原色だけを持つ最小の ICC プロファイル（128 バイトの見出し＋タグの表＋XYZ 3 つ）。space は色空間の 4 文字、primaries が None ならタグを持たない。
     fn icc(space: &[u8; 4], primaries: Option<[[f64; 3]; 3]>) -> Vec<u8> {
+        // vec![0; 128] は、0 を 128 個並べた Vec（見出しの部分）。
         let mut profile = vec![0; 128];
+        // profile[16..20] は 16〜20 バイト目のスライス。copy_from_slice は、同じ長さの別のスライスの中身を写す。
         profile[16..20].copy_from_slice(space);
+        // map_or(代わりの値, |中身| 式) は、None なら代わりの値、Some なら式の結果。to_vec() は、配列を Vec にする。
         let rows = primaries.map_or(Vec::new(), |rows| rows.to_vec());
+        // as u32 は、数の型の変換。to_be_bytes は、数を大きい順のバイトの並びにする。extend は、並びを後ろに足す。
         profile.extend((rows.len() as u32).to_be_bytes());
+        // .iter().take(n).enumerate() は、先頭から n 個を、(番号, 値) の組にして順に取り出す。タグの表の項目（名前・場所・大きさ）を足していく。
         for (index, name) in [b"rXYZ", b"gXYZ", b"bXYZ"]
             .iter()
             .take(rows.len())
@@ -197,6 +266,7 @@ mod tests {
             profile.extend((128 + 4 + 36 + index as u32 * 20).to_be_bytes());
             profile.extend(20u32.to_be_bytes());
         }
+        // XYZ 型のデータ。印 "XYZ " と予約の 4 バイト、そのあとに 3 つの値を s15Fixed16（65536 倍した符号つき整数）で並べる。
         for row in &rows {
             profile.extend(b"XYZ \0\0\0\0");
             for value in row {
@@ -209,6 +279,7 @@ mod tests {
     // 1×1 の灰色の PNG。info に付けた情報（ICC・gAMA・cHRM）と、sRGB の印を、そのまま書く。
     fn png_with(info: Info<'static>, srgb: bool) -> Vec<u8> {
         let mut out = Vec::new();
+        // with_info は、付属情報（ICC・gAMA・cHRM）を持った Encoder を作る。&mut out は、書き込み先の Vec を貸す。expect は、失敗したらテストを止める（テストの中だけで使ってよい）。
         let mut encoder = Encoder::with_info(&mut out, info).expect("情報は書ける");
         if srgb {
             encoder.set_source_srgb(SrgbRenderingIntent::Perceptual);
@@ -242,6 +313,7 @@ mod tests {
 
     // PNG のチャンク 1 つ（長さ・名前・中身・CRC）を、IHDR の直後に差し込む。CRC は、名前と中身にかける CRC-32。
     fn with_chunk(png: &[u8], name: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        // CRC-32 を 1 ビットずつ計算する（多項式 0xEDB88320）。chain は、2 つの並びをつなげて 1 つにたどる。^= は「排他的論理和を取って代入」、>> は右へのビットずらし。
         let mut crc = u32::MAX;
         for byte in name.iter().chain(data) {
             crc ^= u32::from(*byte);
@@ -257,7 +329,7 @@ mod tests {
         chunk.extend(name);
         chunk.extend(data);
         chunk.extend((!crc).to_be_bytes());
-        // 署名 8 バイト + IHDR（長さ 4・名前 4・中身 13・CRC 4）= 33 バイト目の後ろ。
+        // 署名 8 バイト + IHDR（長さ 4・名前 4・中身 13・CRC 4）= 33 バイト目の後ろに差し込む。[a, b, c].concat() は、スライスを並べて 1 つの Vec につなぐ。
         [&png[..33], &chunk, &png[33..]].concat()
     }
 
@@ -268,6 +340,7 @@ mod tests {
 
     // EXIF（APP1）。IFD0 の ExifIFD への指し手から、ColorSpace だけを持つ IFD に行く（小さい順）。
     fn exif_color_space(value: u16) -> (u8, Vec<u8>) {
+        // 先頭は EXIF の印とバイト順（II = 小さい順）。42 と IFD0 の場所（8）、IFD0 の項目 1 つ（0x8769 = ExifIFD、LONG、値 26）、次の IFD なし、ExifIFD の項目 1 つ（0xA001 = ColorSpace、SHORT、値）の順に、バイトで並べる。
         let mut body = b"Exif\0\0II".to_vec();
         body.extend([42, 0, 8, 0, 0, 0]);
         body.extend([1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
