@@ -34,6 +34,20 @@ const ITEM_RE = /^\s*-\s*\[( |x|X)\].*?<!--\s*story=([^\s]+)\s+hash=([^\s]+)\s*-
 // head の SHA を書いた目印を探す正規表現。[0-9a-f]+ は 16 進数の文字が 1 個以上。
 const HEAD_RE = /<!--\s*ui-review:head=([0-9a-f]+)\s*-->/;
 
+// 見本の id を、HTML コメント（<!-- ... -->）の中に書ける形にする。encodeURIComponent は、空白・< > % などを %XX の形にする（--> の > も替わるので、コメントが途中で閉じない）。
+function encodeId(id: string): string {
+    return encodeURIComponent(id);
+}
+
+// encodeId の逆。decodeURIComponent は、% の並びが壊れていると例外を投げるので、try / catch で、そのときは元の文字のまま返す。
+function decodeId(text: string): string {
+    try {
+        return decodeURIComponent(text);
+    } catch {
+        return text;
+    }
+}
+
 // コメント本文を読んで、head の SHA とチェック項目の一覧を返す。
 // string | null | undefined は「文字か、null か、無い（undefined）」。戻り値の型 { headSha: ...; items: Item[] } は、オブジェクトの形。Item[] は Item の並び。
 export function parseChecklist(body: string | null | undefined): { headSha: string | null; items: Item[] } {
@@ -43,8 +57,8 @@ export function parseChecklist(body: string | null | undefined): { headSha: stri
     const head = text.match(HEAD_RE);
     // [...文字列.matchAll(正規表現)] は、合った所を全部集めて配列にする。
     const items = [...text.matchAll(ITEM_RE)].map((m) => ({
-        // m[2] は、型の上では「あるかもしれない」ので、?? '' で、無ければ空の文字にする。
-        id: m[2] ?? '',
+        // m[2] は、型の上では「あるかもしれない」ので、?? '' で、無ければ空の文字にする。decodeId で、書くときの符号化（encodeId）を戻す。
+        id: decodeId(m[2] ?? ''),
         hash: m[3] ?? '',
         // m[1] が x か X なら「チェック済み」。toLowerCase() は小文字にする。
         checked: (m[1] ?? '').toLowerCase() === 'x',
@@ -68,10 +82,13 @@ export function summarize(all: Item[]): { state: StatusState; description: strin
     return { state: 'pending', description: `${done}/${items.length} 画面を承認済み` };
 }
 
-// Markdown の中で意味を持つ記号の前に \ を付けて、ただの文字として出す。
+// Markdown の中で意味を持つ記号の前に \ を付けて、ただの文字として出す。< と > は、\ ではなく &lt; と &gt; にする（<!-- story=... --> そっくりの文字が、項目の目印として読まれないように）。
 // replace(/[...]/g, '\\$&') の $& は「合った文字そのもの」。\\ は \ 1 文字を表す書き方。
 function md(s: string): string {
-    return s.replace(/[\\`*_[\]<>|#]/g, '\\$&');
+    return s
+        .replace(/[\\`*_[\]|#]/g, '\\$&')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;');
 }
 
 // チェックリストのコメント本文に渡す材料。errors は撮影に失敗した見本の一覧（無ければ空）。
@@ -91,7 +108,7 @@ function storyLine(story: Story, approved: Set<string>): string {
     const hash = story.status === 'removed' ? 'removed' : story.headHash;
     const mark = approved.has(`${story.id}|${hash}`) ? 'x' : ' ';
     const label = LABEL[story.status] ?? story.status;
-    return `- [${mark}] **${md(story.title)} › ${md(story.name)}**（${label}）<!-- story=${story.id} hash=${hash} -->`;
+    return `- [${mark}] **${md(story.title)} › ${md(story.name)}**（${label}）<!-- story=${encodeId(story.id)} hash=${hash} -->`;
 }
 
 // チェックリストのコメント本文（Markdown）を作る。
@@ -126,7 +143,7 @@ export function buildChecklist({ stories, headSha, previousBody, artifactsUrl, e
     lines.push(
         ...errors.map(
             (e) =>
-                `- [ ] ⚠ 撮影エラー: ${md(e.id)}（直してから push し直してください）<!-- story=${e.id} hash=error -->`,
+                `- [ ] ⚠ 撮影エラー: ${md(e.id)}（直してから push し直してください）<!-- story=${encodeId(e.id)} hash=error -->`,
         ),
     );
     return lines.join('\n');

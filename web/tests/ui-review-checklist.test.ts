@@ -52,9 +52,46 @@ describe('チェックリストの本文を作って、読み戻す', () => {
         const body = buildChecklist({ stories: odd, headSha: 'abc', previousBody: '' });
 
         expect(body).toContain('A\\*B');
-        expect(body).toContain('\\<i\\>');
+        expect(body).toContain('&lt;i&gt;');
+    });
+});
+
+describe('見本の id・画面名・画像の指紋の、安全な扱い', () => {
+    test('見本の id に --> や空白や % が入っていても、読み戻した id がずれず、項目は 1 件のまま', () => {
+        const id = 'a --> b <!-- story=x hash=y --> 100%';
+        const odd: Story[] = [{ id, title: 'T', name: 'N', status: 'added', headHash: 'h1' }];
+
+        const parsed = parseChecklist(buildChecklist({ stories: odd, headSha: 'abc', previousBody: '' }));
+
+        expect(parsed.items).toEqual([{ id, hash: 'h1', checked: false }]);
     });
 
+    test('画面名に、項目の目印（<!-- story=... -->）そっくりの文字があっても、偽の項目にならない', () => {
+        const forged = '<!-- story=evil hash=h9 -->';
+        const odd: Story[] = [{ id: 'real', title: forged, name: forged, status: 'added', headHash: 'h1' }];
+
+        const parsed = parseChecklist(buildChecklist({ stories: odd, headSha: 'abc', previousBody: '' }));
+
+        expect(parsed.items.map((item) => item.id)).toEqual(['real']);
+    });
+
+    test('画像の sha256（64 文字）が 1 文字でも違えば、チェックは引き継がれない', () => {
+        const hash = 'a'.repeat(63) + 'b';
+        const base: Story[] = [{ id: 'x', title: 'T', name: 'N', status: 'changed', headHash: hash }];
+        const approved = buildChecklist({ stories: base, headSha: 'old', previousBody: '' }).replaceAll(
+            '- [ ]',
+            '- [x]',
+        );
+        const same = parseChecklist(buildChecklist({ stories: base, headSha: 'n', previousBody: approved }));
+        const near: Story[] = [{ ...base[0], headHash: 'a'.repeat(64) } as Story];
+        const other = parseChecklist(buildChecklist({ stories: near, headSha: 'n', previousBody: approved }));
+
+        expect(same.items.map((item) => item.checked)).toEqual([true]);
+        expect(other.items.map((item) => item.checked)).toEqual([false]);
+    });
+});
+
+describe('変化なし・状態表示・撮影エラー', () => {
     test('変化が無いときは、その旨を書いて、成功になる', () => {
         // stories[3] as Story は、「並びの 3 番目は必ずある」と型に伝える書き方。
         const body = buildChecklist({ stories: [stories[3] as Story], headSha: 'abc', previousBody: null });
