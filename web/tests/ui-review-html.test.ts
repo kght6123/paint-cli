@@ -119,3 +119,16 @@ describe('ページ全体', () => {
         expect(html).not.toMatch(/<link|<script|src="https?:/);
     });
 });
+
+describe('ノイズとみなした見本の件数', () => {
+    test('noiseCount があれば、「ノイズとみなした」件数を、変化なしとは別に出す', async () => {
+        const html = await render({ stories: [story({ status: 'unchanged', noise: true })], noiseCount: 1 });
+
+        expect(html).toContain('<li>ノイズ（変化なしに含む） 1</li>');
+    });
+
+    test('noiseCount が無い・0 なら、ノイズの件数は出さない', async () => {
+        expect(await render({ stories: [story({})] })).not.toContain('ノイズ');
+        expect(await render({ stories: [story({})], noiseCount: 0 })).not.toContain('ノイズ');
+    });
+});
