@@ -107,8 +107,11 @@ fn stroke(points: &str, widths: &str, color: &str, feather: f64) -> String {
 }
 
 // r1 を、移り変わる色で塗る操作の1行。colors は ["#rrggbb",…]、shape は linear か radial、start と end は [x,y]。
+// stroke と同じ形。&str は借りた文字、-> String は新しく作った文字。引数は、JSON の部分を文のまま受け取る。
 fn gradient_op(colors: &str, shape: &str, start: &str, end: &str) -> String {
+    // format! の最後の式（; が無い）が、戻り値。
     format!(
+        // {{ と }} は { } の文字そのもの、\" は " 1 文字。{colors} などは、同じ名前の引数の値を埋める。
         "{{\"op\":\"gradient\",\"region\":\"r1\",\"colors\":{colors},\"shape\":\"{shape}\",\"start\":{start},\"end\":{end}}}\n"
     )
 }
@@ -116,6 +119,7 @@ fn gradient_op(colors: &str, shape: &str, start: &str, end: &str) -> String {
 // 全部の見本。gradient の見本は gradient_cases に分けた（関数の長さの上限のため）。
 fn cases() -> Vec<Case> {
     // vec![...] は、値を並べて Vec（長さを変えられる並び）を作るマクロ。
+    // 見本が増えて cases が長くなったので、いまある分を basic に入れ、gradient の分は別の関数で作ってつなぐ。let は、変数を作る。
     let basic = vec![
         // Case { 項目: 値, ... } で、struct の値を作る。input: flat は、関数 flat を値として渡す（呼ばない）。
         Case {
@@ -179,18 +183,24 @@ fn cases() -> Vec<Case> {
         },
     ];
 
+    // into_iter() は、Vec の中身を持ち主ごと 1 つずつ取り出す並びにする。chain は、別の並びをつなぐ（gradient_cases() の Vec も、そのまま並びとして渡せる）。collect は、集めて Vec にする（集め先は、戻り値の型 Vec<Case> から決まる）。最後の式なので、; なしで返す。
     basic.into_iter().chain(gradient_cases()).collect()
 }
 
 // gradient の見本。
+// cases と同じ形。Vec<Case> は、Case の並びを返す型。
 fn gradient_cases() -> Vec<Case> {
+    // vec![...] で Case を並べて返す。
     vec![
         Case {
             // 3 色を斜めに並べる見本。四角の縁は、ぼかし 2 でなじむ。
             name: "gradient_linear",
+            // input: flat は、関数 flat を値として渡す（呼ばない）。全部同じ色の入力の絵。
             input: flat,
+            // String + &文字 は、文字に、借りた文字をつなぐ。範囲を足す行の後ろに、gradient の行がつながり、2 行の ops になる。&rect(...) は、返った String を借りて渡す。
             ops: region(&rect(4.0, 4.0, 28.0, 28.0), 2.0)
                 + &gradient_op(
+                    // 文字列の中の \" は " 1 文字。JSON の配列を、文のまま渡す。
                     "[\"#ff2020\",\"#ffe040\",\"#2060ff\"]",
                     "linear",
                     "[6,6]",
@@ -200,6 +210,7 @@ fn gradient_cases() -> Vec<Case> {
         Case {
             // 丸い範囲を、中心から外へ、白 → 桃色 → 透明な桃色で塗る見本（透明へ薄れても、間に別の色が出ない）。
             name: "gradient_radial",
+            // 入力は、関数 gradient（位置で色が変わる入力の絵を作る関数）を値として渡す。操作の 1 行を作る gradient_op とは別のもの。
             input: gradient,
             ops: region(&circle(12.0), 1.0)
                 + &gradient_op(
