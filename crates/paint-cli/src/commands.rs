@@ -498,7 +498,7 @@ pub fn run_patch_external(
         region,
     };
 
-    // 結果の 1 行は、成功したときだけ作る（失敗は ? で、ここより前に抜ける）。
+    // 結果の 1 行は、成功したときだけ作る（失敗は ? で、ここより前に抜ける）。if は値を返す式で、どちらの枝の値も、同じ型（Value）の line に入る。
     let line = if dry_run {
         // dry-run は、読む側だけで動く。
         run_patch_external_preview(&request)?
@@ -508,6 +508,7 @@ pub fn run_patch_external(
     };
     // init と同じく、成功したあとに警告を出す（失敗のとき、警告とエラーの 2 行にならない）。--dry-run でも出す（読み込みは本番と同じ）。
     warn_if_not_srgb(&bytes);
+    // println!("{line}") は、{line} に変数の値を入れて標準出力に 1 行出す（Value は、そのまま JSON の文字として出る）。
     println!("{line}");
     Ok(())
 }

@@ -173,15 +173,19 @@ fn patch_の外部_png_も_srgb_と確認できなければ警告し_終了コ�
     assert_eq!(stderr_json(&output)["warning"]["kind"], "non_srgb");
 }
 
-// 範囲 r1（画像全体）を足した、sRGB の入力のプロジェクトと、sRGB と確認できない外部の PNG（ext.png）を用意する。
+// 範囲 r1（画像全体）を足した、sRGB の入力のプロジェクトと、sRGB と確認できない外部の PNG（ext.png）を用意する。&str は、借りた文字。-> Workdir は、作った Workdir を持ち主ごと返す。
 fn patch_project(label: &str) -> Workdir {
+    // この Workdir は、関数が終わるとき返すので、Drop（片付け）は呼び出し側で走る。
     let dir = Workdir::new(label);
+    // join は、パスをつなぐ。Some(値) は「値がある」、None は「無い」（Option）。ここでは、ICC プロファイルを付けるか。
     write_png(&dir.0.join("in.png"), None, true);
     write_png(&dir.0.join("ext.png"), Some(display_p3_profile()), false);
+    // assert_eq!(左, 右) は、2 つが違えばテストを失敗にする。status.code() は終了コードで、Some(0) は「コード 0（成功）がある」。
     assert_eq!(
         dir.paint(&["init", "--from", "in.png"]).status.code(),
         Some(0)
     );
+    // [ ] は、同じ型の値を並べた配列。&region は、その配列を借りて、&[&str]（文字の並びの借り）として渡す。
     let region = [
         "region",
         "add",
@@ -191,18 +195,22 @@ fn patch_project(label: &str) -> Workdir {
         "0",
     ];
     assert_eq!(dir.paint(&region).status.code(), Some(0));
+    // 最後の式（; なし）が、関数の戻り値になる。
     dir
 }
 
-// patch --from external の引数。region と、--dry-run の有無、続きの引数を渡す。
+// patch --from external の引数。region と、--dry-run の有無、続きの引数を渡す。<'a> は、借りた文字が生きている間を表す名前（ライフタイム）。戻り値の文字の借りは、引数の借りと同じだけ生きる。
 fn patch_args<'a>(region: &'a str, dry_run: bool, rest: &[&'a str]) -> Vec<&'a str> {
+    // vec![ ] は、後ろに足せる並び（Vec）を作るマクロ。mut は、あとで書き換えられる印。
     let mut args = vec![
         "patch", "--region", region, "--from", "external", "--path", "ext.png", "--place",
         "0,0,2,2",
     ];
+    // push は、並びの終わりに 1 つ足す。
     if dry_run {
         args.push("--dry-run");
     }
+    // extend_from_slice は、別の並びの中身を、終わりにまとめて足す。
     args.extend_from_slice(rest);
     args
 }
@@ -210,19 +218,25 @@ fn patch_args<'a>(region: &'a str, dry_run: bool, rest: &[&'a str]) -> Vec<&'a s
 #[test]
 fn patch_の外部_png_は失敗したとき_警告を出さず_エラーの1行だけを標準エラーに出す() {
     // 範囲が無い（3）と、期待する版が違う（4）。どちらも、PNG は読めて、あとの段で失敗する。--dry-run でも同じ。
+    // for 名前 in 並び は、並びの要素を 1 つずつ取り出してくり返す。( ) でくくった組は、名前の組にほどいて受け取る（分割代入）。vec![] は、空の並び。
     for (label, region, rest, code) in [
         ("none", "r9", vec![], 3),
         ("stale", "r1", vec!["--expected-revision", "99"], 4),
     ] {
         for dry_run in [false, true] {
+            // format! は、値を入れた文字を作るマクロ（{label} は、変数の値が入る）。
             let dir = patch_project(&format!("patch-fail-{label}-{dry_run}"));
 
+            // &rest は、並びの借り。&patch_args(...) は、作った並びをその場で借りる。
             let output = dir.paint(&patch_args(region, dry_run, &rest));
 
+            // assert_eq! の最後の文字は、失敗したとき出す説明（{label} は変数の値）。
             assert_eq!(output.status.code(), Some(code), "{label} {dry_run}");
+            // from_utf8_lossy は、バイト列を文字にする（読めない所は置き換える）。lines().count() は、行の数。
             let text = String::from_utf8_lossy(&output.stderr);
             assert_eq!(text.lines().count(), 1, "{label} {dry_run}: {text}");
             let line = stderr_json(&output);
+            // get("名前") は、JSON にその項目があれば Some、無ければ None。is_none は「無い」、is_some は「ある」。assert! は、条件が偽なら失敗。
             assert!(line.get("warning").is_none(), "{label} {dry_run}: {text}");
             assert!(line.get("error").is_some(), "{label} {dry_run}: {text}");
         }
@@ -234,14 +248,17 @@ fn patch_の外部_png_は成功したあと_警告を1行出す_書き込みで
     for dry_run in [false, true] {
         let dir = patch_project(&format!("patch-ok-{dry_run}"));
 
+        // &[] を作らず、rest は空の並びを借りて渡す。&[] は、空の配列の借り。
         let output = dir.paint(&patch_args("r1", dry_run, &[]));
 
         assert_eq!(output.status.code(), Some(0), "{dry_run}");
+        // 警告の 1 行だけが出る（成功のときのエラーは無い）。
         assert_eq!(
             String::from_utf8_lossy(&output.stderr).lines().count(),
             1,
             "{dry_run}"
         );
+        // 添字 ["warning"]["kind"] は、JSON の入れ子の項目を取り出す。
         assert_eq!(stderr_json(&output)["warning"]["kind"], "non_srgb");
     }
 }
