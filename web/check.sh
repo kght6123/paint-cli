@@ -24,6 +24,12 @@ case "${1:-}" in
     *) fail "使い方: web/check.sh <fmt|build|lint|own|unit>" ;;
 esac
 
+# PAINT_REPORT_DIR が決まっていれば（CI）、unit の段は、Vitest の結果を JUnit の XML（vitest.xml）にも書く。PR のテスト結果の1ページ（scripts/test-report/）の材料。パスは絶対で渡す（この下で web/ に移っているため）。
+if [ "${1:-}" = unit ] && [ -n "${PAINT_REPORT_DIR:-}" ]; then
+    mkdir -p "$PAINT_REPORT_DIR"
+    command+=(--reporter=default --reporter=junit "--outputFile.junit=$PAINT_REPORT_DIR/vitest.xml")
+fi
+
 # PAINT_LINT_VIOLATIONS は、違反ファイルのテストだけが付ける。付いたまま流すと、型の検査が切れて型の誤りを見逃す。
 [ -z "${PAINT_LINT_VIOLATIONS:-}" ] || fail "PAINT_LINT_VIOLATIONS が設定されています。外してから流してください（型の検査が切れます）"
 

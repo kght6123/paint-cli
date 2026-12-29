@@ -45,8 +45,28 @@ jobs:
       - name: web のライブラリを入れる
         working-directory: web
         run: npm ci --ignore-scripts
+      # env: は、この手順のコマンドに渡す環境変数。PAINT_REPORT_DIR は、check.sh が cargo test と Vitest の結果を書く場所。
+      # ${{ runner.temp }} は、GitHub が決める、この実行の一時フォルダ（絶対のパス）。web/check.sh は web/ に移ってから動くので、相対の場所は渡せない。
       - name: check.sh
+        env:
+          PAINT_REPORT_DIR: ${{ runner.temp }}/test-report
         run: ./check.sh
+      # if: always() は、前の手順が失敗しても、この手順を流す（落ちたテストこそ見たいため）。
+      # node は、結果を1ページにまとめ、まとめの表（Markdown）を標準出力に出す。>> は、出力をファイルの終わりに足す。$GITHUB_STEP_SUMMARY は、ジョブのサマリの画面になるファイル。
+      # "$RUNNER_TEMP" は、上の runner.temp と同じ場所（run: の中では、環境変数として読む）。
+      - name: テスト結果をまとめる
+        if: always()
+        run: node web/scripts/test-report/run.mts "$RUNNER_TEMP/test-report" >> "$GITHUB_STEP_SUMMARY"
+      # 1ページ（index.html）と元の結果を、PR の実行の成果物（Actions の画面から zip で取れる）に残す。
+      # uses: は、ほかの人が作った部品（Action）を使う。actions/upload-artifact は、コミットの SHA で固定している（v7.0.2。gh api で確かめた）。版を上げるときは、SHA とタグを一緒に直す。
+      # with: は、その部品に渡す設定。name は成果物の名前、path は入れる場所、if-no-files-found: ignore は、ファイルが無くても失敗にしない、retention-days は、残す日数。
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: test-report
+          path: ${{ runner.temp }}/test-report
+          if-no-files-found: ignore
+          retention-days: 7
 
   # ジョブ2: Storybook のビルドと操作テスト。手元の check.sh（1分以内）には入れず、CI だけで流す。
   storybook:
