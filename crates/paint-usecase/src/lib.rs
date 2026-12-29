@@ -15,6 +15,7 @@ pub mod export;
 // fill は fill コマンドのユースケース（範囲を単色で塗って、新しい画像にする）。
 pub mod fill;
 // gradient は gradient コマンドのユースケース（範囲を、移り変わる色で塗って、新しい画像にする）。
+// pub mod 名前; は、同じ名前のファイル（gradient.rs）を、このクレートの部品として公開する（説明済み）。
 pub mod gradient;
 pub mod init;
 // op は、apply とリプレイで使う、操作 1 つ分の型と実行。
@@ -45,6 +46,7 @@ pub mod watch;
 // fill の色の型と、色の文字の読み書きも、同じ理由でここから出す。
 pub use paint_domain::fill::{ColorError, Rgba, format_color, parse_color};
 // gradient の色の並べ方（linear か radial）も、同じ理由でここから出す。
+// pub use は、他のクレートの名前を、ここの名前として再公開する（説明済み）。
 pub use paint_domain::gradient::Shape;
 pub use paint_domain::hash::blake3_hex;
 pub use paint_domain::image::{Image, ImageError, MAX_BYTES};

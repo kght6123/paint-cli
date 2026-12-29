@@ -8,7 +8,9 @@ use paint_usecase::store::{
 };
 // format_color は、色を小文字の #rrggbbaa にする（paint-usecase が paint-domain から再公開したもの）。
 // Place は、paint-usecase が paint-domain から再公開したもの（infra は domain に直接つながらない）。MAX_FEATHER は、feather の上限（project.json を読むときの確かめに使う）。
+// shape_name は、Shape を "linear" か "radial" の文字にする関数。paint_usecase::gradient は、usecase の gradient.rs のファイル。
 use paint_usecase::gradient::shape_name;
+// Shape は、色の並べ方の型（paint-usecase が paint-domain から再公開したもの。これも infra は domain に直接つながらない）。{ } の中に並べて、まとめて使えるようにする。
 use paint_usecase::{MAX_FEATHER, Place, Point, Rgba, Shape, format_color};
 // BTreeSet は、重ならない値の集まり（標準ライブラリ）。
 use std::collections::BTreeSet;
@@ -35,11 +37,16 @@ pub fn log_line_json(line: &LogLine) -> Value {
             seq,
         } => fill_log_json(*color, image, region, *seq),
         // gradient の行も別の関数に分ける。色の並びは借りたまま、組と数は * で値を取り出す。
+        // Gradient { 名前, ... } は、名前つきの値を取り出す（Fill と同じ）。名前は、そのまま変数になる。
         LogLine::Gradient {
+            // colors は借りた Vec<Rgba>。そのまま渡すと、受け取る側の &[Rgba] として読める。
             colors,
+            // end と start は (f64, f64) の組（Point）、shape は Copy の列挙。借りているので、* で値を取り出して渡す。
             end,
+            // image・region は借りたまま渡す。
             image,
             region,
+            // seq は u64（Copy）。
             seq,
             shape,
             start,
@@ -530,24 +537,36 @@ fn stroke_log_json(
 }
 
 // gradient の行。colors は小文字 8 桁の色の配列、start と end は [x, y]、shape は linear か radial。
+// 引数が多いので、1 行に 1 つずつ並べる（cargo fmt がそう整える）。
 fn gradient_log_json(
+    // &[Rgba] は、Rgba の並びを借りたスライス（説明済み）。
     colors: &[Rgba],
+    // Point は (f64, f64) の組。Copy なので借りずに値で受け取る。
     end: Point,
     image: &ImageRef,
     region: &str,
     seq: u64,
+    // Shape は、Linear か Radial の列挙。Copy なので値で受け取る。
     shape: Shape,
     start: Point,
 ) -> Value {
+    // json!({ ... }) は、JSON を書いたとおりに作る（説明済み）。最後の式なので、そのまま返す。
     json!({
+        // op の行の印と通し番号は、fill の行と同じ。
         "type": "op",
         "seq": seq,
+        // 操作の名前。
         "op": "gradient",
         "region": region,
+        // colors.iter() は 1 つずつ借りて出す。.map(|color| ...) の color は &Rgba で、*color で値を取り出して format_color で "#rrggbbaa" の文字にする。
+        // .collect::<Vec<_>>() は、集め先を Vec と書く（_ は、中の型を Rust に決めさせる）。Vec<String> は JSON の配列になる。
         "colors": colors.iter().map(|color| format_color(*color)).collect::<Vec<_>>(),
+        // shape_name は Shape を "linear" か "radial" の文字にする。
         "shape": shape_name(shape),
+        // [a, b] の配列は JSON の配列になる。組の .0 と .1 は、1 つ目と 2 つ目の値。
         "start": [start.0, start.1],
         "end": [end.0, end.1],
+        // image_json は、画像の参照（blob の名前・幅・高さ）を JSON にする関数。
         "image": image_json(image),
     })
 }
@@ -659,6 +678,7 @@ mod tests {
     use paint_usecase::error::Error;
     // テストでも Region を使う。
     use paint_usecase::store::{Checkpoint, ImageRef, LogLine, Project, Region};
+    // Place と Shape を { } でまとめて取り込む（Shape は gradient のテストで使う）。
     use paint_usecase::{Place, Shape};
     use serde_json::json;
 
@@ -986,22 +1006,31 @@ mod tests {
         );
     }
 
+    // #[test] は、テストの関数の印。関数の名前は日本語で書く（決まり）。
     #[test]
     fn gradient_の行は範囲と小文字8桁の色の並びと形と始まりと終わりと結果の画像と通し番号を持つ() {
+        // LogLine::Gradient { ... } は、列挙の形を値にする。vec![ ... ] は Vec を作る。[255, 0, 171, 128] は Rgba（4 つの数）。
         let line = LogLine::Gradient {
             colors: vec![[255, 0, 171, 128], [0, 0, 255, 255]],
+            // (7.0, 3.25) は 2 つの小数の組（Point）。負の数も書ける。
             end: (7.0, 3.25),
+            // image() は、このテスト用の画像の参照を作る補助の関数。
             image: image(),
+            // to_string() は、借りた文字（&str）から、持ち主のある String を作る。
             region: "r2".to_string(),
             seq: 6,
+            // Shape::Radial は、列挙の 1 つの形（円）。
             shape: Shape::Radial,
             start: (0.5, -2.0),
         };
 
+        // log_line_json は借りた値を受け取るので、&line と書く。
         let value = log_line_json(&line);
 
+        // assert_eq!(左, 右) は、2 つが等しくなければテストを落とす。
         assert_eq!(
             value,
+            // 期待する JSON を json! で書く。キーの順は、比べるときには関係ない。#ff00ab80 は [255, 0, 171, 128] を小文字 8 桁にしたもの。
             json!({
                 "type": "op", "seq": 6, "op": "gradient", "region": "r2",
                 "colors": ["#ff00ab80", "#0000ffff"], "shape": "radial",

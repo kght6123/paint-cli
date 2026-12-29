@@ -4,6 +4,7 @@ use crate::checkpoint::{CheckpointRequest, checkpoint, planned};
 use crate::error::Error;
 use crate::export::verified_image;
 use crate::fill::{Fill, fill};
+// Gradient は頼み方の型、gradient はその関数（fill や stroke と同じ組）。
 use crate::gradient::{Gradient, gradient};
 use crate::patch::{PatchExternal, PatchSelf, patch_external, patch_self};
 use crate::region::{RegionAdd, region_add, region_id};
@@ -12,6 +13,7 @@ use crate::store::{ImageRef, ProjectReader, Store};
 // Stroke は頼み方の型、stroke はその関数（fill と同じ組）。
 use crate::stroke::{Stroke, stroke};
 use paint_domain::fill::Rgba;
+// Shape は、gradient の色の位置の決め方。
 use paint_domain::gradient::Shape;
 use paint_domain::image::Image;
 use paint_domain::patch::{MAX_EXTERNAL_BYTES, Place};
@@ -30,6 +32,7 @@ pub enum Op {
         region: String,
     },
     // shape は apply の入力では省ける（省くと linear）。ログの行には常に書く。
+    // enum Op の新しい形。LogLine::Gradient と違い、image と seq は持たない（操作の頼み方だけ）。
     Gradient {
         colors: Vec<Rgba>,
         end: Point,
@@ -75,6 +78,7 @@ impl Op {
         match self {
             Self::Checkpoint { .. } => "checkpoint",
             Self::Fill { .. } => "fill",
+            // 新しい形の腕。{ .. } は中のフィールドを見ない（説明済み）。
             Self::Gradient { .. } => "gradient",
             Self::PatchExternal { .. } => "patch_external",
             Self::PatchSelf { .. } => "patch_self",
@@ -110,12 +114,14 @@ pub fn run_op(
             // ? は、Err ならその場で関数を抜けて返す。.preview.bbox は、返った値の中の中の値。
             Ok((fill(store, &request)?.preview.bbox, None))
         }
+        // Gradient も、頼み方を作って呼ぶ部分は run_gradient に分ける。取り出した値は、match が借りているので参照。
         Op::Gradient {
             colors,
             end,
             region,
             shape,
             start,
+            // colors と region は借りたまま渡す。end・shape・start は Copy なので、* で値を取り出す。
         } => run_gradient(store, colors, *end, region, *shape, *start),
         Op::PatchExternal {
             place,
@@ -194,23 +200,29 @@ fn run_stroke(
 }
 
 // gradient の頼み方を作って実行する。版の確かめは apply の入口で済ませるので、expected_revision は None。
+// run_stroke と同じ作り。引数の借り方も同じ（store は書き換える借り方、colors は並びの借用、end・shape・start は Copy の値）。
 fn run_gradient(
     store: &mut (impl Store + ProjectReader),
     colors: &[Rgba],
     end: Point,
+    // &str は借りた文字。
     region: &str,
     shape: Shape,
     start: Point,
 ) -> Result<(Bounds, Option<String>), Error> {
+    // 構造体の値を作る。end・shape・start は、変数と名前が同じなので省略形（run_stroke で説明済み）。
     let request = Gradient {
+        // to_vec は、借りた並びから持ち主のある Vec を作る（説明済み）。
         colors: colors.to_vec(),
         end,
         expected_revision: None,
+        // to_string は、借りた文字から持ち主のある String を作る。
         region: region.to_string(),
         shape,
         start,
     };
 
+    // stroke と同じ。gradient(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。
     Ok((gradient(store, &request)?.preview.bbox, None))
 }
 
@@ -337,6 +349,7 @@ pub(crate) mod tests {
     use crate::checkpoint::{CheckpointRequest, checkpoint};
     use crate::error::Error;
     use crate::fill::{Fill, fill};
+    // テストでも、gradient の頼み方の型と関数を使う。
     use crate::gradient::{Gradient, gradient};
     use crate::init::init;
     use crate::patch::{PatchExternal, PatchSelf, patch_external, patch_self};
@@ -345,6 +358,7 @@ pub(crate) mod tests {
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     // テストで、コマンドと同じ頼み方を直接作って比べる。
     use crate::stroke::{Stroke, stroke};
+    // テストで Shape::Radial を使う。
     use paint_domain::gradient::Shape;
     use paint_domain::hash::blake3_hex;
     use paint_domain::image::Image;
@@ -458,9 +472,12 @@ pub(crate) mod tests {
     }
 
     // 範囲 r1 を、赤から青へ左から右へ塗る gradient（範囲 r1 を先に足しておく）。
+    // pub(crate) は、同じクレートの中だけに見せる（説明済み）。apply と replay のテストが使う。
     pub(crate) fn gradient_op() -> Op {
+        // 最後の式なので、; を付けずに Op を返す。色は赤（不透明）から青（半透明）へ。
         Op::Gradient {
             colors: vec![[255, 0, 0, 255], [0, 0, 255, 128]],
+            // 座標は小数の組。x は 0.5 から 3.5、y は 1.5 のまま。
             end: (3.5, 1.5),
             region: "r1".to_string(),
             shape: Shape::Radial,
@@ -627,16 +644,20 @@ pub(crate) mod tests {
         assert!(saved[0].polygon.len() > polygon.len());
     }
 
+    // 操作として実行した結果が、コマンドと同じ頼み方で直接呼んだ結果と同じになることを確かめる。
     #[test]
     fn gradient_の操作は_コマンドと同じ結果になり名前は_gradient() {
+        // let mut は、あとで書き換える変数。stored() は、画像だけ入っているメモリ上の保存先を作る補助の関数。
         let mut by_op = stored();
         let mut by_command = stored();
+        // 範囲を足す頼み方。POLYGON.to_vec() は、定数の並びから Vec を作る。
         let add = RegionAdd {
             expected_revision: None,
             feather: 0.5,
             polygon: POLYGON.to_vec(),
             smooth: false,
         };
+        // gradient の頼み方を直接作る。gradient_op() と同じ値。
         let request = Gradient {
             colors: vec![[255, 0, 0, 255], [0, 0, 255, 128]],
             end: (3.5, 1.5),
@@ -646,14 +667,21 @@ pub(crate) mod tests {
             start: (0.5, 1.5),
         };
 
+        // expect("文") は、Ok ならその中身、Err ならその文を出してテストを落とす。&mut は書き換える借り方。
         run_op(&mut by_op, &region_op(Some("r1"))).expect("実行できる");
+        // let (a, b) = 式; は、組を 2 つの変数に分けて受け取る。
         let (bbox, id) = run_op(&mut by_op, &gradient_op()).expect("実行できる");
+        // 同じことを、コマンドと同じ関数を直接呼んで行う。
         region_add(&mut by_command, &add).expect("範囲");
         gradient(&mut by_command, &request).expect("塗れる");
 
+        // 保存先の中身（画像・ログ・project.json）が全部同じ。
         assert_eq!(by_op, by_command);
+        // id は、gradient は作らないので None。
         assert_eq!(id, None);
+        // bbox の 4 つの値を組にして、期待する組と比べる。
         assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 4, 3));
+        // 名前は、ログや apply の結果に出る。
         assert_eq!(gradient_op().name(), "gradient");
     }
 

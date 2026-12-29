@@ -247,6 +247,7 @@ mod tests {
     };
     use crate::error::Error;
     // stroke_op を足した。
+    // gradient_op を足した。
     use crate::op::tests::{MemoryStore, all_ops, gradient_op, region_op, stored, stroke_op};
     use crate::op::{Op, run_op};
     // ProjectReader は、読む約束。トレイトのメソッド（read_project）を呼ぶには、その約束を use で取り込む。
@@ -331,6 +332,7 @@ mod tests {
         match line {
             LogLine::Checkpoint { image, .. }
             | LogLine::Fill { image, .. }
+            // Gradient の形も、image だけを取り出す。| で並べた腕は、どれでも同じ式を実行する（説明済み）。
             | LogLine::Gradient { image, .. }
             | LogLine::Init { image, .. }
             | LogLine::PatchExternal { image, .. }
@@ -390,20 +392,28 @@ mod tests {
         assert_eq!(replayed.applied.steps[1].name, "stroke");
     }
 
+    // 範囲を足して gradient を塗り、そのログを空の保存先で再生する。
     #[test]
     fn gradient_のログを空の保存先で再生すると元と同じになる() {
         let ops = vec![region_op(Some("r1")), gradient_op()];
+        // recorded は、操作を実行して、できた保存先を返す補助の関数。
         let first = recorded(&ops);
+        // read_log_of は、保存先のログを、操作の並びと合わせて読み直す補助の関数。ops を渡す（持ち去る）。
         let log = read_log_of(&first, ops);
+        // MemoryStore::default() は、空のメモリ上の保存先。
         let mut again = MemoryStore::default();
 
+        // 再生は、blob の元（Blobs）と、ログを読んだ頼み方を渡す。`let 名前 =` のあとで行を折っているのは、cargo fmt が長い行を折るため。
         let replayed =
             replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
 
+        // .image は project.json の画像の参照。
         let image = first.read_project().expect("読める").image;
+        // ログの行・project.json・できた画像の blob が、元と再生したあとで同じ。get は、名前から blob を探す（無ければ None）。
         assert_eq!(again.lines, first.lines);
         assert_eq!(again.read_project(), first.read_project());
         assert_eq!(again.blobs.get(&image.blob), first.blobs.get(&image.blob));
+        // [] は空の並び。警告が 1 つも無い。
         assert_eq!(replayed.warnings, []);
         assert_eq!(replayed.applied.steps[2].name, "gradient");
     }
@@ -475,6 +485,7 @@ mod tests {
                 Op::PatchExternal { source, .. } => Some(source.blob.clone()),
                 Op::Checkpoint { .. }
                 | Op::Fill { .. }
+                // gradient も、貼る外部の画像を持たない。
                 | Op::Gradient { .. }
                 | Op::PatchSelf { .. }
                 | Op::RegionAdd { .. }
