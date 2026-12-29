@@ -38,7 +38,7 @@ jobs:
           rustup toolchain install "$version" --profile minimal -c clippy,rustfmt --no-self-update
           rustup default "$version"
       # Node は web/mise.toml の版（24）にそろえる。setup-node も、コミットの SHA で固定している（末尾の v4.4.0 は、その SHA のタグ。gh api で確かめた）。
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       # npm ci は、package-lock.json のとおりに入れる。--ignore-scripts は、ライブラリの install スクリプトを動かさない。
@@ -92,7 +92,7 @@ jobs:
         with:
           persist-credentials: false
       # e2e ジョブと同じ npm のキャッシュ（~/.npm を、package-lock.json が同じなら使い回す）。
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           cache: npm
@@ -133,7 +133,7 @@ jobs:
           rustup toolchain install "$version" --profile minimal --no-self-update
           rustup default "$version"
       # setup-node の cache: npm は、npm のダウンロードの置き場（~/.npm）を、package-lock.json が同じなら使い回す。
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           cache: npm
@@ -241,7 +241,7 @@ jobs:
           rustup toolchain install "$version" --profile minimal --no-self-update
           rustup default "$version"
       # Node は、サマリの表を作るスクリプト（web/scripts/mutants-report/）と、画面のビルド（下）に使う。setup-node は、SHA で固定している（e2e ジョブと同じ作りで、npm のキャッシュも使う）。
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           cache: npm
