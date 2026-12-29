@@ -1,0 +1,186 @@
+// 画面の差分のコマンド（scripts/ui-review/commands.mts の publish と approve、args.mts の引数）のテスト。GitHub の API は、道ごとに答える偽の fetch に差し替える。
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { parseArgs } from '../scripts/ui-review/args.mts';
+import { approve, publish } from '../scripts/ui-review/commands.mts';
+import { buildChecklist } from '../scripts/ui-review/checklist.mts';
+import type { Report } from '../scripts/ui-review/report.mts';
+
+type Call = { method: string; path: string; body: Record<string, unknown> | undefined };
+
+const made: string[] = [];
+const calls: Call[] = [];
+
+// 偽の fetch。「メソッド 道」が replies のどれかで始まれば、その答えを返す。答えが 'fail' のときは 500。
+function fakeGitHub(replies: Record<string, unknown>): void {
+    const fake = vi.fn<typeof fetch>(async (input, init) => {
+        const path = (typeof input === 'string' ? input : '').replace('https://api.github.com', '');
+        const method = init?.method ?? 'GET';
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+        calls.push({ method, path, body });
+        const key = Object.keys(replies).find((name) => `${method} ${path}`.startsWith(name));
+        const reply = key === undefined ? {} : replies[key];
+        return reply === 'fail' ? new Response('boom', { status: 500 }) : new Response(JSON.stringify(reply));
+    });
+    vi.stubGlobal('fetch', fake);
+}
+
+function tempDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'paint-ui-cmd-'));
+    made.push(dir);
+    return dir;
+}
+
+// 変わった画面が 1 つの、画像の無い撮影結果を、report.json として書く。
+function writeReport(dir: string): string {
+    const report: Report = {
+        baseSha: 'b',
+        headSha: 'h',
+        errors: [],
+        stories: [
+            {
+                id: 'a--one',
+                title: 'A',
+                name: 'One',
+                status: 'added',
+                headHash: 'h1',
+                diffPixels: null,
+                diffRatio: null,
+                unstable: false,
+            },
+        ],
+    };
+    const path = join(dir, 'report.json');
+    writeFileSync(path, JSON.stringify(report));
+    return path;
+}
+
+// issue_comment のイベント（GITHUB_EVENT_PATH のファイル）を書き、環境変数で指す。
+function writeEvent(dir: string, event: unknown): void {
+    const path = join(dir, 'event.json');
+    writeFileSync(path, JSON.stringify(event));
+    vi.stubEnv('GITHUB_EVENT_PATH', path);
+}
+
+const botComment = (body: string) => ({
+    issue: { number: 7, pull_request: {} },
+    comment: { body, user: { login: 'github-actions[bot]' } },
+    sender: { login: 'alice' },
+});
+
+beforeEach(() => {
+    vi.stubEnv('GITHUB_REPOSITORY', 'o/r');
+    vi.stubEnv('GITHUB_TOKEN', 'tok');
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+});
+
+afterEach(() => {
+    calls.length = 0;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    made.splice(0).forEach((dir) => rmSync(dir, { force: true, recursive: true }));
+});
+
+describe('publish（撮影のあとの、コメント・HTML・Artifact・状態）', () => {
+    const replies = {
+        'GET /repos/o/r/issues/7/comments': [],
+        'POST /repos/o/r/issues/7/comments': { id: 1, html_url: 'http://c' },
+    };
+
+    test('コメントを作り、HTML を書き、Artifact を載せ、承認待ちの状態を付ける', async () => {
+        fakeGitHub(replies);
+        const dir = tempDir();
+
+        await publish({ report: writeReport(dir), pr: '7', head: 'abc', html: join(dir, 'out.html') });
+
+        expect(calls.map((call) => `${call.method} ${call.path.split('?')[0]}`)).toEqual([
+            'GET /repos/o/r/issues/7/comments',
+            'GET /repos/o/r/issues/7/comments',
+            'POST /repos/o/r/issues/7/comments',
+            'PUT /repos/o/r/pulls/7/artifacts/UI%20Diff',
+            'POST /repos/o/r/statuses/abc',
+        ]);
+        expect(readFileSync(join(dir, 'out.html'), 'utf8')).toContain('<title>UI Diff #7</title>');
+        expect(calls[4]?.body).toMatchObject({ state: 'pending', description: '0/1 画面を承認済み' });
+    });
+
+    test('Artifact を載せられなくても、落とさず、サマリに書いて、状態は付ける', async () => {
+        fakeGitHub({ ...replies, 'PUT /repos/o/r/pulls/7/artifacts': 'fail' });
+        const dir = tempDir();
+        const summary = join(dir, 'summary.md');
+        vi.stubEnv('GITHUB_STEP_SUMMARY', summary);
+
+        await publish({ report: writeReport(dir), pr: '7', head: 'abc' });
+
+        expect(readFileSync(summary, 'utf8')).toContain('UI Diff の Artifact を公開できませんでした');
+        expect(calls.at(-1)?.path).toBe('/repos/o/r/statuses/abc');
+    });
+});
+
+describe('approve（チェックが変わったときの状態の付け直し）', () => {
+    const body = buildChecklist({
+        stories: [{ id: 'a', title: 'A', name: 'N', status: 'added', headHash: 'h1' }],
+        headSha: 'abc',
+        previousBody: '',
+    }).replaceAll('- [ ]', '- [x]');
+
+    test.each([
+        ['PR のコメントではない', { ...botComment(body), issue: { number: 7 } }],
+        ['ボットのコメントではない', { ...botComment(body), comment: { body, user: { login: 'bob' } } }],
+        ['チェックリストのコメントではない', botComment('ただの文')],
+    ])('%s ときは、何も呼ばない', async (_name, event) => {
+        fakeGitHub({});
+        writeEvent(tempDir(), event);
+
+        await approve();
+
+        expect(calls).toEqual([]);
+    });
+
+    test('書き込みの権限が無い人のチェックは、承認として扱わない', async () => {
+        fakeGitHub({ 'GET /repos/o/r/collaborators/alice/permission': { role_name: 'read', permission: 'read' } });
+        writeEvent(tempDir(), botComment(body));
+
+        await approve();
+
+        expect(calls).toHaveLength(1);
+    });
+
+    test('コメントの head が PR の今の head と違えば、状態を変えない', async () => {
+        fakeGitHub({
+            'GET /repos/o/r/collaborators/alice/permission': { role_name: 'write' },
+            'GET /repos/o/r/pulls/7': { head: { sha: 'newer' }, html_url: 'http://p' },
+        });
+        writeEvent(tempDir(), botComment(body));
+
+        await approve();
+
+        expect(calls.some((call) => call.path.includes('/statuses/'))).toBe(false);
+    });
+
+    test('権限があり head も合っていて、全部チェックされていれば、状態を成功にする', async () => {
+        fakeGitHub({
+            'GET /repos/o/r/collaborators/alice/permission': { role_name: 'maintain' },
+            'GET /repos/o/r/pulls/7': { head: { sha: 'abc' }, html_url: 'http://p' },
+        });
+        writeEvent(tempDir(), botComment(body));
+
+        await approve();
+
+        expect(calls.at(-1)?.path).toBe('/repos/o/r/statuses/abc');
+        expect(calls.at(-1)?.body).toMatchObject({ state: 'success', target_url: 'http://p/artifacts' });
+    });
+});
+
+describe('コマンドの引数', () => {
+    test('--名前 値 の組を、表にする', () => {
+        expect(parseArgs(['--report', 'a.json', '--pr', '3'])).toEqual({ report: 'a.json', pr: '3' });
+    });
+
+    test('-- で始まらないものは読み飛ばす', () => {
+        expect(parseArgs(['x', '--pr', '3'])).toEqual({ pr: '3' });
+    });
+});
