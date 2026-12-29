@@ -223,3 +223,34 @@ describe('フォルダから1ページを作る', () => {
         expect(buildReport(dir)).toContain('テスト結果のファイルがありません');
     });
 });
+
+describe('cargo test が2回分続く cargo-test.txt（本体の段と、最後の見本の絵の段）', () => {
+    const made: string[] = [];
+
+    afterEach(() => {
+        made.splice(0).forEach((dir) => rmSync(dir, { force: true, recursive: true }));
+    });
+
+    test('cargo-test.txt に cargo test が2回分（本体と最後の見本の絵の段）続いても、2回目のテストも読み、読み落としにしない', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'paint-report-'));
+        made.push(dir);
+        // 最後の段（ゴールデン画像）が足す分の見本。cargo test の出力の見本（CARGO）の続きに、そのまま続ける。
+        const golden = `     Running tests/golden.rs (target/debug/deps/golden-0123456789abcdef)
+
+running 1 test
+test 見本の絵は今の出力と各チャンネル1以内で一致する ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+`;
+        // `${CARGO}${golden}` は、2つの文を続けた1つの文（check.sh の tee -a が、末尾に足した形）。
+        writeFileSync(join(dir, 'cargo-test.txt'), `${CARGO}${golden}`);
+
+        const summary = buildReport(dir);
+
+        expect(summary).not.toContain('結果を読めませんでした');
+        // map((item) => item.name) は、テストの並びから、名前だけの並びを作る。toContain は、並びに含むか。
+        expect(parseJunit(readFileSync(join(dir, 'cargo.xml'), 'utf8')).map((item) => item.name)).toContain(
+            '見本の絵は今の出力と各チャンネル1以内で一致する',
+        );
+    });
+});
