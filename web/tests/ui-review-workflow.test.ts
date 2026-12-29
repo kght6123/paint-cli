@@ -65,18 +65,21 @@ describe('ui-review.yml は、base の先頭ではなく merge-base と比べる
 
     test('merge-base を求める手順があり、求められなければ止まる（失敗を許さない）', () => {
         // toContain は、文の中に含むこと。not は、その逆。
-        const step = stepWith(text, 'id: merge-base');
+        const step = stepWith(text, 'name: 比べる相手（merge-base）を求める');
         expect(step).toContain('git merge-base "$BASE_TIP" HEAD');
         expect(step).toContain('exit 1');
-        expect(step).toContain('$GITHUB_OUTPUT');
         expect(step).not.toContain('continue-on-error');
     });
 
-    test('base の Storybook の取り出しと、report.json の base は、同じ merge-base を使う', () => {
-        const worktree = stepWith(text, 'git worktree add "');
-        const capture = stepWith(text, 'node web/scripts/ui-review/capture.mts');
-        expect(worktree).toContain('BASE_SHA: ${{ steps.merge-base.outputs.sha }}');
-        expect(capture).toContain('BASE_SHA: ${{ steps.merge-base.outputs.sha }}');
+    test('merge-base は BASE_SHA に書き、base の Storybook の取り出しと撮影（report.json の base）より前に求める', () => {
+        const step = stepWith(text, 'name: 比べる相手（merge-base）を求める');
+        expect(step).toContain('echo "BASE_SHA=$sha" >> "$GITHUB_ENV"');
+        // indexOf は、文が最初に出る位置。小さい方が先に流れる。
+        const at = (needle: string) => text.indexOf(needle);
+        expect(at('比べる相手（merge-base）を求める')).toBeLessThan(at('git worktree add "'));
+        expect(at('git worktree add "')).toBeLessThan(at('node web/scripts/ui-review/capture.mts'));
+        // BASE_SHA は、merge-base の手順以外では、値を決めない（env: で上書きしない）。
+        expect(text.split('\n').filter((line) => /^\s*BASE_SHA:/.test(line))).toEqual([]);
     });
 
     test('base の先頭の SHA は、merge-base を求める手順の env だけで使う', () => {
