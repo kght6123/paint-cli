@@ -17,6 +17,7 @@ function makeRoot(): string {
     return root;
 }
 
+// Partial<型> は、その型の項目を全部「あってもなくてもよい」にした型。{ ...既定の値, ...extra } で、一部だけ上書きした見本を作る。
 function story(extra: Partial<ReportStory>): ReportStory {
     return {
         id: 's',
@@ -34,6 +35,7 @@ function story(extra: Partial<ReportStory>): ReportStory {
     };
 }
 
+// commentUrl: string | null = null は、型と初期値（渡されなければ null）。
 async function render(report: Partial<Report>, commentUrl: string | null = null): Promise<string> {
     const root = makeRoot();
     const full: Report = { baseSha: 'abcdef1234', headSha: '1234567890', stories: [], errors: [], ...report };

@@ -6,19 +6,24 @@
 import { readFile } from 'node:fs/promises';
 // path は「ファイルの場所」を扱う部品。dirname はフォルダ部分、resolve は場所をつなげて絶対の場所にする。
 import { dirname, resolve } from 'node:path';
+// import type は、型だけを読み込む（実行するときは消える）。
 import type { Report, ReportStory } from './report.mts';
 
+// Record<string, string> は、「文字の名前: 文字の値」の表の型。
 const BADGE: Record<string, string> = { changed: '変更', added: '追加', removed: '削除', unchanged: '変化なし' };
 
 // HTML で特別な意味を持つ文字（& < > " '）を、そのまま表示される形（&amp; など）に変える。
 // これをしないと、画面名などに < が入っていたときに HTML が壊れたり、悪いコードが動いたりする。
+// string | number | null | undefined は「文字か、数か、null か、無い」。戻り値の : string は、文字を返す、という型。
 function esc(value: string | number | null | undefined): string {
     // replace の 2 番目に関数を渡すと、合った文字 c ごとに返した文字で置き換える。
     const marks: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    // value ?? '' は、値が無い（null か undefined）とき空の文字にする。marks[c] ?? c は、表に無ければ、その文字のまま。
     return String(value ?? '').replace(/[&<>"']/g, (c) => marks[c] ?? c);
 }
 
 // 画像ファイルを読み、data: URI（画像を文字にして HTML に直接埋め込む形）にする。無ければ null。
+// Promise<string | null> は、「あとで文字か null が届く約束」。async の関数は、必ず Promise を返す。
 async function dataUri(baseDir: string, file: string | undefined): Promise<string | null> {
     if (!file) return null;
     // toString('base64') は、バイトの並びを Base64 という文字の形にする。
@@ -28,6 +33,7 @@ async function dataUri(baseDir: string, file: string | undefined): Promise<strin
 
 // 画像の <img>。画像が無いときの代わりの表示も返す。
 // cls は img に付ける class。スライダーがこの class で並べて表示の画像を探し、同じ画像を使い回す（HTML に画像を 1 回だけ埋め込むため）。
+// cls = '' は、引数の初期値（渡されなければ空の文字）。
 function image(src: string | null, alt: string, cls = ''): string {
     return src ? `<img class="${cls}" src="${src}" alt="${esc(alt)}">` : `<div class="none">${esc(alt)}なし</div>`;
 }
@@ -35,6 +41,7 @@ function image(src: string | null, alt: string, cls = ''): string {
 // 変更のカードの、表示の切り替えのボタン。onclick="..." の中身は、ボタンを押したときに動く短い JavaScript。this は押されたボタン自身。
 // closest('.card') は、いちばん近い親の .card を探す。dataset.mode は data-mode 属性の値。
 // スライダーの img は最初 src が空。ボタンを押したとき、||= で「空のときだけ」並べて表示の画像の src を写す。
+// 条 ? A : B は、条件が真なら A、偽なら B。下の `...${式}...` は、値を埋め込んだ文字（テンプレート文字列）。
 const NAV = `<nav>
     <button onclick="this.closest('.card').dataset.mode='side'">並べて表示</button>
     <button onclick="const c=this.closest('.card');c.querySelectorAll('img[data-from]').forEach((i)=>{i.src||=c.querySelector('.side .'+i.dataset.from).src});c.dataset.mode='slider'">スライダー</button>
@@ -117,14 +124,17 @@ const STYLE = `
 `;
 
 // renderHtml に渡す材料。reportPath は report.json の場所（画像の場所の基準）、commentUrl はチェックリストのコメントの URL。
+// { report, ... }: RenderInput のように、型に名前を付けておくと、引数の形を 1 か所で決められる。
 export type RenderInput = { report: Report; reportPath: string; pr: string | number; commentUrl: string | null };
 
 // 状態ごとの件数を数える。reduce は配列を 1 つの値にまとめる関数（ここでは数の表）。
+// reduce<Record<string, number>> の <...> は、まとめた結果の型を決める印。{ ...acc, [s.status]: 値 } は、acc の項目を全部コピーして、s.status という名前の項目を足す（[ ] で、名前を変数から決める）。
 function countByStatus(stories: ReportStory[]): Record<string, number> {
     return stories.reduce<Record<string, number>>((acc, s) => ({ ...acc, [s.status]: (acc[s.status] ?? 0) + 1 }), {});
 }
 
 // 撮影できなかった見本の一覧（無ければ空の文字）。
+// Report['errors'] は、Report 型の errors 項目の型（添え字の型）。
 function errorList(errors: Report['errors']): string {
     if (!errors.length) return '';
     const items = errors.map((e) => `<li>${esc(e.id)}: ${esc(e.message)}</li>`).join('');
@@ -132,6 +142,7 @@ function errorList(errors: Report['errors']): string {
 }
 
 // HTML 全体を作って文字で返す。commands.mts の publish から呼ばれる。
+// ({ report, ... }: RenderInput) は、引数のオブジェクトを項目の名前でほどいて受け取る書き方（分割代入）に、型を付けたもの。
 export async function renderHtml({ report, reportPath, pr, commentUrl }: RenderInput): Promise<string> {
     // 画像の場所は report.json からの相対の場所なので、report.json のあるフォルダを基準にする。
     const baseDir = dirname(resolve(reportPath));

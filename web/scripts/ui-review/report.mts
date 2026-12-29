@@ -3,6 +3,8 @@
 import type { CaptureError, Story } from './checklist.mts';
 
 // 撮影の結果 1 件。Story に、画素の違いと、変わった見本の画像のファイル名（report.json からの相対）を足したもの。
+// A & B は、A と B の両方の項目を持つ型（交差型）。ここでは、Story の項目に、下の項目を足す。
+// number | null は「数か null」。base?: string は、あってもなくてもよい項目（画像が無いときは無い）。
 export type ReportStory = Story & {
     diffPixels: number | null;
     diffRatio: number | null;
@@ -13,6 +15,7 @@ export type ReportStory = Story & {
     diff?: string;
 };
 
+// 撮影の結果の全体。stories は撮影した全部、errors は撮影に失敗したもの。
 export type Report = {
     baseSha: string | null;
     headSha: string | null;
