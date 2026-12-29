@@ -1,6 +1,7 @@
 // apply が受け取る NDJSON（1 行が 1 つの JSON）を読んで、usecase の Op にする。JSON を読むのは infra の役目。
 use paint_usecase::apply::{ApplyError, NumberedOp};
 use paint_usecase::error::Error;
+use paint_usecase::gradient::parse_shape;
 use paint_usecase::op::Op;
 use paint_usecase::store::ImageRef;
 use paint_usecase::{Place, Point, parse_color};
@@ -64,6 +65,7 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
     match name.as_str() {
         "checkpoint" => checkpoint_op(fields),
         "fill" => fill_op(fields),
+        "gradient" => gradient_op(fields),
         "patch_external" => patch_external_op(fields),
         "patch_self" => patch_self_op(fields),
         "region_add" => region_add_op(fields),
@@ -93,6 +95,42 @@ fn fill_op(fields: &Fields) -> Result<Op, String> {
             .map_err(|_| format!("color は #rrggbb か #rrggbbaa の形にしてください: {color}"))?,
         region: text(fields, "region")?,
     })
+}
+
+fn gradient_op(fields: &Fields) -> Result<Op, String> {
+    let fields = known(
+        fields,
+        &["type", "op", "region", "colors", "shape", "start", "end"],
+    )?;
+    // 色は文字の配列として読み、1 つずつ #rrggbb か #rrggbbaa にする（形が違えば断る）。
+    let colors = fields.get("colors").cloned().unwrap_or_default();
+    let names: Vec<String> =
+        from_value(colors).map_err(|_| "colors は色の文字の配列にしてください".to_string())?;
+    // shape は省ける（省くと linear）。
+    let shape = optional_text(fields, "shape")?.unwrap_or_else(|| "linear".to_string());
+
+    Ok(Op::Gradient {
+        colors: names
+            .iter()
+            .map(|name| {
+                parse_color(name).map_err(|_| {
+                    format!("colors は #rrggbb か #rrggbbaa の形にしてください: {name}")
+                })
+            })
+            .collect::<Result<_, _>>()?,
+        end: xy(fields, "end")?,
+        region: text(fields, "region")?,
+        shape: parse_shape(&shape)
+            .ok_or_else(|| format!("shape は linear か radial にしてください: {shape}"))?,
+        start: xy(fields, "start")?,
+    })
+}
+
+// [x, y] の形の項目を点にして返す。
+fn xy(fields: &Fields, name: &str) -> Result<Point, String> {
+    let found = fields.get(name).cloned().unwrap_or_default();
+
+    from_value(found).map_err(|_| format!("{name} は [x, y] にしてください"))
 }
 
 fn patch_external_op(fields: &Fields) -> Result<Op, String> {
@@ -278,7 +316,7 @@ mod tests {
     use paint_usecase::error::Error;
     use paint_usecase::op::Op;
     use paint_usecase::store::{ImageRef, LogLine, Region};
-    use paint_usecase::{Place, Rgba};
+    use paint_usecase::{Place, Rgba, Shape};
 
     const RED: Rgba = [255, 0, 16, 128];
 
@@ -360,6 +398,28 @@ mod tests {
         )
     }
 
+    // gradient の行と、それと同じ意味の操作の組。
+    fn gradient_pair() -> (LogLine, Op) {
+        (
+            LogLine::Gradient {
+                colors: vec![RED, [0, 0, 255, 255]],
+                end: (7.0, -2.5),
+                image: image("a"),
+                region: "r1".to_string(),
+                seq: 9,
+                shape: Shape::Radial,
+                start: (0.5, 1.0),
+            },
+            Op::Gradient {
+                colors: vec![RED, [0, 0, 255, 255]],
+                end: (7.0, -2.5),
+                region: "r1".to_string(),
+                shape: Shape::Radial,
+                start: (0.5, 1.0),
+            },
+        )
+    }
+
     // 画像を書き換える操作の組。
     fn paint_pairs() -> Vec<(LogLine, Op)> {
         let place = Place {
@@ -417,7 +477,7 @@ mod tests {
             .into_iter()
             .chain(paint_pairs())
             // chain は、並びをつなぐ。[x] は 1 つだけの配列。
-            .chain([stroke_pair()])
+            .chain([stroke_pair(), gradient_pair()])
         {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");
@@ -427,6 +487,37 @@ mod tests {
             let parsed = parse_ops(value.to_string().as_bytes()).expect("読める");
 
             assert_eq!(parsed, [NumberedOp { line: 1, op }]);
+        }
+    }
+
+    #[test]
+    fn gradient_の_shape_は_linear_か_radial_で読み_省くと_linear() {
+        let line = |shape: &str| {
+            format!(
+                "{{\"op\":\"gradient\",\"region\":\"r1\",\"colors\":[\"#ff0000\",\"#0000ff80\"],\"start\":[0,0],\"end\":[4,1.5]{shape}}}"
+            )
+        };
+        let cases = [
+            (line(""), Shape::Linear),
+            (line(",\"shape\":\"linear\""), Shape::Linear),
+            (line(",\"shape\":\"radial\""), Shape::Radial),
+            (line(",\"shape\":null"), Shape::Linear),
+        ];
+
+        for (text, expected) in cases {
+            let parsed = parse_ops(text.as_bytes()).expect(&text);
+
+            assert_eq!(
+                parsed[0].op,
+                Op::Gradient {
+                    colors: vec![[255, 0, 0, 255], [0, 0, 255, 128]],
+                    end: (4.0, 1.5),
+                    region: "r1".to_string(),
+                    shape: expected,
+                    start: (0.0, 0.0),
+                },
+                "{text}"
+            );
         }
     }
 
@@ -537,6 +628,28 @@ mod tests {
             r##"{"op":"stroke","widths":[2],"color":"#ff0000","feather":0}"##,
             // 項目の名前が width（widths ではない）。知らない項目として断られる。
             r##"{"op":"stroke","points":[[1,1]],"width":[2],"color":"#ff0000","feather":0}"##,
+            // gradient の誤りの行。region が無い。
+            r##"{"op":"gradient","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0]}"##,
+            // colors が無い。
+            r##"{"op":"gradient","region":"r1","start":[0,0],"end":[1,0]}"##,
+            // colors が文字（配列でない）。
+            r##"{"op":"gradient","region":"r1","colors":"#ff0000","start":[0,0],"end":[1,0]}"##,
+            // colors の中に、色でない文字がある。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","blue"],"start":[0,0],"end":[1,0]}"##,
+            // colors の中が文字でない。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000",1],"start":[0,0],"end":[1,0]}"##,
+            // start が無い。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"end":[1,0]}"##,
+            // end が 3 つの数（[x, y] でない）。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0,0]}"##,
+            // start が文字。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":"0,0","end":[1,0]}"##,
+            // shape が知らない名前。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"shape":"conic"}"##,
+            // shape が文字でない。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"shape":1}"##,
+            // 知らない項目（color）。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"color":"#ff0000"}"##,
         ];
 
         for line in bad {

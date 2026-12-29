@@ -4,6 +4,7 @@ use crate::checkpoint::{CheckpointRequest, checkpoint, planned};
 use crate::error::Error;
 use crate::export::verified_image;
 use crate::fill::{Fill, fill};
+use crate::gradient::{Gradient, gradient};
 use crate::patch::{PatchExternal, PatchSelf, patch_external, patch_self};
 use crate::region::{RegionAdd, region_add, region_id};
 use crate::rollback::{RollbackRequest, rollback};
@@ -11,6 +12,7 @@ use crate::store::{ImageRef, ProjectReader, Store};
 // Stroke は頼み方の型、stroke はその関数（fill と同じ組）。
 use crate::stroke::{Stroke, stroke};
 use paint_domain::fill::Rgba;
+use paint_domain::gradient::Shape;
 use paint_domain::image::Image;
 use paint_domain::patch::{MAX_EXTERNAL_BYTES, Place};
 use paint_domain::region::{Bounds, Point};
@@ -26,6 +28,14 @@ pub enum Op {
     Fill {
         color: Rgba,
         region: String,
+    },
+    // shape は apply の入力では省ける（省くと linear）。ログの行には常に書く。
+    Gradient {
+        colors: Vec<Rgba>,
+        end: Point,
+        region: String,
+        shape: Shape,
+        start: Point,
     },
     PatchExternal {
         place: Place,
@@ -65,6 +75,7 @@ impl Op {
         match self {
             Self::Checkpoint { .. } => "checkpoint",
             Self::Fill { .. } => "fill",
+            Self::Gradient { .. } => "gradient",
             Self::PatchExternal { .. } => "patch_external",
             Self::PatchSelf { .. } => "patch_self",
             Self::RegionAdd { .. } => "region_add",
@@ -99,6 +110,13 @@ pub fn run_op(
             // ? は、Err ならその場で関数を抜けて返す。.preview.bbox は、返った値の中の中の値。
             Ok((fill(store, &request)?.preview.bbox, None))
         }
+        Op::Gradient {
+            colors,
+            end,
+            region,
+            shape,
+            start,
+        } => run_gradient(store, colors, *end, region, *shape, *start),
         Op::PatchExternal {
             place,
             region,
@@ -132,7 +150,7 @@ pub fn run_op(
         Op::Rollback { id, restored_from } => {
             run_rollback(store, id.as_deref(), restored_from.clone())
         }
-        // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_stroke に分けた。
+        // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_stroke に分けた（gradient と同じ形）。
         Op::Stroke {
             color,
             feather,
@@ -173,6 +191,27 @@ fn run_stroke(
 
     // fill と同じ。stroke(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
     Ok((stroke(store, &request)?.preview.bbox, None))
+}
+
+// gradient の頼み方を作って実行する。版の確かめは apply の入口で済ませるので、expected_revision は None。
+fn run_gradient(
+    store: &mut (impl Store + ProjectReader),
+    colors: &[Rgba],
+    end: Point,
+    region: &str,
+    shape: Shape,
+    start: Point,
+) -> Result<(Bounds, Option<String>), Error> {
+    let request = Gradient {
+        colors: colors.to_vec(),
+        end,
+        expected_revision: None,
+        region: region.to_string(),
+        shape,
+        start,
+    };
+
+    Ok((gradient(store, &request)?.preview.bbox, None))
 }
 
 // checkpoint と rollback は、次の id と、影響する範囲（画像の全体）を planned で先に求める。
@@ -298,6 +337,7 @@ pub(crate) mod tests {
     use crate::checkpoint::{CheckpointRequest, checkpoint};
     use crate::error::Error;
     use crate::fill::{Fill, fill};
+    use crate::gradient::{Gradient, gradient};
     use crate::init::init;
     use crate::patch::{PatchExternal, PatchSelf, patch_external, patch_self};
     use crate::region::{RegionAdd, region_add};
@@ -305,6 +345,7 @@ pub(crate) mod tests {
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     // テストで、コマンドと同じ頼み方を直接作って比べる。
     use crate::stroke::{Stroke, stroke};
+    use paint_domain::gradient::Shape;
     use paint_domain::hash::blake3_hex;
     use paint_domain::image::Image;
     use paint_domain::patch::Place;
@@ -413,6 +454,17 @@ pub(crate) mod tests {
             feather: 0.5,
             points: vec![(0.5, 1.5), (3.5, 1.5)],
             widths: vec![2.0],
+        }
+    }
+
+    // 範囲 r1 を、赤から青へ左から右へ塗る gradient（範囲 r1 を先に足しておく）。
+    pub(crate) fn gradient_op() -> Op {
+        Op::Gradient {
+            colors: vec![[255, 0, 0, 255], [0, 0, 255, 128]],
+            end: (3.5, 1.5),
+            region: "r1".to_string(),
+            shape: Shape::Radial,
+            start: (0.5, 1.5),
         }
     }
 
@@ -573,6 +625,36 @@ pub(crate) mod tests {
         let saved = by_op.read_project().expect("ある").regions;
         // saved[0] は最初の範囲。len は点の数。
         assert!(saved[0].polygon.len() > polygon.len());
+    }
+
+    #[test]
+    fn gradient_の操作は_コマンドと同じ結果になり名前は_gradient() {
+        let mut by_op = stored();
+        let mut by_command = stored();
+        let add = RegionAdd {
+            expected_revision: None,
+            feather: 0.5,
+            polygon: POLYGON.to_vec(),
+            smooth: false,
+        };
+        let request = Gradient {
+            colors: vec![[255, 0, 0, 255], [0, 0, 255, 128]],
+            end: (3.5, 1.5),
+            expected_revision: None,
+            region: "r1".to_string(),
+            shape: Shape::Radial,
+            start: (0.5, 1.5),
+        };
+
+        run_op(&mut by_op, &region_op(Some("r1"))).expect("実行できる");
+        let (bbox, id) = run_op(&mut by_op, &gradient_op()).expect("実行できる");
+        region_add(&mut by_command, &add).expect("範囲");
+        gradient(&mut by_command, &request).expect("塗れる");
+
+        assert_eq!(by_op, by_command);
+        assert_eq!(id, None);
+        assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 4, 3));
+        assert_eq!(gradient_op().name(), "gradient");
     }
 
     #[test]

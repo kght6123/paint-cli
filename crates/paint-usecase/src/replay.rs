@@ -247,7 +247,7 @@ mod tests {
     };
     use crate::error::Error;
     // stroke_op を足した。
-    use crate::op::tests::{MemoryStore, all_ops, region_op, stored, stroke_op};
+    use crate::op::tests::{MemoryStore, all_ops, gradient_op, region_op, stored, stroke_op};
     use crate::op::{Op, run_op};
     // ProjectReader は、読む約束。トレイトのメソッド（read_project）を呼ぶには、その約束を use で取り込む。
     use crate::store::{BlobSource, ImageRef, LogLine, ProjectReader};
@@ -331,6 +331,7 @@ mod tests {
         match line {
             LogLine::Checkpoint { image, .. }
             | LogLine::Fill { image, .. }
+            | LogLine::Gradient { image, .. }
             | LogLine::Init { image, .. }
             | LogLine::PatchExternal { image, .. }
             | LogLine::PatchSelf { image, .. }
@@ -387,6 +388,24 @@ mod tests {
         // [] は空の配列。警告が 1 つも無い。
         assert_eq!(replayed.warnings, []);
         assert_eq!(replayed.applied.steps[1].name, "stroke");
+    }
+
+    #[test]
+    fn gradient_のログを空の保存先で再生すると元と同じになる() {
+        let ops = vec![region_op(Some("r1")), gradient_op()];
+        let first = recorded(&ops);
+        let log = read_log_of(&first, ops);
+        let mut again = MemoryStore::default();
+
+        let replayed =
+            replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
+
+        let image = first.read_project().expect("読める").image;
+        assert_eq!(again.lines, first.lines);
+        assert_eq!(again.read_project(), first.read_project());
+        assert_eq!(again.blobs.get(&image.blob), first.blobs.get(&image.blob));
+        assert_eq!(replayed.warnings, []);
+        assert_eq!(replayed.applied.steps[2].name, "gradient");
     }
 
     #[test]
@@ -456,6 +475,7 @@ mod tests {
                 Op::PatchExternal { source, .. } => Some(source.blob.clone()),
                 Op::Checkpoint { .. }
                 | Op::Fill { .. }
+                | Op::Gradient { .. }
                 | Op::PatchSelf { .. }
                 | Op::RegionAdd { .. }
                 | Op::Rollback { .. }

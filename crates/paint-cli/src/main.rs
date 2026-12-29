@@ -21,6 +21,8 @@ use paint_usecase::Rgba;
 use paint_usecase::checkpoint::CheckpointRequest;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
+// Gradient は、gradient のユースケースへ渡す頼み方の型。Shape は、色の位置の決め方。
+use paint_usecase::gradient::Gradient;
 // PatchSelf は、patch --from self のユースケースへ渡す頼み方の型。
 use paint_usecase::patch::PatchSelf;
 use paint_usecase::region::RegionAdd;
@@ -36,7 +38,7 @@ use paint_usecase::view::ViewRequest;
 use paint_web::guard::parse_allow_host;
 use paint_web::server::Config;
 // Place は、貼る長方形（--place を読んだ結果の型）。
-use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling};
+use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling, Shape};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
 // ExitCode は、プログラムの終了コードを表す型。
@@ -78,6 +80,8 @@ enum Command {
         // String は、持ち主のある文字。r1 のような範囲の id。
         region: String,
     },
+    // Gradient は、範囲を、移り変わる色で塗って、新しい画像にする。--region r1 --colors "#rrggbb #rrggbb" --start x,y --end x,y [--shape linear|radial]。
+    Gradient(GradientArgs),
     // Init { from: ... } のように名前つきの値を持つ。from が、--from に渡すファイルのパス。
     Init {
         // arg(long) は、--from のように「--名前」で受け取る引数にする。
@@ -185,6 +189,33 @@ struct StrokeArgs {
     // 太さも同じ。フィールド名は width で、--width になる（Widths に包む）。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_widths)]
     width: commands::Widths,
+}
+
+// gradient の引数。--colors の色の数（2〜16）と、--start と --end の確かめは、ユースケースがする（終了コード2）。-1,2 のように - で始まる座標も値として受け取る。
+#[derive(Args)]
+struct GradientArgs {
+    #[arg(long, value_parser = commands::parse_colors)]
+    colors: commands::Colors,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    end: paint_usecase::Point,
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    #[arg(long)]
+    region: String,
+    // 付けなければ linear。
+    #[arg(long, value_enum, default_value_t = ShapeArg::Linear)]
+    shape: ShapeArg,
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    start: paint_usecase::Point,
+}
+
+// gradient の --shape の値。
+#[derive(Clone, Copy, ValueEnum)]
+enum ShapeArg {
+    Linear,
+    Radial,
 }
 
 // rollback の引数。戻し先のチェックポイントの id は、位置で受け取る（paint rollback cp-0001）。
@@ -320,6 +351,7 @@ fn run() -> Result<(), Failure> {
             // checkpoint と同じ形で、分岐は run_rollback に分けた。
             Command::Rollback(args) => run_rollback(args),
             // checkpoint と同じ形。分岐は run_stroke に分けた。
+            Command::Gradient(args) => run_gradient(args),
             Command::Stroke(args) => run_stroke(args),
             Command::View {
                 bbox,
@@ -446,6 +478,24 @@ fn run_rollback(args: RollbackArgs) -> Result<(), Failure> {
         &RollbackRequest {
             checkpoint: args.checkpoint,
             expected_revision: args.expected_revision,
+        },
+        args.dry_run,
+    )
+}
+
+// gradient の引数を、ユースケースの頼み方（Gradient）にして呼ぶ。dry_run は、別の引数にする。
+fn run_gradient(args: GradientArgs) -> Result<(), Failure> {
+    commands::run_gradient(
+        &Gradient {
+            colors: args.colors.0,
+            end: args.end,
+            expected_revision: args.expected_revision,
+            region: args.region,
+            shape: match args.shape {
+                ShapeArg::Linear => Shape::Linear,
+                ShapeArg::Radial => Shape::Radial,
+            },
+            start: args.start,
         },
         args.dry_run,
     )

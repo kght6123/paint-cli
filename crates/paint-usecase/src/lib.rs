@@ -14,6 +14,8 @@ pub mod error;
 pub mod export;
 // fill は fill コマンドのユースケース（範囲を単色で塗って、新しい画像にする）。
 pub mod fill;
+// gradient は gradient コマンドのユースケース（範囲を、移り変わる色で塗って、新しい画像にする）。
+pub mod gradient;
 pub mod init;
 // op は、apply とリプレイで使う、操作 1 つ分の型と実行。
 pub mod op;
@@ -42,6 +44,8 @@ pub mod watch;
 // paint-infra は paint-domain に直接つながらない（依存の向きの決まり）ので、画像の型は usecase を通して使う。
 // fill の色の型と、色の文字の読み書きも、同じ理由でここから出す。
 pub use paint_domain::fill::{ColorError, Rgba, format_color, parse_color};
+// gradient の色の並べ方（linear か radial）も、同じ理由でここから出す。
+pub use paint_domain::gradient::Shape;
 pub use paint_domain::hash::blake3_hex;
 pub use paint_domain::image::{Image, ImageError, MAX_BYTES};
 // view の引数の型も、paint-cli が domain に直接つながらないように、ここから出す。

@@ -1,5 +1,6 @@
 use crate::error::Error;
 use paint_domain::fill::Rgba;
+use paint_domain::gradient::Shape;
 // Place は、外部の画像を貼る長方形。ログに残す。
 use paint_domain::patch::Place;
 use paint_domain::region::Point;
@@ -35,6 +36,16 @@ pub enum LogLine {
         image: ImageRef,
         region: String,
         seq: u64,
+    },
+    // gradient の操作。範囲 region を、colors を start から end まで並べた色で塗って、できた画像が image。shape は色の位置の決め方（常に書く）。あとで apply がリプレイできる形。
+    Gradient {
+        colors: Vec<Rgba>,
+        end: Point,
+        image: ImageRef,
+        region: String,
+        seq: u64,
+        shape: Shape,
+        start: Point,
     },
     // Header は先頭の行（形式の版・アプリの版・入力画像のハッシュ）。Init は init の操作で、通し番号 seq を持つ。
     // u64 は 64 ビットの符号なしの整数。

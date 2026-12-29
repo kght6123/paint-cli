@@ -8,7 +8,8 @@ use paint_usecase::store::{
 };
 // format_color は、色を小文字の #rrggbbaa にする（paint-usecase が paint-domain から再公開したもの）。
 // Place は、paint-usecase が paint-domain から再公開したもの（infra は domain に直接つながらない）。MAX_FEATHER は、feather の上限（project.json を読むときの確かめに使う）。
-use paint_usecase::{MAX_FEATHER, Place, Point, Rgba, format_color};
+use paint_usecase::gradient::shape_name;
+use paint_usecase::{MAX_FEATHER, Place, Point, Rgba, Shape, format_color};
 // BTreeSet は、重ならない値の集まり（標準ライブラリ）。
 use std::collections::BTreeSet;
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
@@ -33,6 +34,16 @@ pub fn log_line_json(line: &LogLine) -> Value {
             region,
             seq,
         } => fill_log_json(*color, image, region, *seq),
+        // gradient の行も別の関数に分ける。色の並びは借りたまま、組と数は * で値を取り出す。
+        LogLine::Gradient {
+            colors,
+            end,
+            image,
+            region,
+            seq,
+            shape,
+            start,
+        } => gradient_log_json(colors, *end, image, region, *seq, *shape, *start),
         // header の行も、別の関数（header_log_json）に分ける。format は Copy の数なので、* で値を取り出す。
         LogLine::Header {
             app_version,
@@ -518,6 +529,29 @@ fn stroke_log_json(
     })
 }
 
+// gradient の行。colors は小文字 8 桁の色の配列、start と end は [x, y]、shape は linear か radial。
+fn gradient_log_json(
+    colors: &[Rgba],
+    end: Point,
+    image: &ImageRef,
+    region: &str,
+    seq: u64,
+    shape: Shape,
+    start: Point,
+) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "gradient",
+        "region": region,
+        "colors": colors.iter().map(|color| format_color(*color)).collect::<Vec<_>>(),
+        "shape": shape_name(shape),
+        "start": [start.0, start.1],
+        "end": [end.0, end.1],
+        "image": image_json(image),
+    })
+}
+
 // patch_self の行。offset は組なので、JSON の配列 [dx, dy] にする。
 fn patch_self_log_json(image: &ImageRef, offset: (i32, i32), region: &str, seq: u64) -> Value {
     json!({
@@ -624,8 +658,8 @@ mod tests {
     use super::{confirmed_log_len, log_line_json, parse_project, project_json};
     use paint_usecase::error::Error;
     // テストでも Region を使う。
-    use paint_usecase::Place;
     use paint_usecase::store::{Checkpoint, ImageRef, LogLine, Project, Region};
+    use paint_usecase::{Place, Shape};
     use serde_json::json;
 
     fn image() -> ImageRef {
@@ -947,6 +981,31 @@ mod tests {
             json!({
                 "type": "op", "seq": 6, "op": "fill",
                 "region": "r2", "color": "#ff00ab80",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
+    #[test]
+    fn gradient_の行は範囲と小文字8桁の色の並びと形と始まりと終わりと結果の画像と通し番号を持つ() {
+        let line = LogLine::Gradient {
+            colors: vec![[255, 0, 171, 128], [0, 0, 255, 255]],
+            end: (7.0, 3.25),
+            image: image(),
+            region: "r2".to_string(),
+            seq: 6,
+            shape: Shape::Radial,
+            start: (0.5, -2.0),
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 6, "op": "gradient", "region": "r2",
+                "colors": ["#ff00ab80", "#0000ffff"], "shape": "radial",
+                "start": [0.5, -2.0], "end": [7.0, 3.25],
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );

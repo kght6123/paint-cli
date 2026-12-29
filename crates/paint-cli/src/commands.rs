@@ -18,6 +18,7 @@ use paint_usecase::diff::{DiffRequest, diff};
 use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
+use paint_usecase::gradient::{Gradient, gradient, gradient_preview, shape_name};
 use paint_usecase::init::init;
 use paint_usecase::{MAX_BYTES, MAX_EXTERNAL_BYTES};
 // patch のユースケースと、頼み方の型。self（PatchSelf）と external（PatchExternal、本番と dry-run）。
@@ -44,6 +45,10 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 // ( ) で値を持つ struct（タプル構造体）。中の値は .0 で取り出す。#[derive(Clone, Debug, PartialEq)] は、複製・デバッグ表示・== の比べ方を自動で作る。
 pub struct Polygon(pub Vec<Point>);
+
+// --colors の値。Polygon と同じ理由で、Vec を包む。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Colors(pub Vec<Rgba>);
 
 // --width の値。Polygon と同じ理由で、Vec を包む。
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +231,25 @@ pub fn parse_widths(text: &str) -> Result<Widths, String> {
         .map(Widths)
         // None のときだけ Err(文) にする。{text} は、変数を文に埋め込む。
         .ok_or_else(|| format!("太さは数のカンマ区切りで指定してください（受け取った値: {text}）"))
+}
+
+/// --colors の値 "#rrggbb #rrggbbaa ..."（空白で区切った色）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。色の数（2〜16）の確かめは、塗るときにユースケースがする。
+/// # Errors
+/// 色が `#rrggbb` か `#rrggbbaa` の形でないとき。
+pub fn parse_colors(text: &str) -> Result<Colors, String> {
+    text.split_whitespace()
+        .map(parse_rgba)
+        .collect::<Result<Vec<Rgba>, String>>()
+        .map(Colors)
+}
+
+/// --start と --end の値 x,y（カンマで区切った 2 つの数）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。有限かどうかの確かめは、塗るときにユースケースがする。
+/// # Errors
+/// 「数,数」の形でないとき。
+pub fn parse_xy(text: &str) -> Result<Point, String> {
+    parse_pair(text).map_err(|_| {
+        format!("x,y の形（2 つの数をカンマで区切る）で指定してください（受け取った値: {text}）")
+    })
 }
 
 /// --color の値 `#rrggbb`（不透明）か `#rrggbbaa` を読む。16 進の数字は大文字でも小文字でもよい。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
@@ -445,6 +469,51 @@ fn fill_line(filled: &Filled, request: &Fill) -> Value {
         "bbox": bbox_json(&filled.preview.bbox),
         "tiles": filled.preview.tiles,
         "project_revision": filled.project_revision,
+    })
+}
+
+/// paint gradient --region r1 --colors "#rrggbb #rrggbb" --start x,y --end x,y [--shape linear|radial] [--dry-run] [--expected-revision N]: 範囲を、移り変わる色で塗って、新しい画像（blob）にする。
+/// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
+/// # Errors
+/// .paint か範囲か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、色の数・座標・向きが不正（2）、読めない・書けない（1）。
+pub fn run_gradient(request: &Gradient, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_gradient_preview(request)
+    } else {
+        run_gradient_write(request)
+    }
+}
+
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+fn run_gradient_preview(request: &Gradient) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let preview = gradient_preview(&store, request)?;
+    println!("{}", region_preview_line(&preview, "gradient"));
+    Ok(())
+}
+
+// 塗る。書くので、排他ロックを取る書く側（FsStore）で開く。
+fn run_gradient_write(request: &Gradient) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let painted = gradient(&mut store, request)?;
+    println!("{}", gradient_line(&painted, request));
+    Ok(())
+}
+
+// 塗った結果の 1 行。fill と同じ項目に、頼んだ色・形・始まりと終わりを足す。
+fn gradient_line(painted: &Filled, request: &Gradient) -> Value {
+    json!({
+        "command": "gradient",
+        "dry_run": false,
+        "region_id": request.region,
+        "colors": request.colors.iter().map(|color| format_color(*color)).collect::<Vec<_>>(),
+        "shape": shape_name(request.shape),
+        "start": [request.start.0, request.start.1],
+        "end": [request.end.0, request.end.1],
+        "blob": painted.blob,
+        "bbox": bbox_json(&painted.preview.bbox),
+        "tiles": painted.preview.tiles,
+        "project_revision": painted.project_revision,
     })
 }
 
@@ -781,14 +850,16 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::{
-        Polygon, Widths, external_input_bytes, fill_line, init_line, max_input_bytes, parse_bbox,
-        parse_offset, parse_place, parse_point, parse_polygon, parse_rgba, parse_sampling,
-        parse_widths, patch_external_line, patch_self_line, pick_line, planned_line,
-        region_added_line, region_preview_line, rollback_line, rollback_planned_line, round6,
-        saved_line, stroke_line,
+        Colors, Polygon, Widths, external_input_bytes, fill_line, gradient_line, init_line,
+        max_input_bytes, parse_bbox, parse_colors, parse_offset, parse_place, parse_point,
+        parse_polygon, parse_rgba, parse_sampling, parse_widths, parse_xy, patch_external_line,
+        patch_self_line, pick_line, planned_line, region_added_line, region_preview_line,
+        rollback_line, rollback_planned_line, round6, saved_line, stroke_line,
     };
     use paint_usecase::Picked;
+    use paint_usecase::Shape;
     use paint_usecase::fill::{Fill, Filled};
+    use paint_usecase::gradient::Gradient;
     // テストで、stroke_line に渡す頼み方を作るために使う。
     use paint_usecase::stroke::Stroke;
     // テストで、頼み方を作る。
@@ -1249,6 +1320,69 @@ mod tests {
                 "tiles": 3, "project_revision": 9
             })
         );
+    }
+
+    #[test]
+    fn 塗った結果の行は_fill_と同じ項目に色の並びと形と始まりと終わりを足す() {
+        let painted = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        let request = Gradient {
+            colors: vec![[1, 171, 255, 0], [0, 0, 255, 255]],
+            end: (-3.0, 4.5),
+            expected_revision: None,
+            region: "r2".to_string(),
+            shape: Shape::Radial,
+            start: (1.0, 2.5),
+        };
+
+        let line = gradient_line(&painted, &request);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "gradient", "dry_run": false, "region_id": "r2",
+                "colors": ["#01abff00", "#0000ffff"], "shape": "radial",
+                "start": [1.0, 2.5], "end": [-3.0, 4.5], "blob": "abc",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 9
+            })
+        );
+    }
+
+    #[test]
+    fn 色は空白で区切った_rrggbb_か_rrggbbaa_で読み_数は読む側では確かめない() {
+        assert_eq!(
+            parse_colors("#ff0000 #0000FF80"),
+            Ok(Colors(vec![[255, 0, 0, 255], [0, 0, 255, 128]]))
+        );
+        assert_eq!(
+            parse_colors(" #ff0000  "),
+            Ok(Colors(vec![[255, 0, 0, 255]]))
+        );
+        assert_eq!(parse_colors(""), Ok(Colors(Vec::new())));
+        for text in ["#ff0000 red", "ff0000 #00ff00", "#ff0000,#00ff00", "#ff00"] {
+            let message = parse_colors(text).expect_err("読めない");
+
+            assert!(message.contains("#rrggbb"), "{message}");
+        }
+    }
+
+    #[test]
+    fn 始まりと終わりは_x_y_の2つの数で読み_有限かどうかは読む側では確かめない() {
+        assert_eq!(parse_xy("1.5,-2"), Ok((1.5, -2.0)));
+        assert_eq!(parse_xy("1e2,0"), Ok((100.0, 0.0)));
+        assert!(parse_xy("inf,0").is_ok_and(|(x, _)| x.is_infinite()));
+        for text in ["", "1", "1,2,3", "a,b", "1 2", "1, 2"] {
+            let message = parse_xy(text).expect_err("読めない");
+
+            assert!(message.contains(text), "{message}");
+        }
     }
 
     #[test]
