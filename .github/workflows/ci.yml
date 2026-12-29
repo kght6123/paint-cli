@@ -135,6 +135,8 @@ jobs:
         run: npm run e2e
 
   # ジョブ4: cargo-deny（脆弱性・ライセンス・禁止クレート・重複・出所）。設定は deny.toml。手元の check.sh には入れず、CI だけで流す。
+  # cargo-deny の Action（EmbarkStudios/cargo-deny-action など）は足さない。公式のリリースのバイナリを、固定した版（0.22.3）で取り、sha256 を確かめてから使う。Action を足さないので、権限・外のコードが増えない。
+  # 版を上げるときは、DENY_VERSION と DENY_SHA256（リリースページの .sha256 ファイル、または gh api の assets の digest）を、一緒に直す。Dependabot はこの版を見ないので、人が上げる。
   deny:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -142,22 +144,30 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      # cargo-deny は、中で cargo metadata を動かすので、Rust が要る。check ジョブと同じ作り（rust-toolchain.toml の版を、runner の rustup で入れる）。
       - name: Rust を入れる
         run: |
           version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           [ -n "$version" ] || { echo "rust-toolchain.toml の channel を読めません" >&2; exit 1; }
           rustup toolchain install "$version" --profile minimal --no-self-update
           rustup default "$version"
+      # env は、このステップのシェルに渡す環境変数。版と sha256 を、ここ1か所に書く。
       - name: cargo-deny を入れる
         env:
           DENY_VERSION: 0.22.3
+          # x86_64-unknown-linux-musl のアーカイブの sha256（リリース 0.22.3。gh api repos/EmbarkStudios/cargo-deny/releases/latest の digest と、ダウンロードして数えた値が一致した）。
           DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
         run: |
           archive="cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          # curl の --proto '=https' --tlsv1.2 は、https だけ・TLS 1.2 以上だけを許す。-f は HTTP のエラーで失敗、-sS は進み具合を出さずエラーだけ出す、-L は転送（リダイレクト）に従う。
           curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY_VERSION}/${archive}"
+          # sha256sum --check は、「値  ファイル」の行（2つの空白で区切る）を読んで、合わなければ失敗にする。合わないアーカイブは、展開しない。
           echo "${DENY_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check -
           mkdir "$RUNNER_TEMP/cargo-deny"
+          # --strip-components=1 は、アーカイブの一番上のフォルダ（cargo-deny-0.22.3-…/）を取り除いて展開する。
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/cargo-deny" --strip-components=1
+          # $GITHUB_PATH に書いたフォルダは、このあとのステップの PATH に入る。
           echo "$RUNNER_TEMP/cargo-deny" >> "$GITHUB_PATH"
+      # --locked は、Cargo.lock を書き換えず、そのとおりの版で見る。check は、deny.toml の 4 つ（advisories・bans・licenses・sources）を全部流す。advisories は、RustSec のデータベース（GitHub）を取りにいく。
       - name: cargo-deny check
         run: cargo-deny --locked check
