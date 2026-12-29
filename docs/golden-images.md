@@ -1,6 +1,6 @@
 # ゴールデン画像（見本の絵）
 
-`tests/golden/` の見本の絵と、いまの実装の出力を比べる。比べるのは `./check.sh` の最後の段（ユニットのあと）で、ハーネス設計の §4・§8 と、DESIGN.md §4 の合格基準（別環境は各 ch ±1 以内）に当たる。
+`tests/golden/` の見本の絵と、いまの実装の出力を比べる。比べるのは `./check.sh` の最後の段（ユニットのあと。絞り込まずに `cargo test -p paint-cli --test golden`）で、ハーネス設計の §4・§8 と、DESIGN.md §4 の合格基準（別環境は各 ch ±1 以内）に当たる。
 
 ## 置き方
 - 1つの見本 = `tests/golden/<名前>/` のフォルダ1つ。
@@ -10,6 +10,8 @@
 - 比べ方（`crates/paint-cli/tests/golden.rs`）: 空の作業フォルダで `paint init --from input.png` → `paint apply ops.ndjson` → `paint export out.png` を動かし、`out.png` と `expected.png` を、画素ごと・R・G・B・A ごとに比べる。1つでも差が 1 を超えれば落ちる。
 - 落ちるのは、差が ±1 を超えたとき・大きさが違うとき・`expected.png` があって `ops.ndjson` が無いとき・`ops.ndjson` があって `expected.png` が無いとき。
 - 見本が0個（`tests/golden/` が無い・空）のときは、比べるものが無いので通る。
+- `golden.rs` のテストは、全部 `mod golden` の中にある（テスト名が `golden::` で始まる）。ユニットの段（`cargo test`）は `--skip golden::` でこれを除くので、同じテストが2回流れることはない。最後の段は絞り込まないので、テストの名前が変わっても、比べる段は抜けない。
+- 落ちたときの絵（見本・出力・差分）は、CI では `PAINT_GOLDEN_REPORT_DIR` に書かれ、`check` ジョブのサマリと成果物 `golden-report` で見られる。
 
 ## 見本の中身の決まり
 - 絵は、計算で作った図形だけ（四角・円・グラデーション・透明の縁・ぼかしのかかった塗りなど）。人物の絵、名前、写真は入れない。
