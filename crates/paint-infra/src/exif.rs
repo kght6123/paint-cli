@@ -10,6 +10,12 @@ const EXIF_HEADER: &[u8] = b"Exif\0\0";
 // 0x0112 は 16 進数の書き方（10 進で 274）。u16 は 16 ビットの符号なしの整数。
 const ORIENTATION_TAG: u16 = 0x0112;
 
+// EXIF の ColorSpace の項目の場所。IFD0 の ExifIFD（0x8769）が指す先の IFD に、ColorSpace（0xA001）がある。
+// 0x8769 は ExifIFD への指し手のタグ番号（16 進数）。
+const EXIF_POINTER_TAG: u16 = 0x8769;
+// 0xA001 は ColorSpace のタグ番号。
+const COLOR_SPACE_TAG: u16 = 0xA001;
+
 // TIFF の中身（EXIF の印の後ろ）と、バイト順。
 // 'a は、借りた値がいつまで生きるかの名前（ライフタイム）。bytes は借りたバイト列なので、Tiff は元のバイト列より長く生きられない。
 struct Tiff<'a> {
@@ -102,6 +108,47 @@ pub fn orientation(jpeg: &[u8]) -> Result<Orientation, Error> {
     Ok(Orientation::Normal)
 }
 
+/// JPEG の EXIF の ColorSpace（1 は sRGB、0xFFFF は未校正）。EXIF か項目が無い・読めないときは `None`（壊れた EXIF は `orientation` が断る）。
+// #[must_use] は、戻り値を捨てると警告が出る指示。Option<u16> は、値がある（Some）か、無い（None）か。
+#[must_use]
+pub fn color_space(jpeg: &[u8]) -> Option<u16> {
+    // exif_body は EXIF の区画の中身（TIFF）を返す。? は、None ならその場で None を返す。
+    let body = exif_body(jpeg)?;
+    // バイト順の印。match の腕の b"II" は、2 バイトのバイト列と比べる形。_ は残り全部で、読めないので None を返す。
+    let big = match body.get(..2)? {
+        b"II" => false,
+        b"MM" => true,
+        _ => return None,
+    };
+    let tiff = Tiff { big, bytes: body };
+    // IFD0（最初の項目の並び）の場所は、4 バイト目の 4 バイト。usize::try_from(x).ok()? は、入りきらなければ None で抜ける。
+    let ifd0 = usize::try_from(tiff.long(4)?).ok()?;
+    // IFD0 の中から ExifIFD への指し手（0x8769）の項目を探し、その値（8 バイト目の 4 バイト）が指す先の IFD に ColorSpace（0xA001）がある。
+    let pointer = entry_of(&tiff, ifd0, EXIF_POINTER_TAG)?;
+    // checked_add(8) は、足してあふれたら None（orientation と同じく、巨大な場所で落ちない）。
+    let exif_ifd = usize::try_from(tiff.long(pointer.checked_add(8)?)?).ok()?;
+    let entry = entry_of(&tiff, exif_ifd, COLOR_SPACE_TAG)?;
+    // 値は SHORT（2 バイト）で、項目の 8 バイト目に左づめで入る（どちらのバイト順でも同じ位置）。最後の式が戻り値。
+    // 値の場所も、あふれたら None。
+    tiff.short(entry.checked_add(8)?)
+}
+
+// IFD（項目の数 2 バイト＋項目 12 バイトずつ）から、タグの合う項目の場所を探す。見つからなければ None。
+// &Tiff は借りた Tiff（'_ は省略）。
+fn entry_of(tiff: &Tiff, ifd: usize, tag: u16) -> Option<usize> {
+    // usize::from(x) は、u16 を usize に広げる。短い値を読めなければ ? で None。
+    let count = usize::from(tiff.short(ifd)?);
+    // (0..count) は 0 から count 未満の範囲。map で各番号を項目の場所に変え、find で、タグが合う最初のものを探す。
+    // |&entry| は、借りた値から中身を取り出す書き方。tiff.short(entry) == Some(tag) は、読めて、しかもタグが同じか。
+    // 項目の並びの始まり（項目の数の 2 バイトの後ろ）。
+    let first = ifd.checked_add(2)?;
+    // find_map は、各番号に式を当てて、最初に Some になった値を返す。式の中の ? は、None ならその番号を飛ばす（式から None を返す）。checked_mul(12) は、掛けてあふれたら None。
+    (0..count).find_map(|index| {
+        let entry = first.checked_add(index.checked_mul(12)?)?;
+        (tiff.short(entry)? == tag).then_some(entry)
+    })
+}
+
 // 向きの項目（12 バイト）を読む。型は SHORT（3）、数は 1、値は 1〜8。
 // &Tiff は借りた Tiff。Tiff<'_> の '_ は省略してある。
 fn entry_orientation(tiff: &Tiff, entry: usize) -> Result<Orientation, Error> {
@@ -142,7 +189,7 @@ fn exif_body(jpeg: &[u8]) -> Option<&[u8]> {
 
 // 区画の前の詰め物の 0xFF（FF FF E1 のように続く）を読み飛ばして、印の 0xFF から始まる並びにする。
 // 戻り値の &[u8] は、引数 bytes の一部を借りたスライス（ライフタイムは省略）。
-fn without_padding(bytes: &[u8]) -> &[u8] {
+pub(crate) fn without_padding(bytes: &[u8]) -> &[u8] {
     // .take_while(|&&byte| 条件) は、条件が true の間だけ取り出す。|&&byte| は、借りた値の借り（&&u8）から中身を取り出すパターン。.count() は個数。
     let fills = bytes.iter().take_while(|&&byte| byte == 0xFF).count();
     // .saturating_sub(1) は、1 引いて、0 より小さくなるときは 0 にする。.unwrap_or_default() は、None のとき既定の値（空のスライス）にする。
@@ -157,7 +204,7 @@ fn broken(reason: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::orientation;
+    use super::{color_space, orientation};
     use crate::test_jpeg::{exif_body, jpeg};
     use paint_usecase::Orientation;
     use paint_usecase::error::Error;
@@ -224,6 +271,19 @@ mod tests {
                 "{padding} 個"
             );
         }
+    }
+
+    #[test]
+    fn color_space_は項目の場所が巨大でも落ちずに_none_にする() {
+        // IFD0 の場所（10 番目から 4 バイト）を最大にした EXIF と、ExifIFD への指し手の値（24 番目から 4 バイト）を最大にした EXIF。
+        let mut ifd0 = exif_body(6, false);
+        ifd0[10..14].copy_from_slice(&[0xFF; 4]);
+        let mut pointer = exif_body(6, false);
+        pointer[16..18].copy_from_slice(&[0x69, 0x87]);
+        pointer[24..28].copy_from_slice(&[0xFF; 4]);
+
+        assert_eq!(color_space(&with_exif(ifd0)), None);
+        assert_eq!(color_space(&with_exif(pointer)), None);
     }
 
     #[test]
