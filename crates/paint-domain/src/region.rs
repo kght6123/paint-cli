@@ -56,7 +56,7 @@ pub struct Bounds {
 
 // 被覆率マスク。bounds の中だけ値を持ち（幅 × 高さ、1 行ずつ左から右、上から下の順）、その外は厳密に 0.0。bounds が None なら、画像の中に値のある画素が無い。
 // f64 は NaN（数でない値）があるので Eq を付けられない。PartialEq だけで == は使える。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 // フィールドに pub が無いので、外からは直接作れない（作るのは、このファイルの関数だけ）。Option<Bounds> は Some(範囲) か None。Vec<f64> は f64 を並べた伸びる配列。
 pub struct Mask {
     bounds: Option<Bounds>,
@@ -267,6 +267,34 @@ pub fn region_mask(
     Ok(Mask {
         bounds: Some(Bounds::from(plan.out)),
         values,
+    })
+}
+
+// 被覆率を自分で数える図形（線など）の、ぼかし付きマスクを作る。bbox は、図形を囲む画素の範囲 [x0, y0, x1, y1]（x1 と y1 は含まない）。
+// count は、被覆率を数える範囲 [x0, y0, x1, y1]（画像の外に出ることもある）を受け取り、その範囲の被覆率を、1 行ずつ左から右、上から下の順に返す。
+// 範囲の決め方・大きさの上限・ぼかし・値を持つ範囲は、region_mask と同じ。
+pub(crate) fn shape_mask<E: From<RegionError>>(
+    bbox: [i64; 4],
+    feather: f64,
+    size: (u32, u32),
+    count: impl FnOnce([i64; 4]) -> Result<Vec<f64>, E>,
+) -> Result<Mask, E> {
+    let radius = feather_radius(feather)?;
+    let bbox = Rect {
+        x0: bbox[0],
+        x1: bbox[2],
+        y0: bbox[1],
+        y1: bbox[3],
+    };
+    let Some(plan) = plan_window(bbox, radius, size.0, size.1)? else {
+        return Ok(Mask::default());
+    };
+    let cover = plan.cover;
+    let coverage = count([cover.x0, cover.y0, cover.x1, cover.y1])?;
+
+    Ok(Mask {
+        bounds: Some(Bounds::from(plan.out)),
+        values: smooth(coverage, &plan, feather),
     })
 }
 
@@ -663,7 +691,16 @@ fn plan_rect(
     width: u32,
     height: u32,
 ) -> Result<Option<Plan>, RegionError> {
-    let bbox = pixel_rect(polygon);
+    plan_window(pixel_rect(polygon), radius, width, height)
+}
+
+// 図形を囲む範囲 bbox を、半径だけ広げて画像の中に切って、段取りにする。
+fn plan_window(
+    bbox: Rect,
+    radius: i64,
+    width: u32,
+    height: u32,
+) -> Result<Option<Plan>, RegionError> {
     let canvas = Rect {
         x0: 0,
         x1: i64::from(width),
