@@ -1,0 +1,71 @@
+# 画面の差分のレビューの、公開の半分。ui-review.yml（撮影。PR の head のコードを、読み取りだけの権限で動かす）が終わったら動き、成果物 ui-review-capture を「データとして」検査してから、PR にコメント・Artifacts・状態「UI Review」を書く。
+# 書き込みの権限（下の permissions）を持つのは、このワークフローと、ui-review-approve.yml だけ。ここでは、PR の head のコードを取り出さず、動かさない。
+#   - checkout するのは、既定のブランチ（main など）の web/scripts/ui-review だけ。
+#   - 成果物の中身は信用しない。形・大きさ・id・画像の場所を、validate.mts が検査する（通らなければ、状態「UI Review」を失敗にして止める）。PR の番号と head の SHA は、成果物ではなく、この出来事（workflow_run）の値を使う。
+# pull_request_target は使わない。フォークからの PR は、撮影（ui-review.yml）が動かないので、ここも動かない。秘密の値は使わず、GITHUB_TOKEN だけを使う。
+# 注意: workflow_run のワークフローは、既定のブランチにあるファイルだけが使われる。このファイルが main に入るまでは、動かない。
+name: UI Review publish
+
+on:
+  # workflow_run は、別のワークフローの実行に関する出来事。workflows: は対象の名前（ui-review.yml の name）、types: [completed] は、終わったとき。
+  workflow_run:
+    workflows: [UI Review capture]
+    types: [completed]
+
+# contents: read は、既定のブランチのスクリプトを取り出す。actions: read は、撮影の成果物を取り出す。pull-requests: Artifacts の公開 / statuses: 状態「UI Review」/ issues: チェックリストのコメント（PR のコメントは Issue の API で書く）。
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  statuses: write
+  issues: write
+
+# 同じ PR の公開は、1 つずつ動かす（古いものを途中で止めない。古い head の結果は、スクリプトが何も書かずに終わる）。github.event.workflow_run.pull_requests[0].number は、その実行に結びついた PR の番号。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.pull_requests[0].number }}
+
+jobs:
+  publish:
+    name: Publish UI Review
+    runs-on: ubuntu-latest
+    # 条件を全部満たすときだけ動く。撮影が成功し、PR の出来事で、同じリポジトリの PR で、PR に結びついているとき。&& は「かつ」。>- は、次の行からの複数行を 1 行につなげる書き方。
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].number
+    timeout-minutes: 10
+    env:
+      # この出来事の値を、変数にして、下の run: から読む。PR の番号・SHA・実行の番号は、GitHub が決める値で、PR の作者が書き換えられない（成果物の中身は、そうではない）。
+      PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      # SHA 固定の checkout（ci.yml と同じ）。ref は既定のブランチ。sparse-checkout は、取り出すフォルダを絞る（PR のコードは取り出さない）。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: web/scripts/ui-review
+          persist-credentials: false
+      # npm ci はしない。公開は、Node.js 付属の部品と fetch だけで動く（playwright は要らない）。
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      # gh（runner に入っている GitHub の CLI）で、撮影の実行の成果物を取り出す（新しい Action は足さない）。GH_TOKEN は、gh が使う鍵。--name は成果物の名前、--dir は取り出す場所。
+      - name: 撮影の成果物を取り出す
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name ui-review-capture --dir "$RUNNER_TEMP/capture"
+      # 検査（validate.mts）に通った成果物だけを、コメント・Artifacts・状態に公開する。HTML（report.html）は、検査済みの report.json と画像から、ここで作る。
+      - name: 検査して、チェックリストと Artifact を公開する
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node web/scripts/ui-review/cli.mts publish --report "$RUNNER_TEMP/capture/report.json" --pr "$PR_NUMBER" --head "$HEAD_SHA" --html "$RUNNER_TEMP/report.html"
+      # Artifacts タブが見られない人のための控え（HTML だけ。取り出した成果物は残さない）。Actions の画面から zip で取れる。always() は、前の手順が失敗しても流す。upload-artifact は ci.yml と同じ版（SHA 固定）。
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ui-review-report
+          path: ${{ runner.temp }}/report.html
+          if-no-files-found: ignore
+          retention-days: 7

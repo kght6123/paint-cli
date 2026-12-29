@@ -1,6 +1,6 @@
 # ハーネス設計（作り方の決まり）
 
-最終更新: 2026-12-29（フロントの土台・`serve`・検査を、mainの今の形に合わせた）
+最終更新: 2026-12-29（検査、PRで見るもの、Dependabotを、mainの今の形に合わせた）
 
 ## 考え方
 人はまず動きと見た目を見る。コードは、読みたいときに読める状態にしておく。
@@ -55,7 +55,7 @@ web/src/
 ### TypeScript
 - `strict: true`、`allowJs: false`
 - **JSのファイルは作らない。** `.js` / `.jsx` / `.mjs` / `.cjs` がリポジトリにあればCIを落とす。設定もスクリプトも `.ts` / `.mts` で書き、Nodeでそのまま動かす
-- `pr-ui-review` スキルの5ファイルは `.mjs` なので、型を付けて `.mts` に直して入れる（まだ入れていない）
+- `pr-ui-review` スキルの `.mjs` は、型を付けた `.mts` に直して `web/scripts/ui-review/` に置いた。PRの結果をまとめるスクリプトも `web/scripts/` の `.mts`
 - Oxlintの自作ルールはTypeScriptで書き、`web/lint/paint-plugin.ts` に置く。`import()` と `require`、`window.fetch` のような呼び方、`<Context.Provider>` を止める
 - Oxlintでできない検査（JSのファイル、検査を黙らせるコメント、ストーリーの有無、部品の中の順番）は、`web/checks/` の `.mts` のスクリプトにする
 - ビルドでできるJSはコミットしない
@@ -141,8 +141,8 @@ fn fill(input: Input, store: &impl Store) -> Result<Output> {
 | テストを消す・飛ばす（`#[ignore]`、`.skip`、`.only`） | 禁止。テストの数が減ったPRも、人のラベル `allow-test-decrease` が要る |
 | 書きかけ・消し忘れ（`todo!`、`dbg!`、`console.log`） | 禁止 |
 | 大きすぎる関数とPR（関数60行、PR 300行） | 超えたら赤。PRは人のラベル `allow-large-pr` で通せる |
-| 危ない・使えないライブラリ | `cargo-deny` で脆弱性とライセンスを見る（まだ入れていない）。新しい依存を足すPRは、人のラベル `allow-new-dependency` が要る |
-| テストが通るだけで何も確かめていない | `cargo-mutants` で、変えた行をわざと壊してもテストが落ちるか見る。`patch` ができてから入れ、最初は結果を載せるだけ（まだ入れていない） |
+| 危ない・使えないライブラリ | `cargo-deny` で脆弱性、ライセンス、同じクレートの版の重複、取得元を見る（設定は `deny.toml`。CIだけで流す）。新しい依存を足すPRは、人のラベル `allow-new-dependency` が要る |
+| テストが通るだけで何も確かめていない | `cargo-mutants` で、変えた行をわざと壊してもテストが落ちるか見る。CIがPRごとに流し、結果をジョブのサマリに載せるだけで、赤にはしない |
 | 「できました」と言って確認を飛ばす | Claude Codeのフックで、終わる前に `./check.sh` を必ず流す（まだ入れていない） |
 
 - 本当の壁はCI。フックはClaude Codeでしか効かず、編集の禁止もシェルのコマンドで抜けられる
@@ -154,28 +154,50 @@ fn fill(input: Input, store: &impl Store) -> Result<Output> {
 - フロント: `web/vite.config.ts`、`web/tsconfig.json`、`web/e2e/vitest.config.ts`、`web/lint/`、`web/checks/`、`web/.storybook/`、`web/tests/violations/`、検査そのもののテスト（`web/tests/` の `lint-violations` / `checks` / `order` / `pipeline` の `.test.ts` と `tree.ts`）、`web/package.json` の `scripts` や `engines` など
 - 共通: `check.sh`、`.github/`、`tests/golden/`、`acceptance.json` の `passes` 以外
 
-`./check.sh` は次の順で流し、1分以内を保つ。ゴールデン画像は、入れたら最後に足す。
+`./check.sh` は次の順で流す。目安は1分以内（2026-12-29の計測で、CIは36秒、手元のMacは111〜132秒。手元はまだ届いていない）。
 
 1. 書式（`cargo fmt`、`vp fmt`）
 2. 画面のビルド（`vp build`）。`paint` に埋め込むので、Rustのビルドより先
 3. 静的解析（`cargo clippy`、`vp check`）
 4. 自作チェック（`paint-check`、`web/checks/`）
 5. テスト（`cargo test`、`vp test`）。`paint` を動かすバックのE2Eも、ここに入る
+6. ゴールデン画像（`cargo test -p paint-cli --test golden`）。`tests/golden/` の見本6つの操作列を本物の `paint` で動かし、`expected.png` と各チャンネル±1以内で比べる。この比較は5では飛ばす。置き方と直し方は `docs/golden-images.md`
 
-CIのジョブは、`check`（`./check.sh` と同じ）、`storybook`（ビルドと操作テスト）、`e2e`（本物の `paint serve` を開く）と、PRだけで動く `pr-guard`。ブラウザを使う2つはCIだけで流す。
+CIのジョブ（`check` のほかは、CIだけで流す）:
+
+| ジョブ | すること | 動くとき |
+|---|---|---|
+| `check` | `./check.sh` と同じ | PRとmain |
+| `storybook` | Storybookのビルドと操作テスト | PRとmain |
+| `e2e` | 本物の `paint serve` をChromiumで開く | PRとmain |
+| `deny` | `cargo-deny` | PRとmain |
+| `pr-guard` | 検査の設定、大きさ、新しい依存、テストの減り | PR |
+| `mutants` | 変えたRustの行への `cargo-mutants`。赤にしない。40分で打ち切る | PR |
+| `UI Review capture` | 画面の撮影と見比べ（5章） | PR |
+
+`cargo-deny` と `cargo-mutants` は、版とSHA-256を固定した公式のバイナリをCIで取る。手元には入れなくてよい。
 
 ## 5. PRで見るもの
-Artifactsタブに3枚のページを載せる。3枚とも、まだ入れていない。
+3つのページを作る。
 
-1. 画面の差分: `pr-ui-review` スキル。Storybookを変更前と後で撮影し、画面ごとにチェックを付けて承認する
-2. 絵の差分: ゴールデン画像の before / after / 差分
-3. テスト結果: 4種類のテストの成功・失敗の一覧（JUnit形式を1ページにまとめる）
+| ページ | 中身 | 見る場所 |
+|---|---|---|
+| 画面の差分 | Storybookを変更前と後で撮影して見比べる。変わった画面ごとに、ボットのコメントでチェックを付けて承認する | PRのArtifactsタブと、Actionsの成果物 `ui-review-report` |
+| 絵の差分 | ゴールデン画像の見本 / 今の出力 / 差分。比較が落ちたときだけ作る | `check` ジョブのサマリと、成果物 `golden-report` |
+| テスト結果 | `./check.sh` で流したテストの成功・失敗の一覧（JUnit形式も付ける） | `check` ジョブのサマリと、成果物 `test-report` |
+
+画面の差分の決まり（手順と限界は `docs/ui-review.md`）:
+
+- workflowは3本。PRのコードを動かす撮影（`ui-review.yml`）は読み取りの権限だけにし、書き込みの権限を持つ公開（`ui-review-publish.yml`）と承認（`ui-review-approve.yml`）は、mainのスクリプトだけを動かす
+- 比べる相手は、PRの枝がbaseから分かれた所（merge-base）
+- 違う画素が全体の0.001%以下なら、描画のぶれとして「変化なし」にする
+- 全部にチェックが付くか、変わった画面が無ければ、状態「UI Review」が成功になる。チェックを数えるのは、書き込みの権限がある人の分だけ
+- 撮影の結果はPRのコードが作るので、本物の画像かどうかまでは確かめられない。フォークからのPRでは動かさない
 
 PRの説明は固定の4点: できるようになったこと（3行以内）、実行したコマンド、設計書のどの章か、`acceptance.json` のどれが通ったか。
 
-- Pull request artifactsはパブリックプレビューで、見る人がFeature previewで有効にする。同じページをActionsの成果物にも残す
-- 承認のワークフローは、mainに入ってから動く
-- マージを止めるには「UI Review」とCIを必須チェックにする。非公開リポジトリではGitHub Proか有料の組織プランが要る
+- Pull request artifactsはパブリックプレビューで、見る人がFeature previewで有効にする。無効でも、Actionsの成果物とチェックリストのコメントで見られる
+- マージを止めるには、状態「UI Review」とCIのジョブを必須チェックにする（リポジトリの設定で、人が決める）。非公開リポジトリではGitHub Proか有料の組織プランが要る
 
 ## 6. コードを読めるように（RustもReactも）
 `syntax-comments` スキルを毎回のPRで使う。
@@ -188,12 +210,13 @@ PRの説明は固定の4点: できるようになったこと（3行以内）�
 - 難しい書き方（複雑なライフタイム、自作マクロ、凝ったジェネリクス）は避け、使うならPRに理由を書く
 
 ## 7. アップデートに追従する（Dependabot）
-Dependabotの設定は、まだ入れていない。版の固定（ロックファイルと `rust-toolchain.toml`）は入っている。
+設定は `.github/dependabot.yml`。
 
-- 週1回、Cargo・npm・GitHub Actionsを見る
+- 週1回（月曜）、Cargo・npm・GitHub Actionsを見る
 - マイナーとパッチは1つのPRにまとめ、メジャーは分ける。Storybook関係とTailwind関係は、それぞれ1つの組にする
 - 公開から7日待ってから上げる。セキュリティの更新は待たない
 - `Cargo.lock` と `package-lock.json` を入れ、Rustの版は `rust-toolchain.toml` で固定する
+- CIのActionは、コミットのSHAで固定する。上げるPRは `.github/` を触るので、ラベル `allow-config` が要る
 - テストが全部通り、画面も絵も変わらなければマージしてよい。自動マージは最初は入れない
 
 ## 8. 受け入れ条件と役割
@@ -205,18 +228,20 @@ Dependabotの設定は、まだ入れていない。版の固定（ロックフ�
 - 1PR = 1コマンドか1部品。300行の数え方から、コメントとテストは除く
 
 ## 置くファイル
-`AGENTS.md`（地図だけ、100行以内）、`DESIGN.md`、`acceptance.json`、`check.sh`、`rust-toolchain.toml`、`deps-allowed.toml`、`crates/`、`tools/`（自作の検査）、`web/`、`docs/`、`.github/`。まだ無いもの: `tests/golden/`、`scripts/ui-review/`
+`AGENTS.md`（地図だけ、100行以内）、`DESIGN.md`、`acceptance.json`、`check.sh`、`rust-toolchain.toml`、`deps-allowed.toml`、`deny.toml`、`crates/`、`tests/golden/`（見本の絵）、`tools/`（自作の検査）、`web/`（画面と、`web/scripts/` のPRの結果をまとめるスクリプト）、`docs/`、`.github/`
 
 ## やらないこと
 文書を見回る常駐エージェント、品質スコア、複数ブラウザのE2E、カバレッジの目標値、重複コードと使っていないコードの検出（困ってから）
 
 ## 確かめたこと（2026-12-29、main）
-- この組み合わせは動いていて、`check` / `storybook` / `e2e` の3つのジョブが通る
+- この組み合わせは動いていて、mainの `check` / `storybook` / `e2e` / `deny` の4つのジョブが通る
+- PRでは `mutants` が4〜6分、`UI Review capture` が1分あまりで終わった
 - Oxlintの設定とTypeScriptの自作ルール、`vitest/valid-title` での日本語の判定、Vite PlusでのReact CompilerとTailwindの組み合わせも動く
 - 宣言の順番の自作チェックは、RustとReactの両方にある
 
 ## まだ確かめていないこと
-- `pr-ui-review` を入れたときのCIの時間。Storybookを変更前と後で2回作るので長くなる
+- 変更の大きいPRで、`mutants` が40分に収まるか
+- 画面が本当に変わったPRでの、チェックリストの承認の流れ
 - 7日、300行、60行、往復2回、1分以内は、この規模に合わせた目安
 
 ## 参考

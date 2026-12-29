@@ -2,6 +2,8 @@
 // commands は、コマンドごとの組み立て（本物のファイルや PNG の部品を usecase に渡す）。
 // apply_command は、apply の組み立て（commands.rs が大きいので別にした）。
 mod apply_command;
+// color_warning は、sRGB と確認できない入力画像への警告の出し方（color_warning.rs）。
+mod color_warning;
 mod commands;
 mod failure;
 // serve_command は、paint serve の組み立て（serve_command.rs）。

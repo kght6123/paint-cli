@@ -1,4 +1,5 @@
 // crate:: は、このクレート（paint-cli）の一番上から数えたパス。
+use crate::color_warning::warn_if_not_srgb;
 use crate::failure::Failure;
 // paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。read_file_limited は、読む前にファイルの大きさを見る。
 use paint_infra::diffs::diff_json;
@@ -63,6 +64,8 @@ pub fn run_init(from: &Path) -> Result<(), Failure> {
     // env!("CARGO_PKG_VERSION") は、ビルドのときに Cargo.toml の version を文字として埋める。ログのヘッダの「アプリの版」になる。
     let project = init(&mut store, env!("CARGO_PKG_VERSION"), &image)?;
 
+    // sRGB と確認できない画像なら、標準エラーに警告を 1 行出す（色は変換しない。終了コードも変えない）。
+    warn_if_not_srgb(&bytes);
     // 結果は標準出力に1行の JSON で出す（画像そのものは出さない）。
     // println! は標準出力に1行出す（eprintln! の標準エラーでないほう）。
     println!("{}", init_line(&project));
@@ -495,30 +498,34 @@ pub fn run_patch_external(
         region,
     };
 
-    if dry_run {
+    // 結果の 1 行は、成功したときだけ作る（失敗は ? で、ここより前に抜ける）。if は値を返す式で、どちらの枝の値も、同じ型（Value）の line に入る。
+    let line = if dry_run {
         // dry-run は、読む側だけで動く。
-        run_patch_external_preview(&request)
+        run_patch_external_preview(&request)?
     } else {
         // 本番は、書く側（排他ロック）で動く。
-        run_patch_external_write(&request)
-    }
+        run_patch_external_write(&request)?
+    };
+    // init と同じく、成功したあとに警告を出す（失敗のとき、警告とエラーの 2 行にならない）。--dry-run でも出す（読み込みは本番と同じ）。
+    warn_if_not_srgb(&bytes);
+    // println!("{line}") は、{line} に変数の値を入れて標準出力に 1 行出す（Value は、そのまま JSON の文字として出る）。
+    println!("{line}");
+    Ok(())
 }
 
-// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。結果の 1 行を返す（表示は呼び出し側）。
 // '_ は、ライフタイムの名前を省く書き方（借りた external が、この間は生きている）。
-fn run_patch_external_preview(request: &PatchExternal<'_>) -> Result<(), Failure> {
+fn run_patch_external_preview(request: &PatchExternal<'_>) -> Result<Value, Failure> {
     let store = FsReader::open(Path::new("."))?;
     let preview = patch_external_preview(&store, request)?;
-    println!("{}", region_preview_line(&preview, "patch"));
-    Ok(())
+    Ok(region_preview_line(&preview, "patch"))
 }
 
-// 貼る。書くので、排他ロックを取る書く側（FsStore）で開く。
-fn run_patch_external_write(request: &PatchExternal<'_>) -> Result<(), Failure> {
+// 貼る。書くので、排他ロックを取る書く側（FsStore）で開く。結果の 1 行を返す（表示は呼び出し側）。
+fn run_patch_external_write(request: &PatchExternal<'_>) -> Result<Value, Failure> {
     let mut store = FsStore::open(Path::new("."))?;
     let done = patch_external(&mut store, request)?;
-    println!("{}", patch_external_line(&done, request));
-    Ok(())
+    Ok(patch_external_line(&done, request))
 }
 
 // 貼った結果の 1 行。blob は新しい画像の名前。place は [x, y, w, h]。外部の画像の blob の名前は、ログ（log.ndjson の source）にある。
