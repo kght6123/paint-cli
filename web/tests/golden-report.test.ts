@@ -10,9 +10,10 @@ import {
     renderGoldenMarkdown,
 } from '../scripts/golden-report/report.mts';
 
+// made は、作った一時フォルダの場所を覚えておく（string[] は文字の並びの型）。afterEach で、自分で作ったものだけ消す。
 const made: string[] = [];
 
-// 一時フォルダに、見本のフォルダ1つ分を作る。files は「ファイル名: 中身」の表。
+// 一時フォルダに、見本のフォルダ1つ分を作る。files は「ファイル名: 中身」の表（Record<文, 文>）。: void は、値を返さない関数の型。mkdirSync の recursive は、途中のフォルダも作る。
 function makeCase(root: string, name: string, files: Record<string, string>): void {
     mkdirSync(join(root, name), { recursive: true });
     Object.entries(files).forEach(([file, text]) => writeFileSync(join(root, name, file), text));
@@ -51,6 +52,7 @@ describe('落ちた見本の読み込み', () => {
         const root = makeRoot();
         makeCase(root, 'x', { 'problem.txt': 'x', 'expected.png': 'E' });
 
+        // btoa(文) は、文を base64 にする。テストでは、本物の PNG でなく 'E' のような 1 文字を絵の代わりにする。
         expect(readFailures(root)[0]?.images[0]?.source).toBe(`data:image/png;base64,${btoa('E')}`);
     });
 
@@ -61,6 +63,7 @@ describe('落ちた見本の読み込み', () => {
 });
 
 describe('サマリと HTML', () => {
+    // 絵 1 枚だけを持つ、落ちた見本の見本。
     const failures = [
         {
             name: 'rect_fill',
