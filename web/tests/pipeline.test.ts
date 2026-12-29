@@ -167,15 +167,19 @@ describe('ゴールデン画像のテストは、どれも合計1回だけ流れ
     // golden.rs の全文。テストの関数名は、ここから実物を読む（名前が変わっても、このテストは追いかける）。
     // join(REPO, 'crates/...') は、場所をつなぐ。readFileSync(場所, 'utf8') は、ファイルを文字として読む。
     const goldenSource = readFileSync(join(REPO, 'crates/paint-cli/tests/golden.rs'), 'utf8');
-    // matchAll は、正規表現に合う所を全部拾う。#\[test\]\s+fn (名前)( は、#[test] の次の fn の名前。m[1] は、括りで取り出した名前。
+    // matchAll は、正規表現に合う所を全部拾う。^\s*#\[test\] は、行頭の #[test]（// の説明の中の #[test] は数えない）。(?:#\[[^\]]*\]\s*)* は、間に入る別の属性（#[...]）が 0 個以上。そのあとの fn (名前)( が、テストの名前。m[1] は、括りで取り出した名前。m は、^ を行ごとに見る印。
     // [...x] は、x の中身を並びに広げる（スプレッド）。.map((m) => m[1]) は、並びの要素を1つずつ別の値に替える。ここでは、合った所から名前だけを取り出す。
-    const goldenNames = [...goldenSource.matchAll(/#\[test\]\s+fn ([^(]+)\(/g)].map((m) => m[1]);
+    const goldenNames = [...goldenSource.matchAll(/^\s*#\[test\]\s*(?:#\[[^\]]*\]\s*)*fn ([^(\s]+)\(/gm)].map(
+        (m) => m[1],
+    );
     // cargo test の段の cargo test の行。
     const unit = stageBody('ユニットテスト（cargo test）').filter((line) => /^\s*cargo test\b/.test(line));
 
     // どのテストも合計1回。cargo のテスト名は「モジュールの道.関数名」で、--skip は名前の一部に合えば除く。
     // golden.rs の全テストを mod golden に入れ、--skip golden:: で除く。これで、25 件が cargo test の段では流れず、最後の段（絞り込まない）だけで流れる。
     test('golden.rs の全テストは mod golden の中にあり、cargo test の段の --skip が全部に合う（最後の段だけで1回）', () => {
+        // テスト名を1つも読めていない（正規表現が外れた）と、下の every が空の並びで真になって通ってしまうので、先に数を確かめる。
+        expect(goldenNames.length).toBeGreaterThan(0);
         // indexOf は、文の中で最初に合う場所（無ければ -1）。mod golden { は、最初の #[test] より前になければならない。
         const mod = goldenSource.indexOf('\nmod golden {');
         // toBeGreaterThan(-1) は、-1 より大きい（= 見つかった）。
