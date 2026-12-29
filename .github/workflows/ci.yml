@@ -83,7 +83,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # ジョブ2: Storybook のビルドと操作テスト。手元の check.sh（1分以内）には入れず、CI だけで流す。
+  # ジョブ2: Storybook のビルドと操作テスト。check.sh（CI の中央値で1分以内）には入れず、CI だけで流す。
   storybook:
     runs-on: ubuntu-latest
     timeout-minutes: 15
