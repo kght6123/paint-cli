@@ -8,12 +8,14 @@ import { approve, publish } from '../scripts/ui-review/commands.mts';
 import { buildChecklist } from '../scripts/ui-review/checklist.mts';
 import type { Report } from '../scripts/ui-review/report.mts';
 
+// 偽の fetch が受けた呼び出し 1 回分の記録。Record<string, unknown> は「名前: 何か」の表の型。
 type Call = { method: string; path: string; body: Record<string, unknown> | undefined };
 
 const made: string[] = [];
 const calls: Call[] = [];
 
 // 偽の fetch。「メソッド 道」が replies のどれかで始まれば、その答えを返す。答えが 'fail' のときは 500。
+// vi.fn<typeof fetch>(async (input, init) => ...) は、fetch と同じ型の偽の関数（呼ばれた記録を持つ）。as Record<string, unknown> は「この型として扱う」という約束。
 function fakeGitHub(replies: Record<string, unknown>): void {
     const fake = vi.fn<typeof fetch>(async (input, init) => {
         const path = (typeof input === 'string' ? input : '').replace('https://api.github.com', '');
@@ -116,6 +118,7 @@ describe('publish（撮影のあとの、コメント・HTML・Artifact・状態
         await publish({ report: writeReport(dir), pr: '7', head: 'abc' });
 
         expect(readFileSync(summary, 'utf8')).toContain('UI Diff の Artifact を公開できませんでした');
+        // calls.at(-1) は、並びの最後の要素。
         expect(calls.at(-1)?.path).toBe('/repos/o/r/statuses/abc');
     });
 });
@@ -127,6 +130,7 @@ describe('approve（チェックが変わったときの状態の付け直し）
         previousBody: '',
     }).replaceAll('- [ ]', '- [x]');
 
+    // test.each([[名前, 値], ...]) は、組ごとにテストを作る。%s に名前が入る。_name は使わない引数。
     test.each([
         ['PR のコメントではない', { ...botComment(body), issue: { number: 7 } }],
         ['ボットのコメントではない', { ...botComment(body), comment: { body, user: { login: 'bob' } } }],
