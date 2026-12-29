@@ -59,6 +59,7 @@ async function saveImages(outDir: string, id: string, result: Comparison): Promi
     for (const kind of ['base', 'head', 'diff'] as const) {
         const uri = result[kind];
         if (!uri) continue;
+        // imageFile は、story-id.mts の関数。検査が読み戻す名前と、同じ作り方で名前を付ける。
         const file = imageFile(id, kind);
         await writeFile(join(outDir, file), fromDataUri(uri));
         saved[kind] = file;
@@ -135,6 +136,7 @@ export async function runCapture(options: CaptureOptions): Promise<Report> {
     // 両方の id を合わせ、重複を除いて並べる。
     const ids = [...new Set([...baseStories.keys(), ...headStories.keys()])].sort((a, b) => a.localeCompare(b));
     // 合わない id があれば、撮る前に、どの id がなぜだめかを出して止める（あとの検査が、画像の名前を読み戻せなくなるため）。
+    // ids は文字の並び。assertStoryIds は、使えない id があれば例外を投げて、ここで止まる（あとの try / finally には入らない）。
     assertStoryIds(ids);
     // base のサーバーは、見本があるときだけ立てる。
     const baseSrv = options.base && baseStories.size ? await serve(options.base) : null;
