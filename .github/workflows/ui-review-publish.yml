@@ -48,7 +48,7 @@ jobs:
           sparse-checkout: web/scripts/ui-review
           persist-credentials: false
       # npm ci はしない。公開は、Node.js 付属の部品と fetch だけで動く（playwright は要らない）。
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       # gh（runner に入っている GitHub の CLI）で、撮影の実行の成果物を取り出す（新しい Action は足さない）。GH_TOKEN は、gh が使う鍵。--name は成果物の名前、--dir は取り出す場所。

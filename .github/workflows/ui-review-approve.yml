@@ -38,7 +38,7 @@ jobs:
           sparse-checkout: web/scripts/ui-review
           persist-credentials: false
       # npm ci はしない。approve は Node.js 付属の部品と fetch だけで動く。
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       # GITHUB_EVENT_PATH（出来事の中身のファイル）は Actions が自動で用意するので、スクリプトがそこから読む。
