@@ -135,6 +135,25 @@ describe('画像の場所と中身', () => {
     });
 });
 
+describe('画像の id と images/ フォルダ', () => {
+    test('画像の名前の id が、その見本の id と違えば、止まる（ほかの見本の画像を借りられない）', async () => {
+        const dir = capture([story({ id: 'other', diff: 'images/a--one.diff.jpg' })]);
+
+        await expect(validateCapture(dir)).rejects.toThrow('画像');
+    });
+
+    test('images/ フォルダ自体がシンボリックリンクなら、止まる', async () => {
+        const dir = capture();
+        const elsewhere = mkdtempSync(join(tmpdir(), 'paint-ui-validate-'));
+        made.push(elsewhere);
+        ['base', 'head', 'diff'].forEach((kind) => writeFileSync(join(elsewhere, `a--one.${kind}.jpg`), JPEG));
+        rmSync(join(dir, 'images'), { force: true, recursive: true });
+        symlinkSync(elsewhere, join(dir, 'images'));
+
+        await expect(validateCapture(dir)).rejects.toThrow('images');
+    });
+});
+
 describe('公開の対象（PR の番号と head の SHA）', () => {
     test('数字だけの番号と、40 文字の小文字の 16 進の SHA は、通る', () => {
         expect(parseTarget('12', 'a'.repeat(40))).toEqual({ pr: 12, head: 'a'.repeat(40) });

@@ -62,7 +62,11 @@ async function checkImage(dir: string, value: unknown, kind: string, id: string,
     // 文字でなければ空の文字として扱い、場所の形の検査で落とす。
     const rel = typeof value === 'string' ? value : '';
     const found = IMAGE_RE.exec(rel);
-    if (!found || found[2] !== kind) return fail(`見本 ${id} の画像の場所が不正です`);
+    // 場所の形が合い、種類（base・head・diff）が項目の名前と合い、名前の id が、この見本の id と同じであること（ほかの見本の画像を借りさせない）。
+    if (!found || found[2] !== kind || found[1] !== id) return fail(`見本 ${id} の画像の場所が不正です`);
+    // images/ のフォルダ自体が、リンクや、ふつうのフォルダでないものなら止める（リンクだと、中のファイルの検査が、外のファイルに届いてしまう）。
+    const folder = await lstat(join(dir, 'images')).catch(() => null);
+    if (!folder?.isDirectory()) return fail(`見本 ${id} の画像の images/ がふつうのフォルダではありません`);
     // lstat は、シンボリックリンクをたどらずに調べる。リンクや、ふつうのファイルでないものは、止める。
     const info = await lstat(join(dir, rel)).catch(() => null);
     if (!info) return fail(`見本 ${id} の画像が見つかりません`);

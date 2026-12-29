@@ -60,9 +60,8 @@ async function publishOrWarn(pr: number, head: string, html: string): Promise<vo
 }
 
 // publish: 撮影のあとに PR のワークフローから呼ぶ。コメント → HTML → Artifact → 状態表示 の順に行う。
-export async function publish(args: PublishArgs): Promise<void> {
-    // JSON.parse は JSON の文字を値に戻す。as Report は「この型として扱う」という約束（report.json は capture が書く）。
-    const report = JSON.parse(await readFile(args.report, 'utf8')) as Report;
+// report は、検査（validateCapture）を通した値だけを渡す（ファイルを読み直さない）。args.report は、report.json の場所で、HTML が画像を読むフォルダを決めるのにだけ使う。
+export async function publish(report: Report, args: PublishArgs): Promise<void> {
     const pr = Number(args.pr);
     const artifactsUrl = `https://github.com/${repo()}/pull/${pr}/artifacts`;
 
@@ -97,15 +96,18 @@ export async function publishCaptured(args: PublishArgs): Promise<void> {
     if (pull.head.sha !== target.head) {
         return log(`撮影した head（${target.head}）が PR の今の head（${pull.head.sha}）と違うため、何もしません`);
     }
+    // dirname(args.report) は、report.json が入っているフォルダ（images/ もここにある）。検査を通した値だけを、publish に渡す。
+    await publish(await validateOrFail(dirname(args.report), target.head), args);
+}
+
+// 撮影結果を検査して、通った値（写し直した Report）を返す。通らなければ、状態「UI Review」を失敗にして、例外のまま止める。
+async function validateOrFail(dir: string, head: string): Promise<Report> {
     try {
-        // dirname(args.report) は、report.json が入っているフォルダ（images/ もここにある）。
-        await validateCapture(dirname(args.report));
+        return await validateCapture(dir);
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await setStatus(target.head, 'failure', '撮影結果を検査できませんでした（Actions のログを見てください）');
-        throw error instanceof Error ? error : new Error(message);
+        await setStatus(head, 'failure', '撮影結果を検査できませんでした（Actions のログを見てください）');
+        throw error instanceof Error ? error : new Error(String(error));
     }
-    await publish(args);
 }
 
 // GITHUB_EVENT_PATH のファイルにある、issue_comment のイベントのうち、使う項目だけの型。

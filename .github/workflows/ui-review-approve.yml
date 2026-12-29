@@ -1,4 +1,4 @@
-# 承認のチェックリスト（ui-review.yml が書いたボットのコメント）のチェックボックスが変わったら、コミットの状態「UI Review」を付け直す。
+# 承認のチェックリスト（ui-review-publish.yml が書いたボットのコメント）のチェックボックスが変わったら、コミットの状態「UI Review」を付け直す。
 # 注意: issue_comment で動くワークフローは、既定のブランチ（main）にあるファイルだけが使われる。このファイルが main に入るまでは、チェックを入れても何も起きない。
 # 書き込みの鍵を持つ出来事なので、PR のコードは取り出さない（既定のブランチの web/scripts/ui-review だけを取り出す）。pull_request_target は使わない。
 name: UI Review Approve
