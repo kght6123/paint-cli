@@ -4,7 +4,7 @@
 import ts from 'typescript';
 import { isUnderTests, listFiles, readText } from './files.mts';
 
-const SOURCE = /^web\/(src|lint|checks)\/.+\.(ts|tsx|mts)$/;
+const SOURCE = /^web\/(src|lint|checks|scripts)\/.+\.(ts|tsx|mts)$/;
 // 段の名前。数が小さいほど先に書く。
 // as const は、中身を変えない並び（読み取り専用）として扱い、各要素を「その文字そのもの」の型にする。
 const RANKS = ['フック', '計算した値', 'イベントの関数'] as const;
