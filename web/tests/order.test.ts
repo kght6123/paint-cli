@@ -116,6 +116,15 @@ describe('`let x;` は赤', () => {
         expect(result[0]).toContain('web/src/a.ts:2');
     });
 
+    test('web/scripts/ の .mts（CI で動かす道具）でも見つける', () => {
+        const result = found(
+            'export function pick() {\n    let x: number;\n    x = 1;\n    return x;\n}\n',
+            'web/scripts/a.mts',
+        );
+        expect(result).toHaveLength(1);
+        expect(result[0]).toContain('web/scripts/a.mts:2');
+    });
+
     test('値を入れた let と、for の let は通る', () => {
         const source =
             'export function sum(xs: number[]) {\n    let s = 0;\n    for (let i = 0; i < 3; i++) s += i;\n    for (let x of xs) s += x;\n    return s;\n}\n';
