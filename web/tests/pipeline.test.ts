@@ -1,6 +1,6 @@
 // 自作の検査の入口（checks/run.mts）と、check.sh・CI への組み込みのテスト。
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, readFileSync } from 'node:fs';
+import { copyFileSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { DISABLE_WORDS, WEB, makeTree, runChecks } from './tree.ts';
@@ -127,32 +127,29 @@ describe('check.sh と CI の組み込み', () => {
     });
 });
 
-describe('check.sh の cargo test の段と最後の段', () => {
-    // 見本の絵の比較（golden.rs のテスト）は、最後の段で流す。cargo test の段では重ねて流さない（--skip で除く）。最後の段は絞り込まない（テスト名が変わっても抜けない）。
-    // 段の中身は、step "…" の行から、次の step の手前まで。コメントの行（# で始まる）と、段の見出し（step の行）は数えない。cargo test を流す行だけを見る。
+// check.sh の、step "見出し…" の段の中身。step "…" の行から、次の step の手前まで。コメントの行（# で始まる）と、段の見出し（step の行）は数えない。cargo test を流す行だけを見る。
+function stageBody(head: string): string[] {
+    // indexOf は、文の中で最初に合う場所。slice(a, b) は、a から b の手前までを取り出す（b が undefined なら最後まで）。
     const script = readFileSync(join(REPO, 'check.sh'), 'utf8');
-    const body = (head: string) => {
-        const from = script.indexOf(`step "${head}`);
-        const rest = script.slice(from + 1);
-        const next = rest.indexOf('\nstep "');
-        return rest
-            .slice(0, next < 0 ? undefined : next)
-            .split('\n')
-            .filter((line) => !line.trim().startsWith('#'));
-    };
-    // golden.rs の中の fn 名（見本の絵の比較）。実物から読むので、名前が変わればこのテストが赤くなる。
-    const goldenTest = /^fn (見本の絵は[^(]*)\(\)/m.exec(
-        readFileSync(join(REPO, 'crates/paint-cli/tests/golden.rs'), 'utf8'),
-    )?.[1];
+    const from = script.indexOf(`step "${head}`);
+    const rest = script.slice(from + 1);
+    const next = rest.indexOf('\nstep "');
+    // split('\n') は、改行で区切って行の並びにする。trim() は前後の空白を除く。startsWith('#') は、# で始まるか。
+    return rest
+        .slice(0, next < 0 ? undefined : next)
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('#'));
+}
 
-    test('cargo test の段は、見本の絵の比較を --skip で除き、最後の段は絞り込まない', () => {
-        expect(goldenTest).toBeDefined();
-        // filter((line) => 正規表現.test(line)) は、行のうち、正規表現に合うものだけ残す。^\s*cargo test\b は「行頭の空白のあとに cargo test が単語として来る」。
-        const unit = body('ユニットテスト（cargo test）').filter((line) => /^\s*cargo test\b/.test(line));
+describe('check.sh の cargo test の段と最後の段', () => {
+    // ゴールデン画像のテスト（golden.rs）は、最後の段で流す。cargo test の段では重ねて流さない（--skip で除く）。最後の段は絞り込まない（テスト名が変わっても抜けない）。
+    test('cargo test の段は、ゴールデン画像のテストを --skip で除き、最後の段は絞り込まない', () => {
+        // 段の中に cargo test の行が1つも無ければ、every が空の並びで真になって通ってしまうので、先に数を確かめる。
+        const unit = stageBody('ユニットテスト（cargo test）').filter((line) => /^\s*cargo test\b/.test(line));
         expect(unit.length).toBeGreaterThan(0);
-        // every は、全部の行が条件に合うか。${goldenTest} は、テンプレート文字列（バッククォート）の中に変数の値を入れる書き方。
-        expect(unit.every((line) => line.includes(`-- --skip ${goldenTest}`))).toBe(true);
-        const golden = body('ゴールデン画像').filter((line) => /^\s*cargo test\b/.test(line));
+        // every は、全部の行が条件に合うか。/-- --skip \S+/ は、「-- --skip」のあとに、空白でない文字が続く形。
+        expect(unit.every((line) => /-- --skip \S+/.test(line))).toBe(true);
+        const golden = stageBody('ゴールデン画像').filter((line) => /^\s*cargo test\b/.test(line));
         expect(golden.length).toBeGreaterThan(0);
         // some は、1つでも条件に合う行があるか。ここでは、--skip が1行も無いことを確かめる。
         expect(golden.some((line) => line.includes('--skip'))).toBe(false);
@@ -160,8 +157,55 @@ describe('check.sh の cargo test の段と最後の段', () => {
 
     test('PAINT_REPORT_DIR が決まっていれば、最後の段の出力も cargo-test.txt に足す（テスト結果から見本の絵の比較が消えない）', () => {
         // join('\n') は、行の並びを、改行でつないだ1つの文にする。toMatch は、文が正規表現に合うか。\$ と \/ と \. は、その記号そのものを表す。
-        const golden = body('ゴールデン画像').join('\n');
+        const golden = stageBody('ゴールデン画像').join('\n');
         expect(golden).toContain('PAINT_REPORT_DIR');
         expect(golden).toMatch(/tee -a "\$PAINT_REPORT_DIR\/cargo-test\.txt"/);
+    });
+});
+
+describe('ゴールデン画像のテストは、どれも合計1回だけ流れる', () => {
+    // golden.rs の全文。テストの関数名は、ここから実物を読む（名前が変わっても、このテストは追いかける）。
+    // join(REPO, 'crates/...') は、場所をつなぐ。readFileSync(場所, 'utf8') は、ファイルを文字として読む。
+    const goldenSource = readFileSync(join(REPO, 'crates/paint-cli/tests/golden.rs'), 'utf8');
+    // matchAll は、正規表現に合う所を全部拾う。#\[test\]\s+fn (名前)( は、#[test] の次の fn の名前。m[1] は、括りで取り出した名前。
+    // [...x] は、x の中身を並びに広げる（スプレッド）。.map((m) => m[1]) は、並びの要素を1つずつ別の値に替える。ここでは、合った所から名前だけを取り出す。
+    const goldenNames = [...goldenSource.matchAll(/#\[test\]\s+fn ([^(]+)\(/g)].map((m) => m[1]);
+    // cargo test の段の cargo test の行。
+    const unit = stageBody('ユニットテスト（cargo test）').filter((line) => /^\s*cargo test\b/.test(line));
+
+    // どのテストも合計1回。cargo のテスト名は「モジュールの道.関数名」で、--skip は名前の一部に合えば除く。
+    // golden.rs の全テストを mod golden に入れ、--skip golden:: で除く。これで、25 件が cargo test の段では流れず、最後の段（絞り込まない）だけで流れる。
+    test('golden.rs の全テストは mod golden の中にあり、cargo test の段の --skip が全部に合う（最後の段だけで1回）', () => {
+        // indexOf は、文の中で最初に合う場所（無ければ -1）。mod golden { は、最初の #[test] より前になければならない。
+        const mod = goldenSource.indexOf('\nmod golden {');
+        // toBeGreaterThan(-1) は、-1 より大きい（= 見つかった）。
+        expect(mod).toBeGreaterThan(-1);
+        // toBeLessThan は、より小さいか。mod が最初の #[test] より前（= 全部のテストが mod の中）。
+        expect(mod).toBeLessThan(goldenSource.indexOf('#[test]'));
+        // for (const 名前 of 並び) は、並びの要素を1つずつ取り出して、中を繰り返す。
+        for (const line of unit) {
+            // 正規表現.exec(文) は、合った所の情報（無ければ null）。?.[1] は、null でなければ括りの1番目を取る（?. は、null のとき失敗にせず undefined にする）。?? '' は、undefined のとき空の文にする。
+            const skip = /-- --skip (\S+)/.exec(line)?.[1] ?? '';
+            // skip が空だと、全部に合ってしまうので、必ず中身があることも確かめる。
+            // not.toBe('') は、空の文ではないこと。
+            expect(skip).not.toBe('');
+            // `golden::${name}` は、cargo が付けるテスト名（モジュール名:: 関数名）。includes(skip) は、skip の文を含むか（--skip と同じ「名前の一部に合う」判定）。
+            expect(goldenNames.every((name) => `golden::${name}`.includes(skip))).toBe(true);
+        }
+    });
+
+    // --skip の名前が、ほかのテストを巻き込まない。cargo のテスト名に golden:: が入るのは、golden という名前のモジュールの中だけ。ワークスペースの .rs に、mod golden が golden.rs の1つだけなら、巻き込まない。
+    test('mod golden は、ワークスペースで golden.rs の1つだけ（--skip golden:: がほかのテストを除かない）', () => {
+        // readdirSync(場所, { recursive: true }) は、下のフォルダまで全部の名前を返す。endsWith('.rs') で、Rust のファイルだけ残す。
+        // flatMap は、各要素から並びを作り、1つの並びにつなぐ。String(name) は、readdirSync の戻りの要素を文にそろえる。includes('target/') は、ビルドの出力の中を除く印。&& は「かつ」、! は「でない」。
+        const files = ['crates', 'tools'].flatMap((top) =>
+            readdirSync(join(REPO, top), { recursive: true })
+                .map((name) => join(top, String(name)))
+                .filter((name) => name.endsWith('.rs') && !name.includes('target/')),
+        );
+        // /\bmod golden\b/ の \b は単語の切れ目。.test(文) は、合うか。合うファイルだけ残す。
+        const holders = files.filter((file) => /\bmod golden\b/.test(readFileSync(join(REPO, file), 'utf8')));
+        // toEqual は、中身が同じか。mod golden を持つのは、golden.rs だけ。
+        expect(holders).toEqual(['crates/paint-cli/tests/golden.rs']);
     });
 });
