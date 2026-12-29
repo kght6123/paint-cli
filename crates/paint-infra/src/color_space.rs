@@ -10,11 +10,11 @@
 //        何も無い: 黙る
 //   PNG でも JPEG でもない・読めない PNG: 黙る（読む側がエラーにする）
 // use は、ほかのファイルの名前を使えるようにする（exif.rs の color_space は、EXIF の ColorSpace を読む関数）。
-use crate::exif::color_space;
+use crate::exif::{color_space, without_padding};
 // input_codec.rs の PNG と JPEG の先頭の印（pub(crate) は、同じクレートの中だけに見せる印）。
 use crate::input_codec::{JPEG_MAGIC, PNG_MAGIC};
 // png は外のクレート。Decoder は PNG の見出しと付属情報（チャンク）を読む部品。
-use png::Decoder;
+use png::{Decoder, Limits};
 // Cursor は、メモリ上のバイト列を「ファイルのように」読めるようにする。
 use std::io::Cursor;
 
@@ -33,6 +33,8 @@ const SRGB_PRIMARIES: [(&[u8; 4], [f64; 3]); 3] = [
 const SRGB_GAMMA: f32 = 0.45455;
 // cHRM の sRGB の値（白・赤・緑・青の x, y）。
 const SRGB_CHRM: [(f32, f32); 4] = [(0.3127, 0.3290), (0.64, 0.33), (0.30, 0.60), (0.15, 0.06)];
+// png が iCCP を展開してよい大きさの上限（16MiB）。本物のプロファイルは数 MiB 以下。圧縮率の高い巨大な iCCP でも、これを超えたところで展開を止める（png の既定は 64MiB）。
+const ICC_MAX_BYTES: usize = 16 << 20;
 // JPEG の ICC の区画（APP2）の先頭の印。\0 は値 0 のバイト。
 const ICC_SIGNATURE: &[u8] = b"ICC_PROFILE\0";
 // EXIF の ColorSpace: 1 は sRGB、0xFFFF（16 進数。10 進で 65535）は未校正（Adobe RGB などのことがある）。
@@ -58,7 +60,12 @@ pub fn non_srgb_reason(bytes: &[u8]) -> Option<String> {
 // PNG の規格の優先順（cICP → iCCP → sRGB → gAMA と cHRM）で、最初に見つかったものだけで決める。読めない PNG は、画素を読む側が断るので、ここでは黙る。
 fn png_reason(bytes: &[u8]) -> Option<String> {
     // read_info は、見出しから最初の画素の前までのチャンクを読む。? は、Err（.ok() で None にしたもの）ならその場で None を返す。
-    let reader = Decoder::new(Cursor::new(bytes)).read_info().ok()?;
+    let limits = Limits {
+        bytes: ICC_MAX_BYTES,
+    };
+    let reader = Decoder::new_with_limits(Cursor::new(bytes), limits)
+        .read_info()
+        .ok()?;
     // info は、読んだ付属情報。借りて使う。
     let info = reader.info();
     // if let Some(code) = 値 は、値があるときだけ中身を code に取り出して実行する。cICP は、原色と伝達特性の番号（ITU-T H.273）。
@@ -78,6 +85,13 @@ fn png_reason(bytes: &[u8]) -> Option<String> {
         return icc_reason(profile);
     }
     // sRGB チャンクがあれば、sRGB と書いてあるので黙る。is_some() は、値があるか。
+    // iCCP のチャンクがあるのに、プロファイルを読めなかった（壊れている、展開の上限を超えた）ときは、sRGB と確認できない。png は、読めない iCCP を黙って捨てる。
+    if has_iccp(bytes) {
+        return Some(
+            "iCCP のプロファイルを読めません（壊れているか、展開の上限 16MiB を超えています）"
+                .to_string(),
+        );
+    }
     if info.srgb.is_some() {
         return None;
     }
@@ -92,6 +106,25 @@ fn png_reason(bytes: &[u8]) -> Option<String> {
         // _ は残り全部（片方だけ・値が違う）。
         _ => Some("gAMA と cHRM が、そろって sRGB の値であるとは確認できません".to_string()),
     }
+}
+
+// 画素（IDAT）より前に、iCCP のチャンクがあるか。チャンクは、長さ（4）・名前（4）・中身・CRC（4）の並び。
+fn has_iccp(bytes: &[u8]) -> bool {
+    let mut rest = bytes.get(PNG_MAGIC.len()..).unwrap_or_default();
+    while let Some(name) = rest.get(4..8) {
+        if name == b"iCCP" {
+            return true;
+        }
+        let length = be32(rest, 0).and_then(|length| usize::try_from(length).ok());
+        let Some(skip) = length.and_then(|length| length.checked_add(12)) else {
+            return false;
+        };
+        if name == b"IDAT" {
+            return false;
+        }
+        rest = rest.get(skip..).unwrap_or_default();
+    }
+    false
 }
 
 // gAMA が sRGB の値（0.45455）に近いか。
@@ -141,8 +174,10 @@ fn jpeg_icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
     let mut parts: Vec<(u8, &[u8])> = Vec::new();
     // 先頭の 2 バイト（SOI の印）を飛ばす。get(2..) は 2 番目から後ろ（足りなければ None）。
     let mut rest = jpeg.get(2..)?;
+    // 区画の前の詰め物の 0xFF（FF FF E2 のように続く）を、毎回先に除く（exif.rs の without_padding。除かないと、詰め物の後ろの ICC を見落とす）。
     // while let は、形が合う間だけ繰り返す。[0xFF, marker, high, low, ..] は、先頭が 0xFF で、次に種類・長さの上位と下位のバイトが続き、残りは .. で読み飛ばす形。
-    while let [0xFF, marker, high, low, ..] = rest {
+    while let [0xFF, marker, high, low, ..] = without_padding(rest) {
+        let marked = without_padding(rest);
         // from_be_bytes は、大きい順に並んだ 2 バイトを 1 つの数にする。usize::from で広げる。長さは、この 2 バイト自身を含む。
         let length = usize::from(u16::from_be_bytes([*high, *low]));
         // SOS（画素の始まり、0xDA）か EOI（終わり、0xD9）に着くか、長さがおかしければ止める。matches! は、値が形に合うか。break は、繰り返しを抜ける。
@@ -150,7 +185,7 @@ fn jpeg_icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
             break;
         }
         // 区画の中身（印の 4 バイトを除いた分）。unwrap_or_default() は、足りないとき空の並びにする。
-        let body = rest.get(4..length + 2).unwrap_or_default();
+        let body = marked.get(4..length + 2).unwrap_or_default();
         // 種類が APP2（0xE2）で、先頭が ICC の印なら、中身を取り出す。*marker の * は、借りた値の中身。
         if *marker == 0xE2 && body.starts_with(ICC_SIGNATURE) {
             let after = body.get(ICC_SIGNATURE.len()..).unwrap_or_default();
@@ -160,7 +195,7 @@ fn jpeg_icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
             }
         }
         // 次の区画へ進む。
-        rest = rest.get(length + 2..).unwrap_or_default();
+        rest = marked.get(length + 2..).unwrap_or_default();
     }
     // sort_by_key は、キー（組の 1 つ目＝番号）の小さい順に並べ替える。
     parts.sort_by_key(|part| part.0);
@@ -461,6 +496,22 @@ mod tests {
     }
 
     #[test]
+    fn png_の_iccp_が展開の上限を超えるほど大きいか壊れていれば_読めないとして警告する() {
+        // 0 だけの 20MiB は、圧縮するとごく小さい（展開すると上限の 16MiB を超える）。
+        let huge = with_profile(vec![0; 20 << 20]);
+        let broken = with_chunk(&png_with(plain_info(), false), b"iCCP", b"x\0\0broken");
+
+        for (label, png) in [("巨大", huge), ("壊れた", broken)] {
+            let reason = non_srgb_reason(&png);
+
+            assert!(
+                reason.as_ref().is_some_and(|text| text.contains("iCCP")),
+                "{label}: {reason:?}"
+            );
+        }
+    }
+
+    #[test]
     fn jpeg_の何も書かれていない画像は黙る() {
         assert_eq!(non_srgb_reason(&gray_jpeg(&[])), None);
     }
@@ -528,6 +579,28 @@ mod tests {
             None
         );
         assert!(non_srgb_reason(&with_profile(&icc(b"RGB ", Some(P3)))).is_some());
+    }
+
+    #[test]
+    fn jpeg_の区画の前に詰め物の_ff_があっても_icc_を見落とさない() {
+        let p3 = icc(b"RGB ", Some(P3));
+        let xmp = (0xE1, b"http://ns.adobe.com/xap/1.0/\0<x/>".to_vec());
+        for padding in 1..=3 {
+            // 先頭の区画の前（SOI の直後）と、2 番目の区画の前（ICC の APP2 の印 FF E2 の位置）に、詰め物の 0xFF を足す。
+            let mut first = gray_jpeg(&[icc_segment(1, 1, &p3)]);
+            let mut second = gray_jpeg(&[xmp.clone(), icc_segment(1, 1, &p3)]);
+            let at = second
+                .windows(2)
+                .position(|pair| pair == [0xFF, 0xE2])
+                .expect("APP2 がある");
+            for _ in 0..padding {
+                first.insert(2, 0xFF);
+                second.insert(at, 0xFF);
+            }
+
+            assert!(non_srgb_reason(&first).is_some(), "先頭 {padding} 個");
+            assert!(non_srgb_reason(&second).is_some(), "途中 {padding} 個");
+        }
     }
 
     #[test]
