@@ -2,6 +2,7 @@
 // tests/golden/<名前>/ に、input.png（入力）・ops.ndjson（操作列）・expected.png（見本）を置く。
 // 本物の paint で init → apply → export を動かし、書き出した絵を見本と、画素ごと・チャンネル（R・G・B・A）ごとに比べる。
 // このファイルの全部を mod golden に入れる。cargo のテスト名は golden::名前 になり、check.sh の cargo test の段は --skip golden:: で全部を除く（最後の段で1回だけ流すため）。
+// mod 名前 { ... } は、中の項目に名前の道（golden::）を付けるまとまり。テストの名前は golden::関数名 になる。中から外の名前を使うときは use や super::（1つ上）が要るが、このファイルは全部が中に入るので要らない。
 mod golden {
     // use a::{B, C}; は、同じ場所（a）から B と C の2つの名前をまとめて読む書き方。
     // BTreeMap は「名前 → 値」の表で、名前の順に並ぶ。BTreeSet は「重ならない名前の集まり」で、これも順に並ぶ。順が決まっているので、食い違いの出る順番がいつも同じになる。
@@ -998,4 +999,5 @@ mod golden {
         }
         assert!(problems.is_empty(), "\n{}", describe(&problems));
     }
+    // ここで mod golden の { を閉じる。
 }

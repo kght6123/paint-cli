@@ -65,8 +65,10 @@ bash web/check.sh own
 step "ユニットテスト（cargo test）"
 if [ -n "${PAINT_REPORT_DIR:-}" ]; then
     mkdir -p "$PAINT_REPORT_DIR"
+    # --skip golden:: は、名前に golden:: を含むテスト（mod golden の中の全部）を飛ばす。:: は、モジュールの道の区切り。
     cargo test -- --skip golden:: 2>&1 | tee "$PAINT_REPORT_DIR/cargo-test.txt"
 else
+    # 画面だけに出す手元の形も、同じ --skip golden::。
     cargo test -- --skip golden::
 fi
 
