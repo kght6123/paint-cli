@@ -1,0 +1,64 @@
+# cargo-deny の設定（ハーネス設計 §4「抜け道と手抜きを止める」）。使っているクレート（Cargo.lock）の、脆弱性・ライセンス・禁止クレート・重複・出所を見る。
+# CI の deny ジョブだけで流す（手元の check.sh には入れない。この Mac には cargo-deny を入れていない）。
+# このファイルを変えるのは検査を緩める変更になりうるので、PR に人が allow-config のラベルを付ける。
+# deps-allowed.toml（どのクレートが、どの外部クレートを使ってよいか）とは別の検査。向きは合わせてあり、ここで禁止するものは deps-allowed.toml にも無い。
+# TOML は「[表の名前]」の下に「キー = 値」を並べる。# から後ろはコメント。[ ] の中の並びは、「,」で区切る。
+
+# [advisories] は、RustSec の脆弱性データベース（既知の問題の一覧）と、使っているクレートを突き合わせる。脆弱性（vulnerability）は、書かなくても必ず失敗にする。
+[advisories]
+# yanked は、作者が取り下げた版（crates.io で yank された版）を使っているときの扱い。warn は警告だけ（失敗にはしない）。
+yanked = "warn"
+# unmaintained は、「もう手入れされていない」と記録されたクレートの扱い。workspace は、自分たちの Cargo.toml に直接書いたクレートだけ失敗にする（つられて入るものは見ない）。
+unmaintained = "workspace"
+# unsound は、「使い方によってメモリの安全が壊れる」と記録されたクレートの扱い。値の意味は unmaintained と同じ。
+unsound = "workspace"
+# ignore は、見なかったことにする問題の ID の並び。いまは空（無視しているものは無い）。足すときは { id = "RUSTSEC-...", reason = "理由" } の形で、理由を書く。
+ignore = []
+
+# [licenses] は、使っているクレートのライセンスを見る。allow に無いライセンスだけで使えるクレートがあれば、失敗にする。
+[licenses]
+# allow は、使ってよいライセンスの名前（SPDX の短い名前）の並び。「A OR B」と書かれたクレートは、どちらか1つが allow にあれば通る。「A AND B」は両方が要る。
+# いまの Cargo.lock は、この4つで足りる（MIT は大半、Apache-2.0 は「MIT OR Apache-2.0」などの片方、Zlib は zlib-rs、Unicode-3.0 は unicode-ident の「(MIT OR Apache-2.0) AND Unicode-3.0」）。
+# ほかのライセンス（GPL など）を足すかは、人が決める（PR の「要判断」）。
+allow = ["MIT", "Apache-2.0", "Zlib", "Unicode-3.0"]
+# confidence-threshold は、LICENSE ファイルの文面から判定するときの、どのくらい似ていれば同じとみなすか（0.0〜1.0）。0.8 が既定。
+confidence-threshold = 0.8
+# include-dev は、テストだけに使う dev-dependencies のライセンスも見るか。true で見る（既定は見ない）。
+include-dev = true
+
+# [licenses.private] は、公開しない自分たちのクレート（publish = false。paint-cli など）の扱い。自分たちのクレートには license を書いていないので、ignore = true で、ライセンスの検査から外す。
+[licenses.private]
+ignore = true
+
+# [bans] は、使ってはいけないクレートと、同じクレートの複数の版が混ざることを見る。
+[bans]
+# multiple-versions は、同じクレートの版が2つ以上入っているときの扱い。deny は失敗にする。やむをえない重複は、下の skip に理由つきで書く。
+multiple-versions = "deny"
+# wildcards は、Cargo.toml に「*」（どの版でも）と書いた依存の扱い。deny は失敗にする。
+wildcards = "deny"
+# allow-wildcard-paths = true は、path = "..." で指す自分たちのクレート（版を書かない）を、「*」とみなさない。
+allow-wildcard-paths = true
+# deny は、使ってはいけないクレートの並び。{ crate = "名前", reason = "理由" } の形で、理由が失敗のときに出る。
+# DESIGN.md の基本方針「外部Cライブラリ依存なし」に合わせて、OpenSSL と、OS の TLS を使うクレートを禁止する。paint serve は 127.0.0.1 だけで待ち受け、外へ通信しない。
+deny = [
+    { crate = "openssl", reason = "外部の C ライブラリに依存しない（DESIGN.md の基本方針）" },
+    { crate = "openssl-sys", reason = "外部の C ライブラリに依存しない（DESIGN.md の基本方針）" },
+    { crate = "native-tls", reason = "OS の TLS（外部のライブラリ）に依存しない。paint serve は 127.0.0.1 だけで待ち受ける" },
+]
+# skip は、重複を見逃すクレートの並び。「名前@版」で、見逃す版を1つに決める（版が合わなくなったら警告が出るので、片づけられる）。
+# いまある重複は2つ。どちらも、つられて入る側が、別の版を使っている。
+skip = [
+    { crate = "syn@2.0.119", reason = "paint-check（自作の検査）が使う syn 2 と、clap_derive が使う syn 3 の重複。paint-check の syn を 3 に上げるまで" },
+    { crate = "miniz_oxide@0.8.9", reason = "png が使う 0.8 と、png の flate2 が使う 0.9 の重複。png が揃えるまで" },
+]
+
+# [sources] は、クレートの出どころ（どこから取ってくるか）を見る。
+[sources]
+# unknown-registry は、許していないレジストリ（クレートの置き場）から取るクレートの扱い。deny は失敗にする。
+unknown-registry = "deny"
+# unknown-git は、許していない git のリポジトリから取るクレート（git = "..." の依存）の扱い。deny は失敗にする。
+unknown-git = "deny"
+# allow-registry は、使ってよいレジストリ。crates.io だけ。
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# allow-git は、使ってよい git のリポジトリ。空（git の依存は使わない）。
+allow-git = []
