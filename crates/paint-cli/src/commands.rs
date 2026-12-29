@@ -498,32 +498,33 @@ pub fn run_patch_external(
         region,
     };
 
-    // init と同じ警告。--dry-run でも出す（読み込みは本番と同じ）。
-    warn_if_not_srgb(&bytes);
-    if dry_run {
+    // 結果の 1 行は、成功したときだけ作る（失敗は ? で、ここより前に抜ける）。
+    let line = if dry_run {
         // dry-run は、読む側だけで動く。
-        run_patch_external_preview(&request)
+        run_patch_external_preview(&request)?
     } else {
         // 本番は、書く側（排他ロック）で動く。
-        run_patch_external_write(&request)
-    }
+        run_patch_external_write(&request)?
+    };
+    // init と同じく、成功したあとに警告を出す（失敗のとき、警告とエラーの 2 行にならない）。--dry-run でも出す（読み込みは本番と同じ）。
+    warn_if_not_srgb(&bytes);
+    println!("{line}");
+    Ok(())
 }
 
-// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。結果の 1 行を返す（表示は呼び出し側）。
 // '_ は、ライフタイムの名前を省く書き方（借りた external が、この間は生きている）。
-fn run_patch_external_preview(request: &PatchExternal<'_>) -> Result<(), Failure> {
+fn run_patch_external_preview(request: &PatchExternal<'_>) -> Result<Value, Failure> {
     let store = FsReader::open(Path::new("."))?;
     let preview = patch_external_preview(&store, request)?;
-    println!("{}", region_preview_line(&preview, "patch"));
-    Ok(())
+    Ok(region_preview_line(&preview, "patch"))
 }
 
-// 貼る。書くので、排他ロックを取る書く側（FsStore）で開く。
-fn run_patch_external_write(request: &PatchExternal<'_>) -> Result<(), Failure> {
+// 貼る。書くので、排他ロックを取る書く側（FsStore）で開く。結果の 1 行を返す（表示は呼び出し側）。
+fn run_patch_external_write(request: &PatchExternal<'_>) -> Result<Value, Failure> {
     let mut store = FsStore::open(Path::new("."))?;
     let done = patch_external(&mut store, request)?;
-    println!("{}", patch_external_line(&done, request));
-    Ok(())
+    Ok(patch_external_line(&done, request))
 }
 
 // 貼った結果の 1 行。blob は新しい画像の名前。place は [x, y, w, h]。外部の画像の blob の名前は、ログ（log.ndjson の source）にある。

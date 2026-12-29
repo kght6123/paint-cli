@@ -172,3 +172,76 @@ fn patch_の外部_png_も_srgb_と確認できなければ警告し_終了コ�
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stderr_json(&output)["warning"]["kind"], "non_srgb");
 }
+
+// 範囲 r1（画像全体）を足した、sRGB の入力のプロジェクトと、sRGB と確認できない外部の PNG（ext.png）を用意する。
+fn patch_project(label: &str) -> Workdir {
+    let dir = Workdir::new(label);
+    write_png(&dir.0.join("in.png"), None, true);
+    write_png(&dir.0.join("ext.png"), Some(display_p3_profile()), false);
+    assert_eq!(
+        dir.paint(&["init", "--from", "in.png"]).status.code(),
+        Some(0)
+    );
+    let region = [
+        "region",
+        "add",
+        "--polygon",
+        "0,0 2,0 2,2 0,2",
+        "--feather",
+        "0",
+    ];
+    assert_eq!(dir.paint(&region).status.code(), Some(0));
+    dir
+}
+
+// patch --from external の引数。region と、--dry-run の有無、続きの引数を渡す。
+fn patch_args<'a>(region: &'a str, dry_run: bool, rest: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "patch", "--region", region, "--from", "external", "--path", "ext.png", "--place",
+        "0,0,2,2",
+    ];
+    if dry_run {
+        args.push("--dry-run");
+    }
+    args.extend_from_slice(rest);
+    args
+}
+
+#[test]
+fn patch_の外部_png_は失敗したとき_警告を出さず_エラーの1行だけを標準エラーに出す() {
+    // 範囲が無い（3）と、期待する版が違う（4）。どちらも、PNG は読めて、あとの段で失敗する。--dry-run でも同じ。
+    for (label, region, rest, code) in [
+        ("none", "r9", vec![], 3),
+        ("stale", "r1", vec!["--expected-revision", "99"], 4),
+    ] {
+        for dry_run in [false, true] {
+            let dir = patch_project(&format!("patch-fail-{label}-{dry_run}"));
+
+            let output = dir.paint(&patch_args(region, dry_run, &rest));
+
+            assert_eq!(output.status.code(), Some(code), "{label} {dry_run}");
+            let text = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(text.lines().count(), 1, "{label} {dry_run}: {text}");
+            let line = stderr_json(&output);
+            assert!(line.get("warning").is_none(), "{label} {dry_run}: {text}");
+            assert!(line.get("error").is_some(), "{label} {dry_run}: {text}");
+        }
+    }
+}
+
+#[test]
+fn patch_の外部_png_は成功したあと_警告を1行出す_書き込みでも_dry_run_でも() {
+    for dry_run in [false, true] {
+        let dir = patch_project(&format!("patch-ok-{dry_run}"));
+
+        let output = dir.paint(&patch_args("r1", dry_run, &[]));
+
+        assert_eq!(output.status.code(), Some(0), "{dry_run}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).lines().count(),
+            1,
+            "{dry_run}"
+        );
+        assert_eq!(stderr_json(&output)["warning"]["kind"], "non_srgb");
+    }
+}
