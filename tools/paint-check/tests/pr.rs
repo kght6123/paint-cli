@@ -3,6 +3,10 @@ use paint_check::pr::{PrReport, check_pr};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+// atomic は、複数のスレッドが同時に触っても壊れない数。AtomicUsize は usize（0 以上の整数）の数、Ordering は「ほかのスレッドにどう見えるか」の指定。
+use std::sync::atomic::{AtomicUsize, Ordering};
+// thread は、スレッド（同時に進む処理）を作る道具。
+use std::thread;
 
 // ルートの Cargo.toml の見本。依存の表（serde）と [workspace.lints] を持つ。
 const ROOT_CARGO: &str = "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\nserde = \"1\"\n\n[workspace.lints.clippy]\ndbg_macro = \"deny\"\n";
@@ -12,22 +16,30 @@ const PACKAGE_JSON: &str = "{\n  \"name\": \"paint-web\",\n  \"scripts\": {\n   
 const ACCEPTANCE: &str =
     "{\n  \"criteria\": [\n    {\"id\": \"A1\", \"text\": \"x\", \"passes\": false}\n  ]\n}\n";
 
+// TempRepo の場所に付ける連番。スレッドをまたいで、同じ番号が出ない。
+// static は、プログラム全体で 1 つだけある値（const は使うたびに複製されるが、static は同じ場所を指す）。AtomicUsize::new(0) は、0 から始まる数。
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
 // 一時の git リポジトリ。new で、base を main に commit し、feature ブランチに head を commit する。Drop で、失敗しても消す。
 struct TempRepo(PathBuf);
 
 impl TempRepo {
     // label は、テストごとに別のフォルダにするための名前。base と head は (ファイル名, 中身) の並び。
     fn new(label: &str, base: &[(&str, &str)], head: &[(&str, &str)]) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("paint-check-pr-{label}-{}", std::process::id()));
+        // 同じ名前（label）を、いくつかのスレッドが同時に使っても、場所が重ならないように、連番も付ける。
+        // fetch_add(1, ..) は、数を 1 増やして、増やす前の値を返す。この 2 つが 1 回の不可分な操作なので、2 つのスレッドが同じ値を受け取ることはない。Ordering::Relaxed は、順番の保証は要らず、数が壊れないことだけ求める指定。
+        let number = COUNTER.fetch_add(1, Ordering::Relaxed);
+        // format! の {label} と {number} は、変数を埋め込む。{} は、後ろに並べた値（プロセス番号）を入れる。
+        let root = std::env::temp_dir().join(format!(
+            "paint-check-pr-{label}-{}-{number}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap_or_else(|error| panic!("作れません: {error}"));
         let repo = Self(root);
 
+        // 名前とメールは、init のあとに git config で書く代わりに、git を動かすたびに環境変数で渡す（下の git を参照）。
         repo.git(&["init", "-q", "-b", "main"]);
-        repo.git(&["config", "user.email", "t@example.com"]);
-        repo.git(&["config", "user.name", "t"]);
-        repo.git(&["config", "commit.gpgsign", "false"]);
         repo.commit(base, "base");
         repo.git(&["checkout", "-q", "-b", "feature"]);
         repo.commit(head, "head");
@@ -42,7 +54,17 @@ impl TempRepo {
     fn git(&self, args: &[&str]) {
         let status = Command::new("git")
             .current_dir(&self.0)
+            // 名前と署名の設定は、git config で 1 つずつ書かずに、動かすたびに渡す（git の起動を 3 回減らす）。
+            // -c 名前=値 は、この 1 回だけ git の設定を変える。commit.gpgsign=false は、commit に署名しない設定（手元の設定に左右されない）。
+            .args(["-c", "commit.gpgsign=false"])
             .args(args)
+            // envs は、環境変数を（名前, 値）の組の並びでまとめて渡す。GIT_AUTHOR_* と GIT_COMMITTER_* は、commit に書く名前とメール。
+            .envs([
+                ("GIT_AUTHOR_NAME", "t"),
+                ("GIT_AUTHOR_EMAIL", "t@example.com"),
+                ("GIT_COMMITTER_NAME", "t"),
+                ("GIT_COMMITTER_EMAIL", "t@example.com"),
+            ])
             .status()
             .unwrap_or_else(|error| panic!("git を動かせません: {error}"));
         assert!(status.success(), "git {args:?} に失敗");
@@ -74,6 +96,24 @@ fn run(repo: &TempRepo, labels: &[&str]) -> PrReport {
     check_pr(repo.path(), "main", &labels).unwrap_or_else(|error| panic!("検査できません: {error}"))
 }
 
+// items を 1 つずつ別のスレッドで f に渡し、全部が終わるまで待つ。1 つが落ちる（assert! が外れる）と、全体が落ちる。
+// 1 つのテストの中で、いくつもの一時リポジトリ（git を何度も動かす）を順に作る繰り返しを、同時に進めて、待ち時間を短くする。
+// <T: Send, const N: usize> は、型の引数 T（1 つの項目の型。: Send は「別のスレッドへ渡せる型」という条件）と、定数の引数 N（配列の長さ）。[T; N] は、T が N 個並んだ配列。
+// impl Fn(T) + Sync は、「T を 1 つ受け取るクロージャで、複数のスレッドから同時に呼んでよいもの」。
+fn each<T: Send, const N: usize>(items: [T; N], f: impl Fn(T) + Sync) {
+    // &f は、クロージャを借りる。借りた参照は、下の move のクロージャにコピーして持たせられる（クロージャ本体は 1 つのまま、全スレッドで共有する）。
+    let f = &f;
+
+    // thread::scope は、中で作ったスレッドが全部終わるまで待ってから戻る。ふつうの thread::spawn と違い、この関数の変数を借りたままスレッドに渡せる。1 つのスレッドが落ちると、scope も落ちる。
+    thread::scope(|scope| {
+        // 配列を for で回すと、項目の持ち主が item に移る（借りずに受け取る）。
+        for item in items {
+            // spawn は、クロージャを新しいスレッドで動かす。move は、item と f をクロージャの中へ持ち込む印。
+            scope.spawn(move || f(item));
+        }
+    });
+}
+
 // 赤になったものの、付けるべきラベルの並び。
 fn labels_of(report: &PrReport) -> Vec<&str> {
     report.failed.iter().map(|finding| finding.label).collect()
@@ -102,62 +142,68 @@ fn 何も触らなければ通る() {
 #[test]
 // 設定ファイルの名前ごとに、1つずつ別のリポジトリで試す。
 fn 検査の設定ファイルを触ると赤() {
-    for name in [
-        "clippy.toml",
-        "crates/x/clippy.toml",
-        "rustfmt.toml",
-        "rust-toolchain.toml",
-        "check.sh",
-        "deny.toml",
-        "deps-allowed.toml",
-        ".github/workflows/ci.yml",
-        "tests/golden/a.txt",
-        ".cargo/config.toml",
-        "tools/paint-check/src/pr.rs",
-        "tools/paint-check/Cargo.toml",
-        ".cargo/config",
-    ] {
-        let repo = TempRepo::new("config", &[("a.txt", "1\n")], &[(name, "a = 1\n")]);
+    each(
+        [
+            "clippy.toml",
+            "crates/x/clippy.toml",
+            "rustfmt.toml",
+            "rust-toolchain.toml",
+            "check.sh",
+            "deny.toml",
+            "deps-allowed.toml",
+            ".github/workflows/ci.yml",
+            "tests/golden/a.txt",
+            ".cargo/config.toml",
+            "tools/paint-check/src/pr.rs",
+            "tools/paint-check/Cargo.toml",
+            ".cargo/config",
+        ],
+        |name| {
+            let repo = TempRepo::new("config", &[("a.txt", "1\n")], &[(name, "a = 1\n")]);
 
-        let report = run(&repo, &[]);
+            let report = run(&repo, &[]);
 
-        assert_eq!(labels_of(&report), ["allow-config"], "{name}");
-        assert!(report.failed[0].message.contains(name));
-    }
+            assert_eq!(labels_of(&report), ["allow-config"], "{name}");
+            assert!(report.failed[0].message.contains(name));
+        },
+    );
 }
 
 #[test]
 // web/ の検査の設定（型・lint・自作の検査・Storybook・E2E の設定と、違反の見本とそのテスト）も、緩めると検査が弱くなるので、設定として数える。
-// for name in [ ... ] は、配列の文字を 1 つずつ取り出して繰り返す。TempRepo::new の 3 つ目の引数 &[(name, 中身)] は、そのファイルだけを足した PR。assert_eq!(a, b, "{name}") の 3 つ目は、失敗したときに出す文（どのファイルか）。
+// each([ ... ], |name| { ... }) は、配列の文字を 1 つずつ別のスレッドで同時に動かす（以前の for name in [ ... ] と同じ確認を、同時に進める）。|name| { ... } は、1 つの項目を受け取るクロージャで、本体の最後の }); までが 1 項目分の確認。TempRepo::new の 3 つ目の引数 &[(name, 中身)] は、そのファイルだけを足した PR。assert_eq!(a, b, "{name}") の 3 つ目は、失敗したときに出す文（どのファイルか）。
 fn web_の検査の設定を触ると赤() {
-    for name in [
-        "web/vite.config.ts",
-        "web/tsconfig.json",
-        "web/lint/rules.ts",
-        "web/lint/paint-plugin.ts",
-        "web/checks/run.mts",
-        "web/.storybook/main.ts",
-        "web/.storybook/vitest.config.ts",
-        "web/e2e/vitest.config.ts",
-        "web/tests/violations/bad/UsesAny.tsx",
-        "web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx",
-        "web/tests/lint-violations.test.ts",
-        "web/tests/checks.test.ts",
-        "web/tests/order.test.ts",
-        "web/tests/pipeline.test.ts",
-        "web/tests/tree.ts",
-    ] {
-        let repo = TempRepo::new(
-            "web-config",
-            &[("a.txt", "1\n")],
-            &[(name, "const a = 1;\n")],
-        );
+    each(
+        [
+            "web/vite.config.ts",
+            "web/tsconfig.json",
+            "web/lint/rules.ts",
+            "web/lint/paint-plugin.ts",
+            "web/checks/run.mts",
+            "web/.storybook/main.ts",
+            "web/.storybook/vitest.config.ts",
+            "web/e2e/vitest.config.ts",
+            "web/tests/violations/bad/UsesAny.tsx",
+            "web/tests/violations/ok/components/atoms/UsesSiblingByName.tsx",
+            "web/tests/lint-violations.test.ts",
+            "web/tests/checks.test.ts",
+            "web/tests/order.test.ts",
+            "web/tests/pipeline.test.ts",
+            "web/tests/tree.ts",
+        ],
+        |name| {
+            let repo = TempRepo::new(
+                "web-config",
+                &[("a.txt", "1\n")],
+                &[(name, "const a = 1;\n")],
+            );
 
-        let report = run(&repo, &[]);
+            let report = run(&repo, &[]);
 
-        assert_eq!(labels_of(&report), ["allow-config"], "{name}");
-        assert!(report.failed[0].message.contains(name));
-    }
+            assert_eq!(labels_of(&report), ["allow-config"], "{name}");
+            assert!(report.failed[0].message.contains(name));
+        },
+    );
 }
 
 #[test]
@@ -440,16 +486,19 @@ fn 入れ子や複数の属性でも_cfg_test_の追加行は数えない() {
     );
     let whole_file = format!("#![cfg(test)]\n{}", lines(400, "fn f() {}"));
 
-    for (name, head) in [
-        ("nested-fn", nested_fn),
-        ("nested-mod", nested_mod),
-        ("attributes", attributes),
-        ("all", with_all),
-        ("impl", in_impl),
-        ("whole-file", whole_file),
-    ] {
-        assert!(size_labels(name, &head).is_empty(), "{name}");
-    }
+    each(
+        [
+            ("nested-fn", nested_fn),
+            ("nested-mod", nested_mod),
+            ("attributes", attributes),
+            ("all", with_all),
+            ("impl", in_impl),
+            ("whole-file", whole_file),
+        ],
+        |(name, head)| {
+            assert!(size_labels(name, &head).is_empty(), "{name}");
+        },
+    );
 }
 
 #[test]
@@ -607,23 +656,26 @@ fn テストの数が減ると赤で_増えたり同じなら通る() {
 // [dependencies]・[dev-dependencies]・[build-dependencies]・[dependencies.名前] の4つの形。
 fn 新しい依存を足すと赤() {
     let base = "[package]\nname = \"a\"\n\n[dependencies]\nserde.workspace = true\n";
-    for added in [
-        "[dependencies]\nserde.workspace = true\nrand = \"0.8\"\n",
-        "[dependencies]\nserde.workspace = true\n\n[dev-dependencies]\ntempfile = \"3\"\n",
-        "[dependencies]\nserde.workspace = true\n\n[build-dependencies]\ncc = \"1\"\n",
-        "[dependencies]\nserde.workspace = true\n\n[dependencies.rand]\nversion = \"0.8\"\n",
-    ] {
-        let head = format!("[package]\nname = \"a\"\n\n{added}");
-        let repo = TempRepo::new(
-            "dep",
-            &[("Cargo.toml", ROOT_CARGO), ("crates/a/Cargo.toml", base)],
-            &[("crates/a/Cargo.toml", &head)],
-        );
+    each(
+        [
+            "[dependencies]\nserde.workspace = true\nrand = \"0.8\"\n",
+            "[dependencies]\nserde.workspace = true\n\n[dev-dependencies]\ntempfile = \"3\"\n",
+            "[dependencies]\nserde.workspace = true\n\n[build-dependencies]\ncc = \"1\"\n",
+            "[dependencies]\nserde.workspace = true\n\n[dependencies.rand]\nversion = \"0.8\"\n",
+        ],
+        |added| {
+            let head = format!("[package]\nname = \"a\"\n\n{added}");
+            let repo = TempRepo::new(
+                "dep",
+                &[("Cargo.toml", ROOT_CARGO), ("crates/a/Cargo.toml", base)],
+                &[("crates/a/Cargo.toml", &head)],
+            );
 
-        let report = run(&repo, &[]);
+            let report = run(&repo, &[]);
 
-        assert_eq!(labels_of(&report), ["allow-new-dependency"], "{added}");
-    }
+            assert_eq!(labels_of(&report), ["allow-new-dependency"], "{added}");
+        },
+    );
 }
 
 #[test]
@@ -820,24 +872,27 @@ fn cargo_toml_の書き方を変えて足した_lints_も赤() {
 #[test]
 fn トップレベルのドット記法の_lints_と_profile_と_patch_と_replace_も赤() {
     let base = "[package]\nname = \"a\"\n";
-    for added in [
-        "workspace.lints.rust.unsafe_code = \"allow\"\n",
-        "lints.workspace = true\n",
-        "profile.release.opt-level = 0\n",
-        "patch.crates-io.foo = { path = \"../foo\" }\n",
-        "replace.\"foo:1.0.0\" = { path = \"../foo\" }\n",
-        "[ lints ]\nworkspace = true\n",
-        "[ profile.release ]\nopt-level = 0\n",
-        "[profile.release] # 説明\nopt-level = 0\n",
-    ] {
-        // トップレベルのドット記法は、[package] などの見出しより前に書かないと、その見出しの表の中のキーになる。
-        let head = format!("{added}\n{base}");
-        let repo = TempRepo::new("dotted", &[("Cargo.toml", base)], &[("Cargo.toml", &head)]);
+    each(
+        [
+            "workspace.lints.rust.unsafe_code = \"allow\"\n",
+            "lints.workspace = true\n",
+            "profile.release.opt-level = 0\n",
+            "patch.crates-io.foo = { path = \"../foo\" }\n",
+            "replace.\"foo:1.0.0\" = { path = \"../foo\" }\n",
+            "[ lints ]\nworkspace = true\n",
+            "[ profile.release ]\nopt-level = 0\n",
+            "[profile.release] # 説明\nopt-level = 0\n",
+        ],
+        |added| {
+            // トップレベルのドット記法は、[package] などの見出しより前に書かないと、その見出しの表の中のキーになる。
+            let head = format!("{added}\n{base}");
+            let repo = TempRepo::new("dotted", &[("Cargo.toml", base)], &[("Cargo.toml", &head)]);
 
-        let report = run(&repo, &[]);
+            let report = run(&repo, &[]);
 
-        assert_eq!(labels_of(&report), ["allow-config"], "{added}");
-    }
+            assert_eq!(labels_of(&report), ["allow-config"], "{added}");
+        },
+    );
 }
 
 #[test]
@@ -861,26 +916,29 @@ fn クレート側の_lints_の書き方が変わるだけなら通る() {
 #[test]
 fn ドット記法やクォートや波括弧で足した新しい依存も赤() {
     let base = "[package]\nname = \"a\"\n\n[dependencies]\nserde.workspace = true\n";
-    for head in [
-        "dependencies.rand = \"0.8\"\n\n[package]\nname = \"a\"\n",
-        "[package]\nname = \"a\"\n\n[dependencies]\n\"rand\" = \"0.8\"\n",
-        "dependencies = { rand = \"0.8\" }\n\n[package]\nname = \"a\"\n",
-        "[package]\nname = \"a\"\n\n[ dependencies ]\nrand = \"0.8\"\n",
-        "[package]\nname = \"a\"\n\n[dependencies] # 説明\nrand = \"0.8\"\n",
-        "[package]\nname = \"a\"\n\n[target.'cfg(unix)'.dependencies]\nrand = \"0.8\"\n",
-        "[package]\nname = \"a\"\n\n[dev-dependencies]\n\"rand\".version = \"0.8\"\n",
-    ] {
-        let repo = TempRepo::new(
-            "dep-forms",
-            &[("crates/a/Cargo.toml", base)],
-            &[("crates/a/Cargo.toml", head)],
-        );
+    each(
+        [
+            "dependencies.rand = \"0.8\"\n\n[package]\nname = \"a\"\n",
+            "[package]\nname = \"a\"\n\n[dependencies]\n\"rand\" = \"0.8\"\n",
+            "dependencies = { rand = \"0.8\" }\n\n[package]\nname = \"a\"\n",
+            "[package]\nname = \"a\"\n\n[ dependencies ]\nrand = \"0.8\"\n",
+            "[package]\nname = \"a\"\n\n[dependencies] # 説明\nrand = \"0.8\"\n",
+            "[package]\nname = \"a\"\n\n[target.'cfg(unix)'.dependencies]\nrand = \"0.8\"\n",
+            "[package]\nname = \"a\"\n\n[dev-dependencies]\n\"rand\".version = \"0.8\"\n",
+        ],
+        |head| {
+            let repo = TempRepo::new(
+                "dep-forms",
+                &[("crates/a/Cargo.toml", base)],
+                &[("crates/a/Cargo.toml", head)],
+            );
 
-        let report = run(&repo, &[]);
+            let report = run(&repo, &[]);
 
-        assert_eq!(labels_of(&report), ["allow-new-dependency"], "{head}");
-        assert!(report.failed[0].message.contains("rand"), "{head}");
-    }
+            assert_eq!(labels_of(&report), ["allow-new-dependency"], "{head}");
+            assert!(report.failed[0].message.contains("rand"), "{head}");
+        },
+    );
 }
 
 #[test]
@@ -1054,36 +1112,39 @@ fn paint_check_のテストフォルダを触ると設定として赤() {
 // scripts に 1 つ足す・書き換える・消すと allow-config。書式（空白・並び順）だけの変更と、依存の版の変更は通る。
 // PACKAGE_JSON.replace(古い, 新しい) は、見本の文字の一部を替えた新しい文字を作る。"..." の中の \" は " 1 文字、\n は改行。3 つは、1 つ足す・書き換える・scripts ごと消す。{head} は、失敗したとき、どの形かを出す。
 fn web_の_package_json_の_scripts_を変えると設定として赤() {
-    for head in [
-        PACKAGE_JSON.replace(
-            "\"test\": \"vp test run\"",
-            "\"test\": \"vp test run\",\n    \"e2e\": \"vitest run\"",
-        ),
-        PACKAGE_JSON.replace("vp test run", "echo ok"),
-        PACKAGE_JSON.replace(
-            "  \"scripts\": {\n    \"test\": \"vp test run\"\n  },\n",
-            "",
-        ),
-    ] {
-        let repo = TempRepo::new(
-            "pkg-scripts",
-            &[("web/package.json", PACKAGE_JSON)],
-            &[("web/package.json", &head)],
-        );
+    each(
+        [
+            PACKAGE_JSON.replace(
+                "\"test\": \"vp test run\"",
+                "\"test\": \"vp test run\",\n    \"e2e\": \"vitest run\"",
+            ),
+            PACKAGE_JSON.replace("vp test run", "echo ok"),
+            PACKAGE_JSON.replace(
+                "  \"scripts\": {\n    \"test\": \"vp test run\"\n  },\n",
+                "",
+            ),
+        ],
+        |head| {
+            let repo = TempRepo::new(
+                "pkg-scripts",
+                &[("web/package.json", PACKAGE_JSON)],
+                &[("web/package.json", &head)],
+            );
 
-        let report = run(&repo, &[]);
+            let report = run(&repo, &[]);
 
-        assert_eq!(labels_of(&report), ["allow-config"], "{head}");
-        assert!(
-            report.failed[0]
-                .message
-                .contains("web/package.json（scripts）")
-        );
-    }
+            assert_eq!(labels_of(&report), ["allow-config"], "{head}");
+            assert!(
+                report.failed[0]
+                    .message
+                    .contains("web/package.json（scripts）")
+            );
+        },
+    );
 }
 
 #[test]
-// 3 つは、字下げを広げる（書式）、react の版を上げる、devDependencies ごと消す（減らすのは新しい依存ではない）。for head in [a, b, c] は、3 つの文字を 1 つずつ取り出す。
+// 3 つは、字下げを広げる（書式）、react の版を上げる、devDependencies ごと消す（減らすのは新しい依存ではない）。each([a, b, c], |head| { ... }) は、3 つの文字を 1 つずつ別のスレッドで動かす。
 fn web_の_package_json_の書式と依存の版だけの変更は通る() {
     let spaced = PACKAGE_JSON.replace("  ", "      ");
     let bumped = PACKAGE_JSON.replace("^19.3.0", "^19.4.0");
@@ -1108,32 +1169,35 @@ fn web_の_package_json_の書式と依存の版だけの変更は通る() {
 // dependencies と devDependencies のどちらに足しても、allow-new-dependency。ラベルがあれば通る。
 // message.contains(...) は、赤の説明の文に、その名前があるか。run(&repo, &["allow-new-dependency"]) は、ラベルを付けたことにして検査する。
 fn web_の_package_json_に新しい依存を足すと赤() {
-    for head in [
-        PACKAGE_JSON.replace(
-            "\"react\": \"^19.3.0\"",
-            "\"react\": \"^19.3.0\",\n    \"left-pad\": \"1.3.0\"",
-        ),
-        PACKAGE_JSON.replace(
-            "\"vitest\": \"5.1.2\"",
-            "\"vitest\": \"5.1.2\",\n    \"left-pad\": \"1.3.0\"",
-        ),
-    ] {
-        let repo = TempRepo::new(
-            "pkg-dep",
-            &[("web/package.json", PACKAGE_JSON)],
-            &[("web/package.json", &head)],
-        );
+    each(
+        [
+            PACKAGE_JSON.replace(
+                "\"react\": \"^19.3.0\"",
+                "\"react\": \"^19.3.0\",\n    \"left-pad\": \"1.3.0\"",
+            ),
+            PACKAGE_JSON.replace(
+                "\"vitest\": \"5.1.2\"",
+                "\"vitest\": \"5.1.2\",\n    \"left-pad\": \"1.3.0\"",
+            ),
+        ],
+        |head| {
+            let repo = TempRepo::new(
+                "pkg-dep",
+                &[("web/package.json", PACKAGE_JSON)],
+                &[("web/package.json", &head)],
+            );
 
-        let report = run(&repo, &[]);
+            let report = run(&repo, &[]);
 
-        assert_eq!(labels_of(&report), ["allow-new-dependency"], "{head}");
-        assert!(
-            report.failed[0]
-                .message
-                .contains("web/package.json の left-pad")
-        );
-        assert!(run(&repo, &["allow-new-dependency"]).failed.is_empty());
-    }
+            assert_eq!(labels_of(&report), ["allow-new-dependency"], "{head}");
+            assert!(
+                report.failed[0]
+                    .message
+                    .contains("web/package.json の left-pad")
+            );
+            assert!(run(&repo, &["allow-new-dependency"]).failed.is_empty());
+        },
+    );
 }
 
 #[test]
@@ -1215,62 +1279,68 @@ fn package_findings(label: &str, base: &str, head: &str) -> Vec<(&'static str, S
 
 #[test]
 // overrides・peerDependencies・optionalDependencies・bundleDependencies・bundledDependencies に足した名前も、新しい依存。
-// for (table, value) in [(a, b), ...] は、組の配列を 1 つずつ取り出し、2 つの名前に分けて受ける（分割代入）。found[0].0 は、組の 1 つ目（ラベル）、found[0].1 は 2 つ目（説明）。
+// each([(a, b), ...], |(table, value)| { ... }) は、組の配列を 1 つずつ別のスレッドで動かし、クロージャの引数で組を 2 つの名前に分けて受ける（分割代入）。found[0].0 は、組の 1 つ目（ラベル）、found[0].1 は 2 つ目（説明）。
 fn web_の_package_json_の他の依存の表に足しても新しい依存として赤() {
-    for (table, value) in [
-        ("overrides", "{ \"left-pad\": \"1.3.0\" }"),
-        ("overrides", "{ \"react\": { \"left-pad\": \"1.3.0\" } }"),
-        ("peerDependencies", "{ \"left-pad\": \"1.3.0\" }"),
-        ("optionalDependencies", "{ \"left-pad\": \"1.3.0\" }"),
-        ("bundleDependencies", "[\"left-pad\"]"),
-        ("bundledDependencies", "[\"left-pad\"]"),
-    ] {
-        let head = with_field(table, value);
+    each(
+        [
+            ("overrides", "{ \"left-pad\": \"1.3.0\" }"),
+            ("overrides", "{ \"react\": { \"left-pad\": \"1.3.0\" } }"),
+            ("peerDependencies", "{ \"left-pad\": \"1.3.0\" }"),
+            ("optionalDependencies", "{ \"left-pad\": \"1.3.0\" }"),
+            ("bundleDependencies", "[\"left-pad\"]"),
+            ("bundledDependencies", "[\"left-pad\"]"),
+        ],
+        |(table, value)| {
+            let head = with_field(table, value);
 
-        let found = package_findings("pkg-other-table", PACKAGE_JSON, &head);
+            let found = package_findings("pkg-other-table", PACKAGE_JSON, &head);
 
-        assert_eq!(found.len(), 1, "{table} {value}");
-        assert_eq!(found[0].0, "allow-new-dependency", "{table} {value}");
-        assert!(found[0].1.contains("left-pad"), "{table} {value}");
-        assert!(found[0].1.contains(table), "{table} {value}");
-    }
+            assert_eq!(found.len(), 1, "{table} {value}");
+            assert_eq!(found[0].0, "allow-new-dependency", "{table} {value}");
+            assert!(found[0].1.contains("left-pad"), "{table} {value}");
+            assert!(found[0].1.contains(table), "{table} {value}");
+        },
+    );
 }
 
 #[test]
 // すでにある依存の値を、semver の範囲でないもの（別のパッケージ・git・ファイル・URL・owner/repo）に替えると、新しい依存。
-// 入れ子の for は、値 × 表の組を全部試す。if table == "dependencies" { A } else { B } は、値を返す式で、置き換える前の版の文字を選ぶ。
+// each は値ごとのスレッドで、中の for は表の 2 つを順に試す（値 × 表の組を全部試す）。if table == "dependencies" { A } else { B } は、値を返す式で、置き換える前の版の文字を選ぶ。
 fn 依存の値を_semver_の範囲でないものに替えると新しい依存として赤() {
-    for value in [
-        "npm:evil@1",
-        "git+https://example.com/evil.git",
-        "git://example.com/evil.git",
-        "git@example.com:evil/evil.git",
-        "file:../x",
-        "link:../x",
-        "http://example.com/evil.tgz",
-        "https://example.com/evil.tgz",
-        "github:owner/repo",
-        "workspace:*",
-        "owner/repo",
-        "./evil",
-    ] {
-        for table in ["dependencies", "devDependencies"] {
-            let head = PACKAGE_JSON.replace(
-                if table == "dependencies" {
-                    "\"^19.3.0\""
-                } else {
-                    "\"5.1.2\""
-                },
-                &format!("\"{value}\""),
-            );
+    each(
+        [
+            "npm:evil@1",
+            "git+https://example.com/evil.git",
+            "git://example.com/evil.git",
+            "git@example.com:evil/evil.git",
+            "file:../x",
+            "link:../x",
+            "http://example.com/evil.tgz",
+            "https://example.com/evil.tgz",
+            "github:owner/repo",
+            "workspace:*",
+            "owner/repo",
+            "./evil",
+        ],
+        |value| {
+            for table in ["dependencies", "devDependencies"] {
+                let head = PACKAGE_JSON.replace(
+                    if table == "dependencies" {
+                        "\"^19.3.0\""
+                    } else {
+                        "\"5.1.2\""
+                    },
+                    &format!("\"{value}\""),
+                );
 
-            let found = package_findings("pkg-non-semver", PACKAGE_JSON, &head);
+                let found = package_findings("pkg-non-semver", PACKAGE_JSON, &head);
 
-            assert_eq!(found.len(), 1, "{table} {value}");
-            assert_eq!(found[0].0, "allow-new-dependency", "{table} {value}");
-            assert!(found[0].1.contains(value), "{table} {value}");
-        }
-    }
+                assert_eq!(found.len(), 1, "{table} {value}");
+                assert_eq!(found[0].0, "allow-new-dependency", "{table} {value}");
+                assert!(found[0].1.contains(value), "{table} {value}");
+            }
+        },
+    );
 }
 
 #[test]
@@ -1295,23 +1365,26 @@ fn overrides_の値を別のパッケージに替えると新しい依存とし�
 // 普通の semver の範囲どうしの変更、範囲でないものから範囲への変更は、新しい依存ではない。
 // 範囲どうしの変更は、赤にならない（結果が空）。最後は、範囲でないものから範囲に戻す変更（from → PACKAGE_JSON）も通ること。
 fn semver_の範囲の版だけの変更は通る() {
-    for value in [
-        "^19.4.0",
-        "~19.3.1",
-        "19.3.0",
-        ">=19 <20",
-        "19.x",
-        "*",
-        "^18 || ^19",
-        "latest",
-    ] {
-        let head = PACKAGE_JSON.replace("\"^19.3.0\"", &format!("\"{value}\""));
+    each(
+        [
+            "^19.4.0",
+            "~19.3.1",
+            "19.3.0",
+            ">=19 <20",
+            "19.x",
+            "*",
+            "^18 || ^19",
+            "latest",
+        ],
+        |value| {
+            let head = PACKAGE_JSON.replace("\"^19.3.0\"", &format!("\"{value}\""));
 
-        assert!(
-            package_findings("pkg-semver", PACKAGE_JSON, &head).is_empty(),
-            "{value}"
-        );
-    }
+            assert!(
+                package_findings("pkg-semver", PACKAGE_JSON, &head).is_empty(),
+                "{value}"
+            );
+        },
+    );
     let from = PACKAGE_JSON.replace("\"^19.3.0\"", "\"npm:react@19\"");
 
     assert!(package_findings("pkg-semver-from", &from, PACKAGE_JSON).is_empty());
@@ -1321,26 +1394,29 @@ fn semver_の範囲の版だけの変更は通る() {
 // scripts のほかにも、workspaces・packageManager・engines・type・exports・main・bin の変更は、設定として赤。
 // format!("web/package.json（{field}）") は、説明の文に出る形。&format!(...) は、作った文字を借りて contains に渡す。
 fn web_の_package_json_の設定の項目を変えると設定として赤() {
-    for (field, value) in [
-        ("workspaces", "[\"packages/*\"]"),
-        ("packageManager", "\"npm@11.0.0\""),
-        ("engines", "{ \"node\": \">=20\" }"),
-        ("type", "\"commonjs\""),
-        ("exports", "{ \".\": \"./dist/index.js\" }"),
-        ("main", "\"dist/index.js\""),
-        ("bin", "{ \"paint\": \"bin/paint.js\" }"),
-    ] {
-        let head = with_field(field, value);
+    each(
+        [
+            ("workspaces", "[\"packages/*\"]"),
+            ("packageManager", "\"npm@11.0.0\""),
+            ("engines", "{ \"node\": \">=20\" }"),
+            ("type", "\"commonjs\""),
+            ("exports", "{ \".\": \"./dist/index.js\" }"),
+            ("main", "\"dist/index.js\""),
+            ("bin", "{ \"paint\": \"bin/paint.js\" }"),
+        ],
+        |(field, value)| {
+            let head = with_field(field, value);
 
-        let found = package_findings("pkg-field", PACKAGE_JSON, &head);
+            let found = package_findings("pkg-field", PACKAGE_JSON, &head);
 
-        assert_eq!(found.len(), 1, "{field}");
-        assert_eq!(found[0].0, "allow-config", "{field}");
-        assert!(
-            found[0].1.contains(&format!("web/package.json（{field}）")),
-            "{field}"
-        );
-    }
+            assert_eq!(found.len(), 1, "{field}");
+            assert_eq!(found[0].0, "allow-config", "{field}");
+            assert!(
+                found[0].1.contains(&format!("web/package.json（{field}）")),
+                "{field}"
+            );
+        },
+    );
 }
 
 #[test]
@@ -1369,23 +1445,26 @@ fn 同じ名前を別の表に足した版が_semver_でないと赤() {
 #[test]
 // 前後の空白や、知らない始まり（jsr:・portal:・patch:・catalog: など）の版も、semver ではない。
 fn 前後の空白や知らない始まりの版も_semver_でないとして赤() {
-    for value in [
-        " npm:evil@1.0.0",
-        "npm:evil@1.0.0 ",
-        "\\tgit+https://example.com/x.git",
-        "jsr:@evil/x@1",
-        "portal:../x",
-        "patch:react@1#./x.patch",
-        "catalog:default",
-        " owner/repo ",
-    ] {
-        let head = PACKAGE_JSON.replace("\"^19.3.0\"", &format!("\"{value}\""));
+    each(
+        [
+            " npm:evil@1.0.0",
+            "npm:evil@1.0.0 ",
+            "\\tgit+https://example.com/x.git",
+            "jsr:@evil/x@1",
+            "portal:../x",
+            "patch:react@1#./x.patch",
+            "catalog:default",
+            " owner/repo ",
+        ],
+        |value| {
+            let head = PACKAGE_JSON.replace("\"^19.3.0\"", &format!("\"{value}\""));
 
-        let found = package_findings("pkg-odd-spec", PACKAGE_JSON, &head);
+            let found = package_findings("pkg-odd-spec", PACKAGE_JSON, &head);
 
-        assert_eq!(found.len(), 1, "{value:?}");
-        assert_eq!(found[0].0, "allow-new-dependency", "{value:?}");
-    }
+            assert_eq!(found.len(), 1, "{value:?}");
+            assert_eq!(found[0].0, "allow-new-dependency", "{value:?}");
+        },
+    );
 }
 
 #[test]
