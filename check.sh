@@ -61,12 +61,13 @@ bash web/check.sh own
 
 # PAINT_REPORT_DIR が決まっていれば（CI）、cargo test の出力を、画面にも cargo-test.txt にも出す。PR のテスト結果の1ページ（web/scripts/test-report/）の材料。手元では決めないので、いつもどおり cargo test だけ。
 # tee は、入ってきた文字を、画面とファイルの両方に出す。2>&1 は、標準エラーも同じ流れに混ぜる。
+# -- --skip 名前 は、その名前を含むテストを飛ばす（cargo test の引数の -- より後ろは、テストの実行ファイルに渡る）。見本の絵の比較は、最後の段（ゴールデン画像）で流すので、ここでは重ねて流さない。
 step "ユニットテスト（cargo test）"
 if [ -n "${PAINT_REPORT_DIR:-}" ]; then
     mkdir -p "$PAINT_REPORT_DIR"
-    cargo test 2>&1 | tee "$PAINT_REPORT_DIR/cargo-test.txt"
+    cargo test -- --skip 見本の絵は今の出力と各チャンネル1以内で一致する 2>&1 | tee "$PAINT_REPORT_DIR/cargo-test.txt"
 else
-    cargo test
+    cargo test -- --skip 見本の絵は今の出力と各チャンネル1以内で一致する
 fi
 
 # web/ のユニットテスト（Vitest）。自作の検査と、Oxlint の違反ファイルのテストも、ここで流れる。
@@ -75,8 +76,15 @@ bash web/check.sh unit
 
 # E2E と Storybook の撮影は CI だけで流す（手元の1分以内を保つため）。
 # ゴールデン画像は最後の段（ハーネス設計の順番: 書式 → 静的解析 → ユニット → ゴールデン画像）。tests/golden/ の見本の操作列を本物の paint で動かして、書き出した絵を見本と比べる（各チャンネル ±1 以内）。見本が0個なら、比べるものが無いので通る。
+# この段は --skip で絞り込まない（テストの名前が変わっても、比べる段が抜けないように）。cargo test の段は、同じテストを --skip で除いている。
+# PAINT_REPORT_DIR が決まっていれば、この段の出力も cargo-test.txt に足す（tee -a は、消さずに末尾へ足す）。テスト結果の1ページから、見本の絵の比較が消えない。
 step "ゴールデン画像（見本の絵と今の出力の比較）"
-cargo test -p paint-cli --test golden
+if [ -n "${PAINT_REPORT_DIR:-}" ]; then
+    mkdir -p "$PAINT_REPORT_DIR"
+    cargo test -p paint-cli --test golden 2>&1 | tee -a "$PAINT_REPORT_DIR/cargo-test.txt"
+else
+    cargo test -p paint-cli --test golden
+fi
 
 # SECONDS は、このスクリプトが動き始めてからの経過秒（bash の変数）。1分以内の目安を保てているか見る。
 echo "==> すべて通りました（${SECONDS} 秒）"

@@ -6,6 +6,8 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CaptureError } from './checklist.mts';
 import type { Report, ReportStory } from './report.mts';
+// import { 名前 } from '場所' は、ほかのファイルが export した名前を読み込む。撮影と同じ決まり（story-id.mts）を読む。
+import { IMAGE_RE, STORY_ID_MAX, STORY_ID_RE } from './story-id.mts';
 
 // 大きさの上限。reportBytes は report.json、stories は見本の数、imageBytes は画像 1 枚、totalBytes は画像の合計（バイト）。
 export type Limits = { reportBytes: number; stories: number; imageBytes: number; totalBytes: number };
@@ -21,13 +23,10 @@ const DEFAULT_LIMITS: Limits = {
 // 文字の長さの上限（title・name は 300 文字、エラーの message は 500 文字）。
 const TEXT_MAX = 300;
 const MESSAGE_MAX = 500;
-// 見本の id。英数字で始まり、英数字・_ . - だけの 200 文字まで（Storybook の id の形。空白・< > / % などを含まないので、HTML のコメントやファイルの名前に入れても崩れない）。
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/;
+// 見本の id の形と、画像の場所の形は、撮影と同じ story-id.mts を読む（撮影が付けた名前を、ここで読み戻せる）。
 // 画像の指紋は sha256 の 16 進 64 文字。SHA は、コミットの SHA の短い形（7〜40 文字）か null。
 const HASH_RE = /^[0-9a-f]{64}$/;
 const SHA_RE = /^[0-9a-f]{7,40}$/;
-// 画像の場所。images/ の直下の「id.種類.jpg」だけ（途中に / や .. を許さない）。
-const IMAGE_RE = /^images\/([A-Za-z0-9][A-Za-z0-9_.-]{0,199})\.(base|head|diff)\.jpg$/;
 // 状態の 4 つ。
 const STATUSES: readonly string[] = ['changed', 'added', 'removed', 'unchanged'];
 
@@ -81,8 +80,8 @@ async function checkImage(dir: string, value: unknown, kind: string, id: string,
 // 見本 1 件を検査して、知っている項目だけを写した新しい値を返す（知らない項目は捨てる）。画像の大きさの合計は sizes に足す。
 async function checkStory(raw: unknown, dir: string, limits: Limits, sizes: number[]): Promise<ReportStory> {
     if (!isRecord(raw)) return fail('見本が表ではありません');
-    const id = text(raw.id, '見本の id', 200);
-    if (!ID_RE.test(id)) return fail(`見本の id が不正です: ${id.slice(0, 40)}`);
+    const id = text(raw.id, '見本の id', STORY_ID_MAX);
+    if (!STORY_ID_RE.test(id)) return fail(`見本の id が不正です: ${id.slice(0, 40)}`);
     const status = text(raw.status, `見本 ${id} の status`, 20);
     if (!STATUSES.includes(status)) return fail(`見本 ${id} の status が不正です`);
     const hash = raw.headHash;
@@ -112,8 +111,8 @@ function checkErrors(raw: unknown): CaptureError[] {
     if (!Array.isArray(raw) || raw.length > DEFAULT_LIMITS.stories) return fail('errors が並びでないか、多すぎます');
     return raw.map((item: unknown) => {
         if (!isRecord(item)) return fail('errors の項目が表ではありません');
-        const id = text(item.id, 'errors の id', 200);
-        if (!ID_RE.test(id)) return fail(`errors の id が不正です: ${id.slice(0, 40)}`);
+        const id = text(item.id, 'errors の id', STORY_ID_MAX);
+        if (!STORY_ID_RE.test(id)) return fail(`errors の id が不正です: ${id.slice(0, 40)}`);
         return { id, message: text(item.message, 'errors の message', MESSAGE_MAX) };
     });
 }

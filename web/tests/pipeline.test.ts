@@ -126,3 +126,42 @@ describe('check.sh と CI の組み込み', () => {
         expect(order).toEqual([...order].sort((a, b) => a - b));
     });
 });
+
+describe('check.sh の cargo test の段と最後の段', () => {
+    // 見本の絵の比較（golden.rs のテスト）は、最後の段で流す。cargo test の段では重ねて流さない（--skip で除く）。最後の段は絞り込まない（テスト名が変わっても抜けない）。
+    // 段の中身は、step "…" の行から、次の step の手前まで。コメントの行（# で始まる）と、段の見出し（step の行）は数えない。cargo test を流す行だけを見る。
+    const script = readFileSync(join(REPO, 'check.sh'), 'utf8');
+    const body = (head: string) => {
+        const from = script.indexOf(`step "${head}`);
+        const rest = script.slice(from + 1);
+        const next = rest.indexOf('\nstep "');
+        return rest
+            .slice(0, next < 0 ? undefined : next)
+            .split('\n')
+            .filter((line) => !line.trim().startsWith('#'));
+    };
+    // golden.rs の中の fn 名（見本の絵の比較）。実物から読むので、名前が変わればこのテストが赤くなる。
+    const goldenTest = /^fn (見本の絵は[^(]*)\(\)/m.exec(
+        readFileSync(join(REPO, 'crates/paint-cli/tests/golden.rs'), 'utf8'),
+    )?.[1];
+
+    test('cargo test の段は、見本の絵の比較を --skip で除き、最後の段は絞り込まない', () => {
+        expect(goldenTest).toBeDefined();
+        // filter((line) => 正規表現.test(line)) は、行のうち、正規表現に合うものだけ残す。^\s*cargo test\b は「行頭の空白のあとに cargo test が単語として来る」。
+        const unit = body('ユニットテスト（cargo test）').filter((line) => /^\s*cargo test\b/.test(line));
+        expect(unit.length).toBeGreaterThan(0);
+        // every は、全部の行が条件に合うか。${goldenTest} は、テンプレート文字列（バッククォート）の中に変数の値を入れる書き方。
+        expect(unit.every((line) => line.includes(`-- --skip ${goldenTest}`))).toBe(true);
+        const golden = body('ゴールデン画像').filter((line) => /^\s*cargo test\b/.test(line));
+        expect(golden.length).toBeGreaterThan(0);
+        // some は、1つでも条件に合う行があるか。ここでは、--skip が1行も無いことを確かめる。
+        expect(golden.some((line) => line.includes('--skip'))).toBe(false);
+    });
+
+    test('PAINT_REPORT_DIR が決まっていれば、最後の段の出力も cargo-test.txt に足す（テスト結果から見本の絵の比較が消えない）', () => {
+        // join('\n') は、行の並びを、改行でつないだ1つの文にする。toMatch は、文が正規表現に合うか。\$ と \/ と \. は、その記号そのものを表す。
+        const golden = body('ゴールデン画像').join('\n');
+        expect(golden).toContain('PAINT_REPORT_DIR');
+        expect(golden).toMatch(/tee -a "\$PAINT_REPORT_DIR\/cargo-test\.txt"/);
+    });
+});

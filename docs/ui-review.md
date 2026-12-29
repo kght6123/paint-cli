@@ -7,11 +7,13 @@ workflow は 3 本あり、**PR の head のコードを動かすもの**と、*
 
 | workflow | いつ | 権限 | すること |
 |---|---|---|---|
-| `ui-review.yml`（`UI Review capture`） | PR に push したとき | 読み取りだけ（`contents: read`） | PR の head のコードで、base と head の Storybook を作り、見本ごとに Chromium で撮って見比べ、結果（`report.json` と画像）を成果物 `ui-review-capture` に残す |
+| `ui-review.yml`（`UI Review capture`） | PR に push したとき | 読み取りだけ（`contents: read`） | PR の head のコードで、merge-base（PR の枝が base から分かれた所。base の先頭ではない）と head の Storybook を作り、見本ごとに Chromium で撮って見比べ、結果（`report.json` と画像）を成果物 `ui-review-capture` に残す |
 | `ui-review-publish.yml`（`UI Review publish`） | 撮影が終わったとき（`workflow_run`） | 書き込みあり | 既定のブランチのスクリプトだけで、成果物をデータとして検査し、チェックリストのコメント・Artifacts・状態を書く |
 | `ui-review-approve.yml` | チェックリストのコメントが書き換わったとき | 状態の書き込みだけ | チェックを数え直し、状態「UI Review」を付け直す |
 
 1. 撮影（`web/scripts/ui-review/capture.mts`）は、web/ の Storybook の見本だけを撮る。人物の絵・名前は入らない。時計・タイムゾーン・言語・アニメーションは固定する。
+   - 比べる相手は、`git merge-base <base の先頭> HEAD` の結果（`report.json` の `baseSha` も同じ値）。PR を出したあとに base が進んでも、PR が触っていない変更は差分に出ない。求められないとき（履歴が浅いなど）は、撮影のジョブを失敗にして止める（checkout は `fetch-depth: 0`）。
+   - 見本の id は、英数字で始まり、英数字と `_ . -` だけの 200 文字まで（`web/scripts/ui-review/story-id.mts`。撮影と検査が同じ決まりを読む）。合わない id があれば、撮る前に、どの id がなぜだめかを出して止める。
 2. 見比べは、1 色（R・G・B・A）の差が 2 を超える画素を「違い」とする。違いの割合（違う画素 ÷ 全部の画素）が `UI_REVIEW_NOISE_RATIO`（既定 0.00001＝0.001%。800 × 600 の画像で約 5 画素）以下なら、描画のぶれ（ノイズ）として「変化なし」にする。1 文字の差し替えや細い枠の色の変化は、これを超えるので、変更として見つかる。ノイズにした見本の数は、チェックリストには出さないが、`report.json` の `noiseCount` と HTML に残る。
 3. 公開は、成果物を検査してから行う（下の「守っていること」）。ボット（`github-actions[bot]`）が、変わった見本のチェックリストをコメントで書き、差分のページ（`UI Diff`）を PR の Artifacts タブに載せる。同じページは、Actions の成果物 `ui-review-report`（zip、7 日）にも残す。
 4. 全部のチェックが付くと、コミットの状態「UI Review」が成功になる。

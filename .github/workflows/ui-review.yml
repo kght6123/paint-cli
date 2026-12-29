@@ -28,16 +28,23 @@ jobs:
     # フォーク（他人が複製したリポジトリ）からの PR では動かさない。head.repo.full_name は PR のブランチがあるリポジトリ、github.repository はこのリポジトリ。
     if: github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 30
-    env:
-      # コミットの SHA は英数字だけなので、ここで変数にして、下の run: から読む（誰でも書ける値は、run: に ${{ }} で直接入れない）。
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
-      # SHA 固定の checkout（ci.yml と同じ）。ref は PR の head（既定では、マージ用の仮のコミットになるため）。fetch-depth: 0 は履歴を全部取る（base を別のフォルダに取り出すのに要る）。persist-credentials: false は、あとの手順にトークンを残さない。
+      # SHA 固定の checkout（ci.yml と同じ）。ref は PR の head（既定では、マージ用の仮のコミットになるため）。fetch-depth: 0 は履歴を全部取る（base を別のフォルダに取り出すのと、下の merge-base を求めるのに要る。浅いと、merge-base が求められず、下の手順で止まる）。persist-credentials: false は、あとの手順にトークンを残さない。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # 比べる相手は、base の先頭（github.event.pull_request.base.sha）ではなく、PR の枝が base から分かれた所（merge-base）にする。PR を出したあとに base が進むと、先頭と比べては、PR が触っていない変更まで「差分」に出てしまうため。
+      # BASE_TIP は、PR の base の先頭の SHA。env: 経由で渡す（run: に ${{ }} を直接入れない）。git merge-base A B は、2 つのコミットの共通の祖先のうち、いちばん近いもの。HEAD は、いま取り出している PR の head。
+      # 求められないとき（履歴が浅い・base の SHA が取れていない）は、continue-on-error を付けず、ここで失敗にして止める（黙って別の相手と比べない）。
+      # $GITHUB_ENV に BASE_SHA=... と書くと、これより後ろの手順の環境変数になる。下の base の Storybook の取り出しと、撮影（report.json の baseSha）が、同じ値を読む。値は git が返す 16 進の SHA だけ。
+      - name: 比べる相手（merge-base）を求める
+        env:
+          BASE_TIP: ${{ github.event.pull_request.base.sha }}
+        run: |
+          sha=$(git merge-base "$BASE_TIP" HEAD) || { echo "::error::base（$BASE_TIP）と head の merge-base を求められません。checkout の fetch-depth: 0 を確かめてください"; exit 1; }
+          echo "BASE_SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
@@ -60,7 +67,7 @@ jobs:
         run: |
           npm run build-storybook
           mv storybook-static "$RUNNER_TEMP/sb-head"
-      # base のコミットを別のフォルダに取り出し（git worktree add）、そこで Storybook を作る。失敗しても止めず（continue-on-error: true）、base なし（全部「追加」）で続ける。
+      # merge-base のコミットを別のフォルダに取り出し（git worktree add）、そこで Storybook を作る。失敗しても止めず（continue-on-error: true）、base なし（全部「追加」）で続ける。BASE_SHA は、上の手順が求めた merge-base（環境変数から読む）。
       - name: Storybook を作る（base）
         continue-on-error: true
         run: |
@@ -71,7 +78,7 @@ jobs:
           npm ci --ignore-scripts
           npm run build-storybook
           mv storybook-static "$RUNNER_TEMP/sb-base"
-      # 見本を 1 つずつ撮影して見比べる。結果は $RUNNER_TEMP/ui-review に出る。ノイズとみなす違いの割合の上限を変えるときは、env: に UI_REVIEW_NOISE_RATIO（既定 0.00001）を足す。BASE_SHA・HEAD_SHA は、report.json に書く（HEAD_SHA は、PR の head）。
+      # 見本を 1 つずつ撮影して見比べる。結果は $RUNNER_TEMP/ui-review に出る。ノイズとみなす違いの割合の上限を変えるときは、env: に UI_REVIEW_NOISE_RATIO（既定 0.00001）を足す。BASE_SHA・HEAD_SHA は、report.json に書く（BASE_SHA は、比べた相手の merge-base。HEAD_SHA は、PR の head）。
       - name: 撮影して見比べる
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

@@ -11,6 +11,7 @@ import type { Comparison } from './compare.mts';
 import type { CaptureError } from './checklist.mts';
 import type { Report, ReportStory } from './report.mts';
 import { sha256, shoot } from './shoot.mts';
+import { assertStoryIds, imageFile } from './story-id.mts';
 import { initialStatus, pickStatus } from './status.mts';
 import { serve } from './static-server.mts';
 import { loadStories } from './stories.mts';
@@ -52,14 +53,14 @@ function fromDataUri(uri: string): Buffer {
     return Buffer.from(uri.split(',')[1] ?? '', 'base64');
 }
 
-// 変化なし以外は、画像をファイルに保存し、その場所（out からの相対）を返す。id の中の / などは、ファイル名に使えない文字として _ に変える。
+// 変化なし以外は、画像をファイルに保存し、その場所（out からの相対）を返す。id は、撮る前に story-id.mts の決まりで確かめてあるので、ファイルの名前にそのまま使える（検査が、同じ決まりで読み戻す）。
 async function saveImages(outDir: string, id: string, result: Comparison): Promise<Partial<ReportStory>> {
-    const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_');
     const saved: Partial<ReportStory> = {};
     for (const kind of ['base', 'head', 'diff'] as const) {
         const uri = result[kind];
         if (!uri) continue;
-        const file = `images/${safe}.${kind}.jpg`;
+        // imageFile は、story-id.mts の関数。検査が読み戻す名前と、同じ作り方で名前を付ける。
+        const file = imageFile(id, kind);
         await writeFile(join(outDir, file), fromDataUri(uri));
         saved[kind] = file;
     }
@@ -132,14 +133,17 @@ export async function runCapture(options: CaptureOptions): Promise<Report> {
     await mkdir(join(outDir, 'images'), { recursive: true });
     const baseStories = options.base ? await loadStories(options.base) : new Map<string, StoryMeta>();
     const headStories = await loadStories(options.head);
+    // 両方の id を合わせ、重複を除いて並べる。
+    const ids = [...new Set([...baseStories.keys(), ...headStories.keys()])].sort((a, b) => a.localeCompare(b));
+    // 合わない id があれば、撮る前に、どの id がなぜだめかを出して止める（あとの検査が、画像の名前を読み戻せなくなるため）。
+    // ids は文字の並び。assertStoryIds は、使えない id があれば例外を投げて、ここで止まる（あとの try / finally には入らない）。
+    assertStoryIds(ids);
     // base のサーバーは、見本があるときだけ立てる。
     const baseSrv = options.base && baseStories.size ? await serve(options.base) : null;
     const headSrv = await serve(options.head);
     if (!headSrv) throw new Error(`head の Storybook（${options.head}/index.json）が見つかりません`);
     if (!baseSrv) log('::warning::base の Storybook が無いため、すべての見本を「追加」として扱います');
 
-    // 両方の id を合わせ、重複を除いて並べる。
-    const ids = [...new Set([...baseStories.keys(), ...headStories.keys()])].sort((a, b) => a.localeCompare(b));
     const browser = await chromium.launch();
     const results: { stories: ReportStory[]; errors: CaptureError[] } = { stories: [], errors: [] };
     try {
