@@ -154,7 +154,7 @@ fn fill(input: Input, store: &impl Store) -> Result<Output> {
 - フロント: `web/vite.config.ts`、`web/tsconfig.json`、`web/e2e/vitest.config.ts`、`web/lint/`、`web/checks/`、`web/.storybook/`、`web/tests/violations/`、検査そのもののテスト（`web/tests/` の `lint-violations` / `checks` / `order` / `pipeline` の `.test.ts` と `tree.ts`）、`web/package.json` の `scripts` や `engines` など
 - 共通: `check.sh`、`.github/`、`tests/golden/`、`acceptance.json` の `passes` 以外
 
-`./check.sh` は次の順で流す。目安は1分以内（2026-12-29の計測で、CIは36秒、手元のMacは111〜132秒。手元はまだ届いていない）。
+`./check.sh` は次の順で流す。基準は、CIで成功した回の秒数（`./check.sh` が最後に出す数）の中央値が1分以内であること（2026-12-29 決定）。2026-12-29の48回は中央値が48秒で、44回は1分以内、4回は61〜67秒だった。手元のMacでは117〜140秒かかるが、基準には入れない。
 
 1. 書式（`cargo fmt`、`vp fmt`）
 2. 画面のビルド（`vp build`）。`paint` に埋め込むので、Rustのビルドより先
