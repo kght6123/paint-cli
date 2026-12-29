@@ -1,0 +1,48 @@
+# 承認のチェックリスト（ui-review.yml が書いたボットのコメント）のチェックボックスが変わったら、コミットの状態「UI Review」を付け直す。
+# 注意: issue_comment で動くワークフローは、既定のブランチ（main）にあるファイルだけが使われる。このファイルが main に入るまでは、チェックを入れても何も起きない。
+# 書き込みの鍵を持つ出来事なので、PR のコードは取り出さない（既定のブランチの web/scripts/ui-review だけを取り出す）。pull_request_target は使わない。
+name: UI Review Approve
+
+on:
+  # issue_comment の edited は、コメントが書き換わったとき（チェックボックスにチェックを入れると、コメントの本文が書き換わる）。
+  issue_comment:
+    types: [edited]
+
+# pull-requests: read は PR の今の head を調べるのに要る。statuses: write は状態「UI Review」を付けるのに要る。
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+# 同じ PR で続けてチェックしたときは、最後の 1 回だけを動かす。github.event.issue.number は、コメントが付いた Issue（ここでは PR）の番号。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  approve:
+    name: Update UI Review status
+    runs-on: ubuntu-latest
+    # 条件を全部満たすときだけ動く。&& は「かつ」、contains(文字, '探す文字') は「含むか」。issue.pull_request は PR へのコメントのときだけ値がある。作者がボットかも確かめる。誰がチェックを入れたか（書き込み権限があるか）は、スクリプトの中で確かめる。
+    # >- は、次の行からの複数行を 1 行につなげる書き方（改行は空白になる）。
+    if: >-
+      github.event.issue.pull_request &&
+      contains(github.event.comment.body, 'ui-review:checklist') &&
+      github.event.comment.user.login == 'github-actions[bot]'
+    timeout-minutes: 5
+    steps:
+      # SHA 固定の checkout（ci.yml と同じ）。ref は既定のブランチ。sparse-checkout は、取り出すフォルダを絞る。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: web/scripts/ui-review
+          persist-credentials: false
+      # npm ci はしない。approve は Node.js 付属の部品と fetch だけで動く。
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      # GITHUB_EVENT_PATH（出来事の中身のファイル）は Actions が自動で用意するので、スクリプトがそこから読む。
+      - name: チェックリストから状態を更新する
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node web/scripts/ui-review/cli.mts approve

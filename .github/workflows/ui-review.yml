@@ -1,0 +1,94 @@
+# 画面の差分のレビュー（ハーネス設計 §5。pr-ui-review スキルのひな形を、このリポジトリ向けに直したもの）。
+# PR に push するたびに、PR の元（base）と最新（head）の Storybook を撮影して見比べ、差分のページを PR の Artifacts タブに載せ、承認用のチェックリストをコメントに書く。
+# 外のサービスは使わない（GitHub Actions だけ）。撮影するのは web/ の Storybook の部品だけで、人物の絵・名前は入らない。
+# ci.yml と別のワークフローにしてある。書き込みの権限（下の permissions）を、このワークフローだけに閉じ込めるため。ci.yml の権限は読み取りだけのまま。
+# pull_request_target は使わない。フォークからの PR は、下の if: で動かさない（フォークの PR には、書き込みの鍵が渡らないため）。秘密の値は使わず、GITHUB_TOKEN だけを使う。
+# 手順と、人が行うこと（チェックを付ける・必須チェックにする）は docs/ui-review.md。
+name: UI Review capture
+
+on:
+  # pull_request の types は、opened=作った・synchronize=push した・reopened=開き直した・ready_for_review=下書きを解除した。
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# 書き込みの権限は、このワークフローだけに付ける（理由は右）。pull-requests: Artifacts の公開 / statuses: 状態「UI Review」/ issues: チェックリストのコメント（PR のコメントは Issue の API で書く）。
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+  issues: write
+
+# 同じ PR の古い実行は、新しい push が来たら止める。github.event.pull_request.number は PR の番号。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # ジョブの名前は、必須にする状態「UI Review」と取り違えないよう、わざとワークフローの名前と同じ「UI Review capture」にする（状態は、承認するまで成功にならない。このジョブは撮影が終われば成功になる）。
+  ui-review:
+    name: UI Review capture
+    runs-on: ubuntu-latest
+    # フォーク（他人が複製したリポジトリ）からの PR では動かさない。head.repo.full_name は PR のブランチがあるリポジトリ、github.repository はこのリポジトリ。
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 30
+    env:
+      # コミットの SHA と PR の番号は、英数字だけなので、ここで変数にして、下の run: から読む（PR の題名のような誰でも書ける値は、run: に ${{ }} で直接入れない）。
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      # SHA 固定の checkout（ci.yml と同じ）。ref は PR の head（既定では、マージ用の仮のコミットになるため）。fetch-depth: 0 は履歴を全部取る（base を別のフォルダに取り出すのに要る）。persist-credentials: false は、あとの手順にトークンを残さない。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: web のライブラリを入れる
+        working-directory: web
+        run: npm ci --ignore-scripts
+      # Chromium の置き場を使い回す（storybook ジョブと同じ作り。キーの名前だけ、ジョブごとに分ける）。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: ui-review-chromium-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+      - name: Chromium を入れる
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      # head の Storybook を作り、$RUNNER_TEMP（このジョブ用の一時フォルダ）へ移す。mv は移動。
+      - name: Storybook を作る（head）
+        working-directory: web
+        run: |
+          npm run build-storybook
+          mv storybook-static "$RUNNER_TEMP/sb-head"
+      # base のコミットを別のフォルダに取り出し（git worktree add）、そこで Storybook を作る。失敗しても止めず（continue-on-error: true）、base なし（全部「追加」）で続ける。
+      - name: Storybook を作る（base）
+        continue-on-error: true
+        run: |
+          # set -e は、どれかのコマンドが失敗したら、そこで止める。
+          set -e
+          git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+          cd "$RUNNER_TEMP/base/web"
+          npm ci --ignore-scripts
+          npm run build-storybook
+          mv storybook-static "$RUNNER_TEMP/sb-base"
+      # 見本を 1 つずつ撮影して見比べる。結果は $RUNNER_TEMP/ui-review に出る。ノイズとみなす画素数の上限を変えるときは、env: に UI_REVIEW_NOISE_PIXELS（既定 50）を足す。
+      - name: 撮影して見比べる
+        run: node web/scripts/ui-review/capture.mts --base "$RUNNER_TEMP/sb-base" --head "$RUNNER_TEMP/sb-head" --out "$RUNNER_TEMP/ui-review"
+      # チェックリストのコメント・Artifacts・状態表示をまとめて更新する。secrets.GITHUB_TOKEN は、この実行のために GitHub が自動で作る鍵（上の permissions の権限だけを持つ）。この手順だけに渡す。
+      - name: チェックリストと Artifact を公開する
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node web/scripts/ui-review/cli.mts publish --report "$RUNNER_TEMP/ui-review/report.json" --pr "$PR_NUMBER" --head "$HEAD_SHA" --html "$RUNNER_TEMP/ui-review/report.html"
+      # Artifacts タブが見られない人のための控え。Actions の画面から zip で取れる。upload-artifact は、ci.yml と同じ版（SHA 固定）。always() は、前の手順が失敗しても流す。
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ui-review-report
+          path: ${{ runner.temp }}/ui-review
+          if-no-files-found: ignore
+          retention-days: 7
