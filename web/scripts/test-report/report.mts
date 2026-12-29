@@ -2,7 +2,7 @@
 // node:fs と node:path は、Node に付いてくる部品（ファイルの読み書きと、場所のつなぎ）。名前をそろえて { } で読み込む。
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseCargo, parseJunit, toJunit } from './junit.mts';
+import { cargoProblem, parseCargo, parseJunit, toJunit } from './junit.mts';
 import type { TestCase } from './junit.mts';
 import { renderHtml, renderMarkdown } from './render.mts';
 import type { Group } from './render.mts';
@@ -25,8 +25,13 @@ export function buildReport(dir: string): string {
     // 検査が早く落ちたときは、フォルダそのものが無い。失敗にせず、無いことだけを書く。existsSync は、あるかどうか。
     if (!existsSync(dir)) return NO_RESULT;
     // cargo test の出力があれば、JUnit の XML にして書き出す（Vitest と同じ形にそろえるため）。
+    // 読めたかも確かめる（途中で切れた出力を、テストが 0 件の成功と見せないため）。理由は problem に持たせる。
+    let cargoReason: string | null = null;
     if (existsSync(join(dir, CARGO_TEXT))) {
-        writeFileSync(join(dir, CARGO_XML), toJunit(parseCargo(readFileSync(join(dir, CARGO_TEXT), 'utf8'))));
+        const raw = readFileSync(join(dir, CARGO_TEXT), 'utf8');
+        const parsed = parseCargo(raw);
+        cargoReason = cargoProblem(raw, parsed);
+        writeFileSync(join(dir, CARGO_XML), toJunit(parsed));
     }
     // readdirSync は、フォルダの中の名前の並び。endsWith は、文の終わりが合うか。sort() で名前順に並べる。
     const files = readdirSync(dir)
@@ -35,7 +40,9 @@ export function buildReport(dir: string): string {
     // 型 Group[] を書いて、map の結果の形を確かめる。file.replace(/\.xml$/, '') は、終わりの .xml を消す。
     const groups: Group[] = files.map((file) => {
         const name = file.replace(/\.xml$/, '');
-        return { title: TITLES[name] ?? name, cases: read(dir, file) };
+        const group: Group = { title: TITLES[name] ?? name, cases: read(dir, file) };
+        // cargo.xml の組にだけ、cargo の出力を確かめた理由を付ける。
+        return name === 'cargo' && cargoReason ? { ...group, problem: cargoReason } : group;
     });
     const summary = groups.length === 0 ? NO_RESULT : renderMarkdown(groups);
 

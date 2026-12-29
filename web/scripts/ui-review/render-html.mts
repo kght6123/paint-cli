@@ -157,6 +157,8 @@ export async function renderHtml({ report, reportPath, pr, commentUrl }: RenderI
     const link = commentUrl
         ? `<a href="${esc(commentUrl)}" target="_blank" rel="noopener">PR のチェックリスト</a>`
         : 'PR のチェックリスト';
+    // ノイズの件数は、あるときだけ出す（変化なしの中の内訳）。
+    const noise = report.noiseCount ? `<li>ノイズ（変化なしに含む） ${report.noiseCount}</li>` : '';
     const empty = targets.length || report.errors.length ? '' : '<p>見た目の変化はありません。</p>';
 
     return `<!DOCTYPE html>
@@ -171,7 +173,7 @@ export async function renderHtml({ report, reportPath, pr, commentUrl }: RenderI
 <h1>UI レビュー（見た目の差分） #${esc(pr)}</h1>
 <p class="meta">base <code>${short(report.baseSha)}</code> → head <code>${short(report.headSha)}</code>・全 ${stories.length} 件の見本を撮影</p>
 <ul class="counts">
-  <li>変更 ${count.changed ?? 0}</li><li>追加 ${count.added ?? 0}</li><li>削除 ${count.removed ?? 0}</li><li>変化なし ${count.unchanged ?? 0}</li><li>エラー ${report.errors.length}</li>
+  <li>変更 ${count.changed ?? 0}</li><li>追加 ${count.added ?? 0}</li><li>削除 ${count.removed ?? 0}</li><li>変化なし ${count.unchanged ?? 0}</li><li>エラー ${report.errors.length}</li>${noise}
 </ul>
 <p class="note">承認は ${link} のチェックボックスで行います。チェックを入れた画面が承認済みになり、全部そろうと「UI Review」が成功になります。</p>
 ${cards}${empty}
