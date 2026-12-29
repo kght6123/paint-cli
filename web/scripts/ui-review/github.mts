@@ -14,15 +14,21 @@ export const MARKER = '<!-- ui-review:checklist -->';
 export const STATUS_CONTEXT = 'UI Review';
 
 // 使う項目だけを書いた、API の答えの型。
+// type 名前 = 型 は、型に名前を付ける（実行するときは消える）。{ 項目: 型 } は、決まった項目を持つ値の形。
+// string | null は「文字か null」（| は「または」）。user: {...} | null も同じで、項目が無い場合を null で表す。
 export type Comment = { id: number; body: string | null; html_url: string; user: { login: string } | null };
 export type Pull = { head: { sha: string }; html_url: string };
+// 'a' | 'b' のように文字そのものを | でつなぐと、「この中のどれか」だけを許す型になる（ユニオン型）。
 export type StatusState = 'pending' | 'success' | 'failure' | 'error';
 
 // API が 200 番台以外を返したときのエラー。状態コードと本文を持つ。
+// class は、値の入れ物と、それに付く処理をまとめる書き方。extends Error は、標準の Error の機能を引き継ぐ。
+// status: number; は、項目の宣言（型だけで、値はまだ無い）。
 export class ApiError extends Error {
     status: number;
     text: string;
 
+    // constructor は、new ApiError(...) で作るときに動く処理。super(message) は、引き継ぎ元（Error）に message を渡す。this は、作っている値自身。
     constructor(message: string, status: number, text: string) {
         super(message);
         this.status = status;
@@ -31,6 +37,7 @@ export class ApiError extends Error {
 }
 
 // repo() は「owner/リポジトリ名」を返す。GITHUB_REPOSITORY は Actions が自動で入れてくれる環境変数。
+// (): string は、引数が無く、戻り値が文字、という型の書き方。
 export function repo(): string {
     // process.env は環境変数の入れ物。process.env.名前 で値を読む。
     const name = process.env.GITHUB_REPOSITORY;
@@ -41,6 +48,7 @@ export function repo(): string {
 
 // API を 1 回呼ぶ共通の関数。method は 'GET' や 'PUT'、path は '/repos/...' のような道、body は送る中身。
 // <T> は、答えの型を呼ぶ側が決める印（ジェネリクス）。Promise<T> は「あとで T が届く約束」。
+// <T = unknown> は、型の引数（ジェネリクス）。呼ぶ側が request<Comment>(...) のように決める。決めなければ unknown（何か分からない値）。body?: は、あってもなくてもよい引数。
 export async function request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
     const token = process.env.GITHUB_TOKEN;
     if (!token) throw new Error('GITHUB_TOKEN が設定されていません');
@@ -68,6 +76,7 @@ export async function request<T = unknown>(method: string, path: string, body?: 
 }
 
 // PR の Artifacts タブに文書を載せる（同じ名前なら新しい版で置き換わる）。
+// options: { ... } は、引数のオブジェクトの形をその場で書いた型。
 export async function publishArtifact(options: {
     pr: number;
     name: string;
@@ -75,6 +84,7 @@ export async function publishArtifact(options: {
     sha: string;
     body: string;
 }): Promise<unknown> {
+    // { pr, name, ... } = options は、オブジェクトから、同じ名前の項目を取り出して変数にする書き方（分割代入）。
     const { pr, name, type, sha, body } = options;
     // encodeURIComponent は、空白などを URL で使える形（%20 など）に変える。
     return request('PUT', `/repos/${repo()}/pulls/${pr}/artifacts/${encodeURIComponent(name)}`, {
@@ -85,6 +95,7 @@ export async function publishArtifact(options: {
 }
 
 // PR のコメントの中から、ボットが書いたチェックリストを探す。見つからなければ null を返す。
+// Promise<Comment | null> は、「あとで Comment か null が届く約束」。async の関数は、必ず Promise を返す。
 export async function findChecklistComment(pr: number): Promise<Comment | null> {
     // for (let page = 1; ; page++) は、条件を書かない繰り返し。中の return で抜ける。
     for (let page = 1; ; page++) {
@@ -115,6 +126,7 @@ export async function upsertComment(pr: number, body: string, existing?: Comment
 }
 
 // コミットに状態（success / pending など）を付ける。targetUrl は「詳細」リンクの行き先。
+// 引数を 1 行ずつ縦に並べるのは、書式（フォーマッター）が長い宣言を折り返した形。意味は同じ。targetUrl?: は、省いてよい引数。
 export async function setStatus(
     sha: string,
     state: StatusState,
@@ -133,6 +145,7 @@ export async function setStatus(
 
 // そのユーザーがリポジトリに持つ権限（admin / maintain / write / triage / read / none）を返す。
 export async function getPermission(user: string): Promise<string> {
+    // request<{ ... }> の { role_name?: string; ... } は、答えの形をその場で書いた型。role_name? は、無いこともある項目。
     const data = await request<{ role_name?: string; permission: string }>(
         'GET',
         `/repos/${repo()}/collaborators/${encodeURIComponent(user)}/permission`,

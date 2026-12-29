@@ -13,6 +13,7 @@ import {
 } from '../scripts/ui-review/github.mts';
 
 // 渡した順に、返事を返す偽の fetch を入れる。body が無い返事は、本文なし。
+// ...replies: { ... }[] は、残りの引数を全部、並びとして受け取る（可変長引数）。vi.fn<typeof fetch>() は、fetch と同じ型の偽の関数（呼ばれた記録を持つ）。
 function replyWith(...replies: { status?: number; body?: unknown }[]) {
     const fake = vi.fn<typeof fetch>();
     replies.forEach((reply) => {
@@ -24,6 +25,7 @@ function replyWith(...replies: { status?: number; body?: unknown }[]) {
 }
 
 // n 番目の呼び出しの、URL・メソッド・本文・見出しを読み出す。
+// ReturnType<typeof 関数> は、その関数が返す値の型。as Record<string, string> は、「この型として扱う」という約束。
 function callAt(fake: ReturnType<typeof replyWith>, index: number) {
     const [url, init] = fake.mock.calls[index] ?? [];
     return {
@@ -41,6 +43,7 @@ const botComment = (id: number, body: string) => ({
     user: { login: 'github-actions[bot]' },
 });
 
+// beforeEach は各テストの前、afterEach は各テストのあとに動く。vi.stubEnv / stubGlobal は、環境変数や global の値を一時的に差し替え、unstub... で戻す。
 beforeEach(() => {
     vi.stubEnv('GITHUB_REPOSITORY', 'o/r');
     vi.stubEnv('GITHUB_TOKEN', 'tok');
@@ -88,6 +91,7 @@ describe('request（API を 1 回呼ぶ）', () => {
     test('失敗の応答は、状態コードと本文を持つエラーになる', async () => {
         replyWith({ status: 404, body: { message: 'Not Found' } });
 
+        // .catch((caught: unknown) => caught) は、失敗（reject）を、そのまま値として受け取る。unknown は「何か分からない値」。as ApiError で、ApiError として読む。
         const error = await request('GET', '/x').catch((caught: unknown) => caught);
 
         expect(error).toBeInstanceOf(ApiError);
@@ -98,6 +102,7 @@ describe('request（API を 1 回呼ぶ）', () => {
 
 describe('コメント・状態・権限・Artifacts', () => {
     test('チェックリストのコメントは、ボットが書いて目印を含むものだけを、次のページまで探す', async () => {
+        // Array.from({ length: 100 }, 関数) は、100 個の要素を、関数で作る。_ は、使わない引数の名前。
         const noise = Array.from({ length: 100 }, (_, index) => botComment(index, 'ほかのコメント'));
         const fake = replyWith({ body: noise }, { body: [botComment(500, `x ${MARKER}`)] });
 

@@ -3,10 +3,13 @@
 // コマンドとして動かす処理（publish と approve）は commands.mts にある。
 // pr-ui-review スキルの checklist.mjs の前半を、型を付けて .mts にしたもの。
 
+// import { 名前 } は、ほかのファイルから export された値を読み込む。./ は、このファイルと同じフォルダ。.mts の拡張子まで書く。
 import { MARKER } from './github.mts';
+// import type は、型だけを読み込む書き方（実行するときは消える）。
 import type { StatusState } from './github.mts';
 
 // 撮影の結果 1 件（report.json の stories の 1 つ）。headHash は head の見た目の指紋（削除された見本は無いので null）。
+// export type は、型に名前を付けて、ほかのファイルからも使えるようにする。'changed' | 'added' | ... は、この 4 つの文字のどれか、という型（ユニオン型）。
 export type Story = {
     id: string;
     title: string;
@@ -20,6 +23,7 @@ export type CaptureError = { id: string; message: string };
 export type Item = { id: string; hash: string; checked: boolean };
 
 // 状態ごとの日本語の表示名。
+// Record<string, string> は、「文字の名前: 文字の値」の表の型。
 const LABEL: Record<string, string> = { changed: '変更', added: '追加', removed: '削除' };
 
 // 1 行分のチェック項目を見つける正規表現（文字の並びのパターン）。/.../ で囲んで書く。
@@ -31,6 +35,7 @@ const ITEM_RE = /^\s*-\s*\[( |x|X)\].*?<!--\s*story=([^\s]+)\s+hash=([^\s]+)\s*-
 const HEAD_RE = /<!--\s*ui-review:head=([0-9a-f]+)\s*-->/;
 
 // コメント本文を読んで、head の SHA とチェック項目の一覧を返す。
+// string | null | undefined は「文字か、null か、無い（undefined）」。戻り値の型 { headSha: ...; items: Item[] } は、オブジェクトの形。Item[] は Item の並び。
 export function parseChecklist(body: string | null | undefined): { headSha: string | null; items: Item[] } {
     // body ?? '' で、null が来ても空の文字として扱う。
     const text = body ?? '';
@@ -38,11 +43,13 @@ export function parseChecklist(body: string | null | undefined): { headSha: stri
     const head = text.match(HEAD_RE);
     // [...文字列.matchAll(正規表現)] は、合った所を全部集めて配列にする。
     const items = [...text.matchAll(ITEM_RE)].map((m) => ({
+        // m[2] は、型の上では「あるかもしれない」ので、?? '' で、無ければ空の文字にする。
         id: m[2] ?? '',
         hash: m[3] ?? '',
         // m[1] が x か X なら「チェック済み」。toLowerCase() は小文字にする。
         checked: (m[1] ?? '').toLowerCase() === 'x',
     }));
+    // head?.[1] の ?. は、head が null ならエラーにせず undefined にする書き方。
     return { headSha: head?.[1] ?? null, items };
 }
 
@@ -68,6 +75,7 @@ function md(s: string): string {
 }
 
 // チェックリストのコメント本文に渡す材料。errors は撮影に失敗した見本の一覧（無ければ空）。
+// previousBody?: は、あってもなくてもよい項目。
 export type ChecklistInput = {
     stories: Story[];
     headSha: string;
@@ -77,6 +85,7 @@ export type ChecklistInput = {
 };
 
 // 見本 1 件の行。前のコメントで同じ見本が同じ見た目のままチェック済みなら、チェックを引き継ぐ。
+// Set<string> は、文字の集まり（重複しない）の型。
 function storyLine(story: Story, approved: Set<string>): string {
     // 削除された見本には head の画像が無いので、hash は 'removed' と決めておく。
     const hash = story.status === 'removed' ? 'removed' : story.headHash;
@@ -86,6 +95,7 @@ function storyLine(story: Story, approved: Set<string>): string {
 }
 
 // チェックリストのコメント本文（Markdown）を作る。
+// ({ stories, headSha, ... }: ChecklistInput) は、引数のオブジェクトを、項目の名前でほどいて受け取る書き方（分割代入）に、型 ChecklistInput を付けたもの。errors = [] は、渡されなければ空の並びにする初期値。
 export function buildChecklist({ stories, headSha, previousBody, artifactsUrl, errors = [] }: ChecklistInput): string {
     // 前のコメントで「チェック済み」だった (id, hash) の組を集める。new Set() は「重複しない値の集まり」。
     const approved = new Set(
@@ -110,6 +120,7 @@ export function buildChecklist({ stories, headSha, previousBody, artifactsUrl, e
         '確認できた画面のチェックボックスにチェックを入れると承認になります。すべて承認すると「UI Review」が成功になります。画面がまた変わると、その画面だけ承認が外れます。',
         '',
     );
+    // push(...並び) は、並びの中身を 1 つずつ末尾に足す（... は展開）。
     lines.push(...targets.map((story) => storyLine(story, approved)));
     // 撮影に失敗した見本は、承認できない行として並べる（hash=error。summarize が成功にしない）。
     lines.push(

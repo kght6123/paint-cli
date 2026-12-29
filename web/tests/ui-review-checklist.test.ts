@@ -56,6 +56,7 @@ describe('チェックリストの本文を作って、読み戻す', () => {
     });
 
     test('変化が無いときは、その旨を書いて、成功になる', () => {
+        // stories[3] as Story は、「並びの 3 番目は必ずある」と型に伝える書き方。
         const body = buildChecklist({ stories: [stories[3] as Story], headSha: 'abc', previousBody: null });
 
         expect(body).toContain('見た目の変化はありません');
