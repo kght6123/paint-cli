@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
+import { imageFile, storyIdProblem } from '../scripts/ui-review/story-id.mts';
 import { parseTarget, validateCapture } from '../scripts/ui-review/validate.mts';
 
 const made: string[] = [];
@@ -60,6 +61,28 @@ describe('正しい撮影結果', () => {
         expect(report.noiseCount).toBe(1);
         expect(report.errors).toEqual([{ id: 'bad-one', message: '失敗' }]);
     });
+});
+
+describe('撮影が付けた名前を、検査が読み戻す', () => {
+    // 本物の Storybook の id の形（. と - と _ を含む）。画像は、撮影と同じ imageFile で名前を付ける。
+    test.each(['components-atoms-button--primary', 'v1.2-card--wide_layout', 'a.b.c--d'])(
+        'id「%s」の見本は、撮影の名前の画像つきで通る',
+        async (id) => {
+            const dir = mkdtempSync(join(tmpdir(), 'paint-ui-validate-'));
+            made.push(dir);
+            mkdirSync(join(dir, 'images'));
+            const kinds = ['base', 'head', 'diff'] as const;
+            kinds.forEach((kind) => writeFileSync(join(dir, imageFile(id, kind)), JPEG));
+            const files = { base: imageFile(id, 'base'), head: imageFile(id, 'head'), diff: imageFile(id, 'diff') };
+            const report = { baseSha: null, headSha: null, stories: [story({ id, ...files })], errors: [] };
+            writeFileSync(join(dir, 'report.json'), JSON.stringify(report));
+
+            const checked = await validateCapture(dir);
+
+            expect(storyIdProblem(id)).toBeNull();
+            expect(checked.stories.map((item) => item.id)).toEqual([id]);
+        },
+    );
 });
 
 describe('report.json の形と大きさ', () => {
