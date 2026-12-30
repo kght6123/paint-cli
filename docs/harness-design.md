@@ -161,7 +161,7 @@ fn fill(input: Input, store: &impl Store) -> Result<Output> {
 3. 静的解析（`cargo clippy`、`vp check`）
 4. 自作チェック（`paint-check`、`web/checks/`）
 5. テスト（`cargo test`、`vp test`）。`paint` を動かすバックのE2Eも、ここに入る
-6. ゴールデン画像（`cargo test -p paint-cli --test golden`）。`tests/golden/` の見本6つの操作列を本物の `paint` で動かし、`expected.png` と各チャンネル±1以内で比べる。この比較は5では飛ばす。置き方と直し方は `docs/golden-images.md`
+6. ゴールデン画像（`cargo test -p paint-cli --test golden`）。`tests/golden/` の見本15個の操作列を本物の `paint` で動かし、`expected.png` と各チャンネル±1以内で比べる。この比較は5では飛ばす。置き方と直し方は `docs/golden-images.md`
 
 CIのジョブ（`check` のほかは、CIだけで流す）:
 
