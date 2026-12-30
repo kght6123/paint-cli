@@ -29,6 +29,8 @@ use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
 use paint_usecase::rollback::{RollbackRequest, rollback, rollback_preview};
 use paint_usecase::store::Project;
+// Stroke は頼み方の型、stroke は線を引く関数、stroke_preview は --dry-run 用の関数。
+use paint_usecase::stroke::{Stroke, stroke, stroke_preview};
 use paint_usecase::view::{ViewRequest, view};
 // Place は、貼る長方形（paint-usecase が再公開したもの）。
 use paint_usecase::{
@@ -42,6 +44,11 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 // ( ) で値を持つ struct（タプル構造体）。中の値は .0 で取り出す。#[derive(Clone, Debug, PartialEq)] は、複製・デバッグ表示・== の比べ方を自動で作る。
 pub struct Polygon(pub Vec<Point>);
+
+// --width の値。Polygon と同じ理由で、Vec を包む。
+#[derive(Clone, Debug, PartialEq)]
+// Polygon と同じ、Vec を包むタプル構造体。中の Vec<f64>（太さの並び）は .0 で取り出す。derive も Polygon と同じ。
+pub struct Widths(pub Vec<f64>);
 
 // --from に渡せる PNG ファイルの大きさの上限。
 // --from に渡せる PNG ファイルの大きさの上限。意味は MAX_BYTES（画素列＝幅×高さ×4 の上限）とは違うが、同じ 512 MiB にそろえる。値は MAX_BYTES から作り、2か所に同じ数を書かない。u64::try_from は、usize を u64 に直す（入らなければ最大値）。const では try_from を使えないので、関数にしている。
@@ -203,6 +210,22 @@ fn parse_pair(text: &str) -> Result<Point, String> {
             "点は x,y の形（2 つの数をカンマで区切る）で、空白で区切って指定してください（受け取った値: {text}）"
         )),
     }
+}
+
+/// --width の値 "w1,w2,..."（カンマで区切った数。1 個以上）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。範囲の確かめは、線を作るときに paint-domain がする。
+/// # Errors
+/// 数でない値があるとき。
+// parse_polygon と同じ形。失敗は人が読む文（String）。
+pub fn parse_widths(text: &str) -> Result<Widths, String> {
+    text.split(',')
+        // 各部分を数にして、ok() で Result を Option にする（失敗は None）。parse の型 f64 は、下の collect の型から決まる。
+        .map(|part| part.parse().ok())
+        // Option の並びを collect すると、1 つでも None なら全体が None（parse_pair と同じ）。
+        .collect::<Option<Vec<f64>>>()
+        // Option の map は、Some のときだけ中身を変える。タプル構造体の名前 Widths は、値を包む関数として渡せる。
+        .map(Widths)
+        // None のときだけ Err(文) にする。{text} は、変数を文に埋め込む。
+        .ok_or_else(|| format!("太さは数のカンマ区切りで指定してください（受け取った値: {text}）"))
 }
 
 /// --color の値 `#rrggbb`（不透明）か `#rrggbbaa` を読む。16 進の数字は大文字でも小文字でもよい。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
@@ -422,6 +445,65 @@ fn fill_line(filled: &Filled, request: &Fill) -> Value {
         "bbox": bbox_json(&filled.preview.bbox),
         "tiles": filled.preview.tiles,
         "project_revision": filled.project_revision,
+    })
+}
+
+/// paint stroke --points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ [--dry-run] [--expected-revision N]: 太さの変わるなめらかな線を引いて、新しい画像（blob）にする。
+/// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
+/// # Errors
+/// .paint か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、点・太さ・feather が不正・計算の量が上限を超える・線が画像に届かない（2）、読めない・書けない（1）。
+// run_fill と同じ作り。dry-run は読む側、本番は書く側で開く。
+// dry_run は true / false。Result<(), Failure> は、成功しても返す値は無い。
+pub fn run_stroke(request: &Stroke, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_stroke_preview(request)
+    } else {
+        run_stroke_write(request)
+    }
+}
+
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+// FsReader は読む側（共有ロック）。
+fn run_stroke_preview(request: &Stroke) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    // 読む側の store を借りて渡す。書けない（書く約束を持たない）。
+    let preview = stroke_preview(&store, request)?;
+    // println! は、1 行を標準出力に出す。{} に、2 つ目の引数が入る。
+    println!("{}", region_preview_line(&preview, "stroke"));
+    Ok(())
+}
+
+// 引く。書くので、排他ロックを取る書く側（FsStore）で開く。
+// FsStore は書く側（排他ロック）。
+fn run_stroke_write(request: &Stroke) -> Result<(), Failure> {
+    // mut は、stroke が書き換える借り方（&mut）で使うため。
+    let mut store = FsStore::open(Path::new("."))?;
+    // 引いた結果（Filled）を受け取る。
+    let drawn = stroke(&mut store, request)?;
+    // 結果の 1 行（JSON）を出す。
+    println!("{}", stroke_line(&drawn, request));
+    Ok(())
+}
+
+// 引いた結果の 1 行。fill と同じ項目（region_id は無し）に、頼んだ点・太さ・ぼかしを足す。
+// Value は serde_json の JSON の値。json! で作って返す。
+fn stroke_line(drawn: &Filled, request: &Stroke) -> Value {
+    json!({
+        // json!({ ... }) は、JSON を書いたとおりに作る。{ } の中に Rust の値をそのまま書ける。
+        "command": "stroke",
+        "dry_run": false,
+        // 点（(f64, f64) の組）を [x, y] の JSON の配列にして集める。point.0・point.1 は、組の 1 つ目・2 つ目。
+        "points": request.points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        // Vec<f64> は、そのまま JSON の配列になる。
+        "widths": request.widths,
+        // format_color は、色を #rrggbbaa の文にする。
+        "color": format_color(request.color),
+        "feather": request.feather,
+        "blob": drawn.blob,
+        // json! の中に、別の関数が作った JSON の値を入れられる。
+        "bbox": bbox_json(&drawn.preview.bbox),
+        "tiles": drawn.preview.tiles,
+        "project_revision": drawn.project_revision,
     })
 }
 
@@ -699,13 +781,16 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     use super::{
-        Polygon, external_input_bytes, fill_line, init_line, max_input_bytes, parse_bbox,
+        Polygon, Widths, external_input_bytes, fill_line, init_line, max_input_bytes, parse_bbox,
         parse_offset, parse_place, parse_point, parse_polygon, parse_rgba, parse_sampling,
-        patch_external_line, patch_self_line, pick_line, planned_line, region_added_line,
-        region_preview_line, rollback_line, rollback_planned_line, round6, saved_line,
+        parse_widths, patch_external_line, patch_self_line, pick_line, planned_line,
+        region_added_line, region_preview_line, rollback_line, rollback_planned_line, round6,
+        saved_line, stroke_line,
     };
     use paint_usecase::Picked;
     use paint_usecase::fill::{Fill, Filled};
+    // テストで、stroke_line に渡す頼み方を作るために使う。
+    use paint_usecase::stroke::Stroke;
     // テストで、頼み方を作る。
     use paint_usecase::Place;
     use paint_usecase::checkpoint::{Planned, Saved};
@@ -1129,6 +1214,60 @@ mod tests {
             })
         );
     }
+    #[test]
+    // stroke_line が作った JSON を、期待する JSON と比べる。
+    fn 引いた結果の行は_fill_と同じ項目から範囲の_id_を除き点と太さとぼかしを足す() {
+        let drawn = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        let request = Stroke {
+            // 色は [R, G, B, A]。16 進にすると 01 ab ff 00（透明度 0）。
+            color: [1, 171, 255, 0],
+            expected_revision: None,
+            feather: 0.5,
+            // vec![...] で Vec を作る。点は (x, y) の組。負の座標もそのまま出る。
+            points: vec![(1.0, 2.5), (-3.0, 4.0)],
+            widths: vec![2.0, 0.0],
+        };
+
+        // JSON の値（Value）を受け取る。
+        let line = stroke_line(&drawn, &request);
+
+        assert_eq!(
+            line,
+            json!({
+                // 期待する JSON を json! で書いて、assert_eq! で比べる（Value どうしは中身で比べられる）。
+                "command": "stroke", "dry_run": false,
+                "points": [[1.0, 2.5], [-3.0, 4.0]], "widths": [2.0, 0.0],
+                "color": "#01abff00", "feather": 0.5, "blob": "abc",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 9
+            })
+        );
+    }
+
+    #[test]
+    // 読めるものと読めないものを、1 つずつ確かめる。
+    fn 太さはカンマで区切った数で読み_数でなければ読めない() {
+        // Ok(...) どうしを比べる。Widths は PartialEq を derive してあるので、== で比べられる。
+        assert_eq!(parse_widths("1,4.5,0"), Ok(Widths(vec![1.0, 4.5, 0.0])));
+        // 負の数も、読むだけならよい（範囲の確かめは、線を作るときにする）。
+        assert_eq!(parse_widths("-2"), Ok(Widths(vec![-2.0])));
+        // 読めない文の配列。空・空の要素・空白つき・数でない・末尾のカンマ。
+        for text in ["", "1,,2", "1, 2", "a", "1,2,"] {
+            // expect_err は、Err のときだけ中身（エラーの文）を返す。Ok ならテストが失敗する（expect の反対）。
+            let message = parse_widths(text).expect_err("読めない");
+
+            // エラーの文に、受け取った値が入っている。contains は、文字が含まれるか。
+            assert!(message.contains(text), "{message}");
+        }
+    }
+
     #[test]
     // i32::MIN と i32::MAX は、i32 の最小と最大の値。
     fn offset_は符号つきの整数2つで読む() {

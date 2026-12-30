@@ -5,7 +5,8 @@ use paint_usecase::op::Op;
 use paint_usecase::store::ImageRef;
 use paint_usecase::{Place, Point, parse_color};
 // Map は JSON のオブジェクト（名前 → 値）。Value は何でも入る JSON の値。
-use serde_json::{Map, Value};
+// from_value は、JSON の値（Value）を Rust の型に直す関数。形が合わなければ Err。
+use serde_json::{Map, Value, from_value};
 
 // type は型の別名。長い型の名前を短く呼ぶ。
 pub(crate) type Fields = Map<String, Value>;
@@ -67,6 +68,8 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
         "patch_self" => patch_self_op(fields),
         "region_add" => region_add_op(fields),
         "rollback" => rollback_op(fields),
+        // op の名前 "stroke" の行は、stroke_op で読む。
+        "stroke" => stroke_op(fields),
         other => Err(format!("知らない op です: {other}")),
     }
 }
@@ -147,6 +150,38 @@ fn rollback_op(fields: &Fields) -> Result<Op, String> {
     Ok(Op::Rollback {
         id: optional_text(fields, "id")?,
         restored_from: text(fields, "restored_from")?,
+    })
+}
+
+// rollback_op などと同じ形。失敗は、人が読む文（String）。
+fn stroke_op(fields: &Fields) -> Result<Op, String> {
+    // known は、知らない項目があれば Err にして、借りた fields を返す。同じ名前の fields で作り直す（前の fields は使わなくなる）。
+    let fields = known(
+        fields,
+        &["type", "op", "points", "widths", "color", "feather"],
+    )?;
+    // text は、文字の項目を取り出す（無い・文字でないなら Err）。
+    let color = text(fields, "color")?;
+    // 点は [x, y] の組の配列、太さは数の配列として、そのまま読む（形が違えば断る）。
+    // get は Option<&Value>。cloned で複製し、無ければ unwrap_or_default の既定値（Value では null）にする。null は、下の from_value が断る。
+    let points = fields.get("points").cloned().unwrap_or_default();
+    // 太さも同じ。
+    let widths = fields.get("widths").cloned().unwrap_or_default();
+
+    Ok(Op::Stroke {
+        // parse_color は、#rrggbb か #rrggbbaa を Rgba にする。Err の中身は使わないので、クロージャの引数は |_|。
+        color: parse_color(&color)
+            .map_err(|_| format!("color は #rrggbb か #rrggbbaa の形にしてください: {color}"))?,
+        // and_then は、Some のときだけ次の関数を呼ぶ。Value::as_f64 は、数でなければ None（関数の名前をそのまま渡せる）。ok_or_else は、None を Err(文) にする。
+        feather: fields
+            .get("feather")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "feather は数にしてください".to_string())?,
+        // from_value は、作る型を左のフィールド（Vec<Point>）から決める。(f64, f64) の組は、[x, y] の配列から読める。形が違えば Err。
+        points: from_value(points)
+            .map_err(|_| "points は [x, y] の配列にしてください".to_string())?,
+        // 太さは Vec<f64>。数でない要素や、配列でない値は Err。
+        widths: from_value(widths).map_err(|_| "widths は数の配列にしてください".to_string())?,
     })
 }
 
@@ -280,6 +315,28 @@ mod tests {
         ]
     }
 
+    // stroke の行と、それと同じ意味の操作の組。
+    // 組 ( , ) で、ログの行と、同じ意味の操作を返す。
+    fn stroke_pair() -> (LogLine, Op) {
+        (
+            // RED は、テストで使う色の定数。image("a") は、ImageRef を作るテストの補助。
+            LogLine::Stroke {
+                color: RED,
+                feather: 0.5,
+                image: image("a"),
+                points: vec![(0.5, 1.0), (7.0, -2.5)],
+                seq: 8,
+                widths: vec![3.0, 0.0],
+            },
+            Op::Stroke {
+                color: RED,
+                feather: 0.5,
+                points: vec![(0.5, 1.0), (7.0, -2.5)],
+                widths: vec![3.0, 0.0],
+            },
+        )
+    }
+
     // 画像を書き換える操作の組。
     fn paint_pairs() -> Vec<(LogLine, Op)> {
         let place = Place {
@@ -333,7 +390,12 @@ mod tests {
     #[test]
     fn ログの_op_の行から_seq_と_image_を除いた形を読める() {
         // into_iter は中身を順に取り出し、chain は 2 つの並びをつなぐ。
-        for (line, op) in state_pairs().into_iter().chain(paint_pairs()) {
+        for (line, op) in state_pairs()
+            .into_iter()
+            .chain(paint_pairs())
+            // chain は、並びをつなぐ。[x] は 1 つだけの配列。
+            .chain([stroke_pair()])
+        {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");
             fields.remove("seq");
@@ -386,6 +448,24 @@ mod tests {
             r#"{"op":"region_add","region":{"polygon":[],"feather":"0"}}"#,
             r#"{"op":"region_add","region":{"polygon":[],"feather":0,"color":1}}"#,
             r#"{"op":"rollback"}"#,
+            // stroke の誤りの行。r##"..."## は、中に " や # を書ける文字列（"#ff0000" の "# が出てくるので、# を 2 つにしている）。feather が無い。
+            r##"{"op":"stroke","points":[[1,1]],"widths":[2],"color":"#ff0000"}"##,
+            // feather が文字。
+            r##"{"op":"stroke","points":[[1,1]],"widths":[2],"color":"#ff0000","feather":"0"}"##,
+            // color が名前（#rrggbb の形でない）。
+            r##"{"op":"stroke","points":[[1,1]],"widths":[2],"color":"red","feather":0}"##,
+            // 点が数 1 つだけ（[x, y] でない）。
+            r##"{"op":"stroke","points":[[1]],"widths":[2],"color":"#ff0000","feather":0}"##,
+            // 太さが文字。
+            r##"{"op":"stroke","points":[[1,1]],"widths":["2"],"color":"#ff0000","feather":0}"##,
+            // 太さが配列でない。
+            r##"{"op":"stroke","points":[[1,1]],"widths":2,"color":"#ff0000","feather":0}"##,
+            // 点が文字。
+            r##"{"op":"stroke","points":"1,1","widths":[2],"color":"#ff0000","feather":0}"##,
+            // points が無い。
+            r##"{"op":"stroke","widths":[2],"color":"#ff0000","feather":0}"##,
+            // 項目の名前が width（widths ではない）。知らない項目として断られる。
+            r##"{"op":"stroke","points":[[1,1]],"width":[2],"color":"#ff0000","feather":0}"##,
         ];
 
         for line in bad {

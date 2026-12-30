@@ -8,6 +8,8 @@ use crate::patch::{PatchExternal, PatchSelf, patch_external, patch_self};
 use crate::region::{RegionAdd, region_add, region_id};
 use crate::rollback::{RollbackRequest, rollback};
 use crate::store::{ImageRef, ProjectReader, Store};
+// Stroke は頼み方の型、stroke はその関数（fill と同じ組）。
+use crate::stroke::{Stroke, stroke};
 use paint_domain::fill::Rgba;
 use paint_domain::image::Image;
 use paint_domain::patch::{MAX_EXTERNAL_BYTES, Place};
@@ -43,6 +45,12 @@ pub enum Op {
         id: Option<String>,
         restored_from: String,
     },
+    Stroke {
+        color: Rgba,
+        feather: f64,
+        points: Vec<Point>,
+        widths: Vec<f64>,
+    },
 }
 
 // impl 型 { } は、その型のメソッドを書く場所。
@@ -58,6 +66,8 @@ impl Op {
             Self::PatchSelf { .. } => "patch_self",
             Self::RegionAdd { .. } => "region_add",
             Self::Rollback { .. } => "rollback",
+            // Stroke の腕を足した。match は全部の形を書かないとコンパイルできないので、足さないと動かない。
+            Self::Stroke { .. } => "stroke",
         }
     }
 }
@@ -114,6 +124,26 @@ pub fn run_op(
         }
         Op::Rollback { id, restored_from } => {
             run_rollback(store, id.as_deref(), restored_from.clone())
+        }
+        // Fill と同じ作り。{ } の中で、フィールドを同じ名前の変数に取り出す（借りた値なので、color などは参照）。
+        Op::Stroke {
+            color,
+            feather,
+            points,
+            widths,
+        } => {
+            // コマンドと同じ頼み方の値を作る。expected_revision の None は、版を確かめない（apply の入口で済ませる）。
+            let request = Stroke {
+                // *color は、借りている値の中身を取り出す（Rgba は Copy）。
+                color: *color,
+                expected_revision: None,
+                feather: *feather,
+                // 借りているだけなので、clone で持ち主のある Vec にする（widths も同じ）。
+                points: points.clone(),
+                widths: widths.clone(),
+            };
+            // fill と同じ。stroke(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
+            Ok((stroke(store, &request)?.preview.bbox, None))
         }
     }
 }
@@ -246,6 +276,8 @@ pub(crate) mod tests {
     use crate::region::{RegionAdd, region_add};
     use crate::rollback::{RollbackRequest, rollback};
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
+    // テストで、コマンドと同じ頼み方を直接作って比べる。
+    use crate::stroke::{Stroke, stroke};
     use paint_domain::hash::blake3_hex;
     use paint_domain::image::Image;
     use paint_domain::patch::Place;
@@ -343,6 +375,18 @@ pub(crate) mod tests {
         }
     }
 
+    // 4×3 の画像の真ん中の行を、太さ 2 の半透明の赤で引く線。
+    // pub(crate) は、このクレートの中だけ公開（apply・replay のテストも使う）。
+    pub(crate) fn stroke_op() -> Op {
+        Op::Stroke {
+            // 色は [R, G, B, A] の配列（A が透明度）。点は (x, y) の組の Vec、太さは数の Vec。
+            color: [255, 0, 0, 128],
+            feather: 0.5,
+            points: vec![(0.5, 1.5), (3.5, 1.5)],
+            widths: vec![2.0],
+        }
+    }
+
     // すべての種類の操作を 1 回以上使う並び。
     pub(crate) fn all_ops() -> Vec<Op> {
         vec![
@@ -431,6 +475,33 @@ pub(crate) mod tests {
         assert_eq!(by_op, by_command);
         assert_eq!(ids[6].as_deref(), Some("cp-0002"));
         assert_eq!(ids[7].as_deref(), Some("r3"));
+    }
+
+    #[test]
+    // 同じ頼みを、操作（run_op）と、ユースケースを直接呼ぶのとで 1 回ずつ実行して、結果を比べる。
+    fn stroke_の操作は_コマンドと同じ結果になり名前は_stroke() {
+        // mut は、あとで書き換える変数。同じ状態の保存先を 2 つ作る。
+        let mut by_op = stored();
+        let mut by_command = stored();
+        let request = Stroke {
+            color: [255, 0, 0, 128],
+            expected_revision: None,
+            feather: 0.5,
+            points: vec![(0.5, 1.5), (3.5, 1.5)],
+            widths: vec![2.0],
+        };
+
+        // 戻り値の組 (bbox, id) を 2 つの変数に分ける。expect は、Err ならメッセージを付けてテストを失敗させる。
+        let (bbox, id) = run_op(&mut by_op, &stroke_op()).expect("実行できる");
+        // 戻り値は使わない（書かれた結果だけを比べる）。
+        stroke(&mut by_command, &request).expect("引ける");
+
+        // 保存先どうしの比べ（中の project・ログ・blob が全部同じか）。
+        assert_eq!(by_op, by_command);
+        assert_eq!(id, None);
+        // 組どうしを比べる。画像（4×3）の全体に届く。
+        assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 4, 3));
+        assert_eq!(stroke_op().name(), "stroke");
     }
 
     #[test]

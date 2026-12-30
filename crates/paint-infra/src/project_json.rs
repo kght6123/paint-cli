@@ -44,12 +44,8 @@ pub fn log_line_json(line: &LogLine) -> Value {
             "app_version": app_version,
             "input_blake3": input_blake3,
         }),
-        LogLine::Init { image, seq } => json!({
-            "type": "op",
-            "seq": seq,
-            "op": "init",
-            "image": image_json(image),
-        }),
+        // init の行も、別の関数に分けた。*seq は、借りている値の中身を取り出す（u64 は Copy）。
+        LogLine::Init { image, seq } => init_log_json(image, *seq),
         // patch_external の行は、長いので別の関数（patch_external_json）に分ける。image・region・source は借りた値（&）のまま渡す。place と seq は Copy なので、* で値を取り出す。
         LogLine::PatchExternal {
             image,
@@ -80,6 +76,16 @@ pub fn log_line_json(line: &LogLine) -> Value {
             restored_from,
             seq,
         } => rollback_log_json(id, image, restored_from, *seq),
+        // stroke の行も別の関数に分ける。points と widths は、元の点と太さのまま書く。
+        // color・feather・seq は Copy なので * で取り出す。image・points・widths は借りたまま渡す（&Vec<Point> は &[Point] としても渡せる）。
+        LogLine::Stroke {
+            color,
+            feather,
+            image,
+            points,
+            seq,
+            widths,
+        } => stroke_log_json(*color, *feather, image, points, *seq, widths),
     }
 }
 
@@ -451,6 +457,42 @@ fn fill_log_json(color: Rgba, image: &ImageRef, region: &str, seq: u64) -> Value
         "op": "fill",
         "region": region,
         "color": format_color(color),
+        "image": image_json(image),
+    })
+}
+
+// init の行。
+// json!({ ... }) は、JSON を書いたとおりに作る。値は、借りた image や seq をそのまま書ける。
+fn init_log_json(image: &ImageRef, seq: u64) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "init",
+        "image": image_json(image),
+    })
+}
+
+// stroke の行。points は [x, y] の配列の配列、widths は数の配列。
+fn stroke_log_json(
+    color: Rgba,
+    feather: f64,
+    image: &ImageRef,
+    // &[Point] は、Point の並びを借りたもの。Vec<Point> からも渡せる。widths の &[f64] も同じ。
+    points: &[Point],
+    seq: u64,
+    widths: &[f64],
+) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "stroke",
+        // 点を [x, y] の JSON の配列にして集める（commands.rs の stroke_line と同じ）。
+        "points": points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        // 借りた並び（&[f64]）も、そのまま JSON の配列になる。
+        "widths": widths,
+        // 色は、小文字 8 桁の #rrggbbaa の文にする。
+        "color": format_color(color),
+        "feather": feather,
         "image": image_json(image),
     })
 }
@@ -884,6 +926,31 @@ mod tests {
             json!({
                 "type": "op", "seq": 6, "op": "fill",
                 "region": "r2", "color": "#ff00ab80",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
+    #[test]
+    fn stroke_の行は元の点と太さと小文字8桁の色とぼかしと結果の画像と通し番号を持つ() {
+        let line = LogLine::Stroke {
+            // 16 進にすると ff 00 ab 80。
+            color: [255, 0, 171, 128],
+            feather: 1.5,
+            image: image(),
+            points: vec![(0.5, -2.0), (7.0, 3.25)],
+            seq: 6,
+            widths: vec![4.0, 0.5],
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 6, "op": "stroke",
+                "points": [[0.5, -2.0], [7.0, 3.25]], "widths": [4.0, 0.5],
+                "color": "#ff00ab80", "feather": 1.5,
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );

@@ -24,6 +24,8 @@ use paint_usecase::fill::Fill;
 // PatchSelf は、patch --from self のユースケースへ渡す頼み方の型。
 use paint_usecase::patch::PatchSelf;
 use paint_usecase::region::RegionAdd;
+// Stroke は、stroke のユースケースへ渡す頼み方の型。
+use paint_usecase::stroke::Stroke;
 // RollbackRequest は、rollback のユースケースへ渡す頼み方の型。
 use paint_usecase::rollback::RollbackRequest;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
@@ -106,6 +108,9 @@ enum Command {
     },
     // Rollback は、指定したチェックポイントの状態へ戻して、戻した状態を新しい id で残す。引数は RollbackArgs にまとめる。
     Rollback(RollbackArgs),
+    // Stroke は、太さの変わるなめらかな線を引いて、新しい画像にする。--points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ（必須）。
+    // Stroke(StrokeArgs) は、値を 1 つ持つ形（Rollback と同じ）。引数は StrokeArgs にまとめる。
+    Stroke(StrokeArgs),
     // View は、画像の一部を切り出して拡大・縮小し、.paint/views/ に記録する。--bbox x,y,w,h と --scale は必須。
     // value_parser = 関数 は、文字を自分の関数で値にする（失敗は引数エラーになる）。default_value_t は、値で決める既定値。default_value は、文字で決める既定値（value_parser を通る）。
     View {
@@ -156,6 +161,30 @@ struct ServeArgs {
     // u16 は 0〜65535 の整数。範囲の外（70000 など）は clap が引数エラー（終了コード2）にする。default_value_t は、値で決める既定値。
     #[arg(long, default_value_t = 8787)]
     port: u16,
+}
+
+// stroke の引数。--points と --width は、- で始まる値（負の座標・太さ）も値として受け取り、範囲の確かめはユースケースがする（終了コード2）。
+#[derive(Args)]
+// derive(Args) は、フィールドをコマンドラインの引数にする（clap）。ServeArgs と同じ形。
+struct StrokeArgs {
+    // フィールド名 color が --color になる（long）。value_parser = 関数 で、#rrggbb の文を Rgba にする。
+    #[arg(long, value_parser = commands::parse_rgba)]
+    color: Rgba,
+    // bool は、付ければ true になる旗。dry_run は --dry-run という名前になる（_ は - に変わる）。
+    #[arg(long)]
+    dry_run: bool,
+    // Option は、付けなければ None。
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    // allow_hyphen_values は、-1 のように - で始まる値も値として受け取る指定。feather は必須（Option ではない）。
+    #[arg(long, allow_hyphen_values = true)]
+    feather: f64,
+    // Vec を直接受けると複数回渡す引数になるので、包んだ Polygon にして、1 つの値を自分の関数で読む。
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_polygon)]
+    points: commands::Polygon,
+    // 太さも同じ。フィールド名は width で、--width になる（Widths に包む）。
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_widths)]
+    width: commands::Widths,
 }
 
 // rollback の引数。戻し先のチェックポイントの id は、位置で受け取る（paint rollback cp-0001）。
@@ -251,9 +280,8 @@ fn main() -> ExitCode {
 // Result<成功の型, 失敗の型>。成功しても返す値は無いので ()。
 fn run() -> Result<(), Failure> {
     // try_parse() は、引数を読んで Result を返す（parse() だと、失敗したときに clap が直接終わらせてしまう）。
-    let parsed = Cli::try_parse();
-
-    match parsed {
+    // try_parse() の結果（Result）を、変数に入れずに、そのまま match する。
+    match Cli::try_parse() {
         // match の中に match を入れて、サブコマンドごとの処理を呼ぶ。コマンドを足すときは、ここに腕を足す。
         Ok(cli) => match cli.command {
             // run の長さを抑えるため、checkpoint の分岐は run_checkpoint に分けた。
@@ -302,6 +330,8 @@ fn run() -> Result<(), Failure> {
             Command::Serve(args) => run_serve(args),
             // checkpoint と同じ形で、分岐は run_rollback に分けた。
             Command::Rollback(args) => run_rollback(args),
+            // checkpoint と同じ形。分岐は run_stroke に分けた。
+            Command::Stroke(args) => run_stroke(args),
             Command::View {
                 bbox,
                 context_pad,
@@ -402,6 +432,25 @@ fn run_rollback(args: RollbackArgs) -> Result<(), Failure> {
             checkpoint: args.checkpoint,
             expected_revision: args.expected_revision,
         },
+        args.dry_run,
+    )
+}
+
+// stroke の引数を、ユースケースの頼み方（Stroke）にして呼ぶ。dry_run は、別の引数にする。
+fn run_stroke(args: StrokeArgs) -> Result<(), Failure> {
+    // commands:: は、commands モジュールの中の関数。同じ名前（run_stroke）でも、道が違う別のもの。
+    commands::run_stroke(
+        // Stroke { ... } の値を作って、借りて（&）渡す。
+        &Stroke {
+            color: args.color,
+            expected_revision: args.expected_revision,
+            feather: args.feather,
+            // .0 は、タプル構造体 Polygon の中の Vec<Point> を取り出す。
+            points: args.points.0,
+            // Widths の中の Vec<f64> を取り出す。
+            widths: args.width.0,
+        },
+        // 2 つ目の引数。dry_run は、頼み方（Stroke）には入れない。
         args.dry_run,
     )
 }

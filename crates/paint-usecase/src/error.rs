@@ -1,8 +1,12 @@
 // use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
 // :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
+// 曲線の誤りの型と、点の数の上限（メッセージに入れる）。
+use paint_domain::curve::{CurveError, MAX_POINTS};
 use paint_domain::image::ImageError;
 // メッセージに上限の値を入れるので、定数も取り込む。
 use paint_domain::region::{MAX_COORD, MAX_FEATHER, RegionError};
+// 線の誤りの型と、太さの上限（メッセージに入れる）。
+use paint_domain::stroke::{MAX_WIDTH, StrokeError};
 use paint_domain::view::ViewError;
 use std::fmt;
 
@@ -126,13 +130,53 @@ impl From<RegionError> for Error {
     }
 }
 
+// 曲線の誤りも、頼み方の誤り（入力の誤り、終了コード2）にそろえる。
+// RegionError と同じ形の From。CurveError を Error に直す。
+impl From<CurveError> for Error {
+    // Self は、いま実装している型（Error）のこと。
+    fn from(error: CurveError) -> Self {
+        match error {
+            // 5 つの形は、どれも InvalidInput に包んで、人が読む文を付ける。
+            CurveError::DuplicatePoint => Self::InvalidInput("同じ点が続いています".to_string()),
+            CurveError::NotFinite => Self::InvalidInput("点は有限の数にしてください".to_string()),
+            // {MAX_COORD} のように、定数を { } に書いて文に埋め込める（region と同じ）。
+            CurveError::OutOfRange => Self::InvalidInput(format!("点は絶対値 {MAX_COORD} 以下")),
+            CurveError::TooFewPoints => Self::InvalidInput("点が足りません".to_string()),
+            CurveError::TooManyPoints => Self::InvalidInput(format!("点は {MAX_POINTS} 個まで")),
+        }
+    }
+}
+
+// 線の誤りも、同じく入力の誤り（終了コード2）。範囲の誤り（ぼかし・大きさ）は、region と同じ文にする。
+// StrokeError も同じ。
+impl From<StrokeError> for Error {
+    fn from(error: StrokeError) -> Self {
+        match error {
+            // 右が長い腕は { } で包む（rustfmt がそう整える）。
+            StrokeError::InvalidPoints => {
+                Self::InvalidInput("点は 1 つ以上にしてください".to_string())
+            }
+            // {MAX_WIDTH} は、太さの上限の定数。
+            StrokeError::InvalidWidth => Self::InvalidInput(format!(
+                "--width は 0 以上 {MAX_WIDTH} 以下で、全部 0 は不可"
+            )),
+            // Region(inner) は、中の RegionError を inner に取り出す。Self::from(inner) は、上の From<RegionError> を呼ぶ（region と同じ文になる）。
+            StrokeError::Region(inner) => Self::from(inner),
+            StrokeError::TooHeavy => Self::InvalidInput("線の計算が大きすぎます".to_string()),
+        }
+    }
+}
+
 // cfg(test) は「テストを動かすときだけ」の指示。mod は、まとまり（モジュール）を作る。
 #[cfg(test)]
 mod tests {
     // super は1つ上のモジュール。ここでは、上のファイルの Error を使う。
     use super::Error;
+    // テストで、誤りの値を作るために使う。
+    use paint_domain::curve::CurveError;
     use paint_domain::image::ImageError;
     use paint_domain::region::RegionError;
+    use paint_domain::stroke::StrokeError;
     use paint_domain::view::ViewError;
 
     // test は、テスト関数の印。cargo test が動かす。
@@ -175,6 +219,7 @@ mod tests {
 
         // for は、配列の値を順に取り出して、繰り返す。
         for error in errors {
+            // Error::from(error) で変換して、InvalidInput の形かを matches! で確かめる。_ は中身は見ない。
             assert!(matches!(Error::from(error), Error::InvalidInput(_)));
         }
     }
@@ -192,6 +237,35 @@ mod tests {
         ];
 
         for error in errors {
+            // 同じ確かめ。
+            assert!(matches!(Error::from(error), Error::InvalidInput(_)));
+        }
+    }
+
+    #[test]
+    // 配列と for で、全部の形を 1 つずつ確かめる。
+    fn 曲線と線の誤りはどれも入力の誤りになる() {
+        // [ , ] は配列。CurveError の全部の形を 1 つずつ並べる。
+        let curves = [
+            CurveError::DuplicatePoint,
+            CurveError::NotFinite,
+            CurveError::OutOfRange,
+            CurveError::TooFewPoints,
+            CurveError::TooManyPoints,
+        ];
+        // 線の誤りも同じ。Region(...) は、中に RegionError を持つ形。
+        let strokes = [
+            StrokeError::InvalidPoints,
+            StrokeError::InvalidWidth,
+            StrokeError::Region(RegionError::TooLarge),
+            StrokeError::TooHeavy,
+        ];
+
+        // for は、配列の要素を 1 つずつ（持ち主ごと）取り出して繰り返す。
+        for error in curves {
+            assert!(matches!(Error::from(error), Error::InvalidInput(_)));
+        }
+        for error in strokes {
             assert!(matches!(Error::from(error), Error::InvalidInput(_)));
         }
     }
