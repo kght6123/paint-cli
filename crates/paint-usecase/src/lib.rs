@@ -44,6 +44,8 @@ pub mod store;
 pub mod stroke;
 // view は view コマンドのユースケース（読むだけで、切り出して拡大・縮小した画像を記録する）。
 pub mod view;
+// view_map は、--view の座標（view の画像の座標）を絵の座標に直す純粋な計算（記録の原点と倍率だけを使う）。
+pub mod view_map;
 // watch は、project.json の変更を知る約束（paint serve の SSE が使う）。実装は paint-infra。
 pub mod watch;
 
