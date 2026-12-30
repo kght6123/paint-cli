@@ -436,6 +436,48 @@ fn pick_は絵の座標に直して切り下げる() {
 }
 
 #[test]
+fn pick_は絵の座標が負になる点を終了コード2で断り画素_0_の色を返さない() {
+    let dir = prepared("pick-negative");
+    // 余白は画像の端で切り詰められるので、paint が書く原点は負にならない。負の原点は、記録を手で書き換えて作る。
+    assert_eq!(
+        dir.paint(&[
+            "view",
+            "--bbox",
+            "0,0,10,10",
+            "--scale",
+            "1",
+            "--context-pad",
+            "5"
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let record = dir.file(".paint/views/vp-0002.json");
+    let mut json: Value =
+        serde_json::from_slice(&fs::read(&record).expect("記録を読める")).expect("記録は JSON");
+    assert_eq!(json["origin"], serde_json::json!({ "x": 0, "y": 0 }));
+    json["origin"] = serde_json::json!({ "x": -5, "y": -5 });
+    fs::write(&record, serde_json::to_vec(&json).expect("書ける")).expect("記録を書ける");
+    let before = snapshot(&dir);
+
+    // vp-0002 の (0,0)・(4,9)・(9,4) は、絵の (-5,-5)・(-1,4)・(4,-1)。どちらかの軸が負なら外。
+    for point in ["0,0", "4,9", "9,4"] {
+        let output = dir.paint(&["pick", point, "--view", "vp-0002"]);
+
+        assert_eq!(output.status.code(), Some(2), "{point}");
+        assert!(output.stdout.is_empty(), "{point}");
+        assert_eq!(error_json(&output)["error"]["kind"], "invalid_input");
+    }
+    // 絵の中に直る点（絵の (0,0)）は取れる。
+    let inside = dir.paint(&["pick", "5,5", "--view", "vp-0002"]);
+    assert_eq!(inside.status.code(), Some(0));
+    assert_eq!(stdout_json(&inside)["x"], 0);
+
+    assert_eq!(snapshot(&dir), before);
+}
+
+#[test]
 fn view_を付けても_dry_run_は何も書かず絵の座標の_bbox_を返す() {
     let dir = prepared("dry-run");
     let canvas = prepared("dry-run-c");

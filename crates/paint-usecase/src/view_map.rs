@@ -40,12 +40,17 @@ impl ViewMap {
     }
 
     /// pick の点。絵の座標に直して、切り下げる。
-    #[must_use]
-    pub fn pixel(&self, (x, y): (u32, u32)) -> (u32, u32) {
+    /// # Errors
+    /// 切り下げた値が負・u32 に入らない・有限でないとき（2。--view なしで絵の外を指したときと同じ）。
+    pub fn pixel(&self, (x, y): (u32, u32)) -> Result<(u32, u32), Error> {
         let (canvas_x, canvas_y) = self.point((f64::from(x), f64::from(y)));
 
-        // as u32 は、0 以上の値を切り下げて u32 にする（大きすぎれば最大値で止まり、あとで絵の外として断られる）。
-        (canvas_x.floor() as u32, canvas_y.floor() as u32)
+        match (floored_u32(canvas_x), floored_u32(canvas_y)) {
+            (Some(x), Some(y)) => Ok((x, y)),
+            _ => Err(Error::InvalidInput(format!(
+                "--view で絵の座標に直した点 ({canvas_x}, {canvas_y}) は画像の外です（座標は 0 から数えます）"
+            ))),
+        }
     }
 
     /// patch --from external の --place。左上の点は絵の座標に直して四捨五入し、幅と高さは倍率で割って四捨五入する。
@@ -84,6 +89,13 @@ impl ViewMap {
     pub fn points(&self, points: Vec<Point>) -> Vec<Point> {
         points.into_iter().map(|point| self.point(point)).collect()
     }
+}
+
+// 切り下げて u32 に入れる。負・大きすぎる値・NaN・無限大は None（as u32 は 0 や最大値に止めてしまうので使わない）。
+fn floored_u32(value: f64) -> Option<u32> {
+    let floored = value.floor();
+
+    (floored >= 0.0 && floored <= f64::from(u32::MAX)).then_some(floored as u32)
 }
 
 // 四捨五入して i32 にする。入らない値（NaN と無限大を含む）は入力の誤り。
@@ -181,8 +193,63 @@ mod tests {
 
     #[test]
     fn pixel_は絵の座標に直して切り下げる() {
-        assert_eq!(map().pixel((3, 7)), (11, 21));
-        assert_eq!(map().pixel((0, 0)), (10, 20));
+        assert_eq!(map().pixel((3, 7)).expect("絵の中"), (11, 21));
+        assert_eq!(map().pixel((0, 0)).expect("絵の中"), (10, 20));
+    }
+
+    #[test]
+    fn pixel_は絵の座標が負なら入力の誤りになり_0_に止めない() {
+        // 原点 (-3.5, 20)、倍率 2。(0, 0) は x が -3.5 になる。
+        let negative = ViewMap::new((-3.5, 20.0), (2.0, 2.0)).expect("作れる");
+
+        assert!(matches!(
+            negative.pixel((0, 0)),
+            Err(Error::InvalidInput(_))
+        ));
+        // 切り下げて -1 になる値も外。-0.5 は -1 に切り下がる。
+        let slight = ViewMap::new((-1.0, 0.0), (2.0, 2.0)).expect("作れる");
+        assert!(matches!(slight.pixel((0, 0)), Err(Error::InvalidInput(_))));
+        // y だけが負でも外。
+        let y_negative = ViewMap::new((0.0, -5.0), (1.0, 1.0)).expect("作れる");
+        assert!(matches!(
+            y_negative.pixel((0, 0)),
+            Err(Error::InvalidInput(_))
+        ));
+        // ちょうど 0 は絵の中。
+        assert_eq!(slight.pixel((2, 0)).expect("絵の中"), (0, 0));
+    }
+
+    #[test]
+    fn pixel_は絵の座標が_u32_に入らないほど大きければ入力の誤りになる() {
+        let huge = ViewMap::new((1e12, 0.0), (1.0, 1.0)).expect("作れる");
+        let tiny_scale = ViewMap::new((0.0, 0.0), (1e-12, 1.0)).expect("作れる");
+
+        assert!(matches!(huge.pixel((0, 0)), Err(Error::InvalidInput(_))));
+        assert!(matches!(
+            tiny_scale.pixel((1, 0)),
+            Err(Error::InvalidInput(_))
+        ));
+        let huge_y = ViewMap::new((0.0, 1e12), (1.0, 1.0)).expect("作れる");
+        assert!(matches!(huge_y.pixel((0, 0)), Err(Error::InvalidInput(_))));
+    }
+
+    #[test]
+    fn pixel_は絵の座標が有限でなければ入力の誤りになる() {
+        // new は有限でない原点を断るので、倍率が極端に小さくて無限大になる場合と、割り算の NaN 相当を作る。
+        let overflow = ViewMap::new((f64::MAX, 0.0), (1e-300, 1.0)).expect("作れる");
+
+        assert!(matches!(
+            overflow.pixel((u32::MAX, 0)),
+            Err(Error::InvalidInput(_))
+        ));
+        // NaN の判定そのものは floored_u32 で確かめる。
+        assert_eq!(super::floored_u32(f64::NAN), None);
+        assert_eq!(super::floored_u32(f64::INFINITY), None);
+        assert_eq!(super::floored_u32(f64::NEG_INFINITY), None);
+        assert_eq!(super::floored_u32(-0.5), None);
+        assert_eq!(super::floored_u32(-0.0), Some(0));
+        assert_eq!(super::floored_u32(4_294_967_295.9), Some(u32::MAX));
+        assert_eq!(super::floored_u32(4_294_967_296.0), None);
     }
 
     #[test]

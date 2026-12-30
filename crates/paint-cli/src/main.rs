@@ -824,7 +824,7 @@ fn run_stroke(args: StrokeArgs) -> Result<(), Failure> {
 
 // pick の点を、--view があれば絵の座標（切り下げ）に直して呼ぶ。
 fn run_pick(point: (u32, u32), view: Option<&str>) -> Result<(), Failure> {
-    let (x, y) = commands::view_map(view)?.pixel(point);
+    let (x, y) = commands::view_map(view)?.pixel(point)?;
 
     commands::run_pick(x, y)
 }
