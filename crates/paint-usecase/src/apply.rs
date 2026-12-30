@@ -186,7 +186,7 @@ mod tests {
     // gradient_op と region_op を足した。
     // use の { } の中身が長いので、折り返してある（clone_op を足した）。clone_op は、clone の操作を作る補助。
     use crate::op::tests::{
-        MemoryStore, RED, all_ops, clone_op, gradient_op, region_op, stored, stroke_op,
+        MemoryStore, RED, all_ops, clone_op, gradient_op, region_op, smudge_op, stored, stroke_op,
     };
     use crate::op::{Op, run_op};
     use crate::staging::Staging;
@@ -351,6 +351,20 @@ mod tests {
         assert_eq!(together, one_by_one);
         // steps[2] は 3 つ目（番号は 0 から）。操作の名前は "clone"。
         assert_eq!(applied.steps[2].name, "clone");
+    }
+
+    #[test]
+    fn smudge_もまとめて実行した結果は_1つずつ実行した結果と同じになる() {
+        let mut together = stored();
+        let mut one_by_one = stored();
+
+        let applied =
+            apply(&mut together, &request(vec![smudge_op(), smudge_op()])).expect("実行できる");
+        run_op(&mut one_by_one, &smudge_op()).expect("実行できる");
+        run_op(&mut one_by_one, &smudge_op()).expect("実行できる");
+
+        assert_eq!(together, one_by_one);
+        assert_eq!(applied.steps[1].name, "smudge");
     }
 
     // 範囲を足してから、gradient を 2 回続けて塗る。

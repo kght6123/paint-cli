@@ -76,6 +76,7 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
         "patch_self" => patch_self_op(fields),
         "region_add" => region_add_op(fields),
         "rollback" => rollback_op(fields),
+        "smudge" => smudge_op(fields),
         // op の名前 "stroke" の行は、stroke_op で読む。
         "stroke" => stroke_op(fields),
         other => Err(format!("知らない op です: {other}")),
@@ -246,6 +247,19 @@ fn rollback_op(fields: &Fields) -> Result<Op, String> {
     })
 }
 
+// smudge の操作。points は [x, y] の配列、width と strength は数。
+fn smudge_op(fields: &Fields) -> Result<Op, String> {
+    let fields = known(fields, &["type", "op", "points", "width", "strength"])?;
+    let points = fields.get("points").cloned().unwrap_or_default();
+
+    Ok(Op::Smudge {
+        points: from_value(points)
+            .map_err(|_| "points は [x, y] の配列にしてください".to_string())?,
+        strength: number(fields, "strength")?,
+        width: number(fields, "width")?,
+    })
+}
+
 // rollback_op などと同じ形。失敗は、人が読む文（String）。
 fn stroke_op(fields: &Fields) -> Result<Op, String> {
     // known は、知らない項目があれば Err にして、借りた fields を返す。同じ名前の fields で作り直す（前の fields は使わなくなる）。
@@ -299,6 +313,11 @@ fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, String> 
         Some(Value::String(found)) => Ok(Some(found.clone())),
         Some(_) => Err(format!("{name} は文字にしてください")),
     }
+}
+
+// 数の項目。無いか数でなければ断る。
+fn number(fields: &Fields, name: &str) -> Result<f64, String> {
+    optional_number(fields, name)?.ok_or_else(|| format!("{name} がありません"))
 }
 
 // 無いか null は None。数でない値は断る。
@@ -462,6 +481,24 @@ mod tests {
         )
     }
 
+    // smudge の行と、それと同じ意味の操作の組。
+    fn smudge_pair() -> (LogLine, Op) {
+        (
+            LogLine::Smudge {
+                image: image("a"),
+                points: vec![(0.5, 1.0), (7.0, -2.5)],
+                seq: 11,
+                strength: 0.75,
+                width: 9.0,
+            },
+            Op::Smudge {
+                points: vec![(0.5, 1.0), (7.0, -2.5)],
+                strength: 0.75,
+                width: 9.0,
+            },
+        )
+    }
+
     // clone の行と、それと同じ意味の操作の組。
     // stroke_pair と同じ形（説明済み）。組 ( , ) で、ログの行と、同じ意味の操作を返す。
     fn clone_pair() -> (LogLine, Op) {
@@ -572,7 +609,7 @@ mod tests {
             // chain は、並びをつなぐ。[x] は 1 つだけの配列。
             // gradient_pair を足した。[a, b] は 2 つの要素の配列で、chain に渡せる。
             // clone_pair も足した（chain は説明済み）。
-            .chain([stroke_pair(), gradient_pair(), clone_pair()])
+            .chain([stroke_pair(), gradient_pair(), clone_pair(), smudge_pair()])
         {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");
@@ -795,6 +832,35 @@ mod tests {
             r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"shape":1}"##,
             // 知らない項目（color）。
             r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"color":"#ff0000"}"##,
+        ];
+
+        for line in bad {
+            let text = format!("{{\"op\":\"checkpoint\"}}\n{line}\n");
+
+            let failed = parse_ops(text.as_bytes()).expect_err(line);
+
+            assert_eq!(failed.line, Some(2), "{line}");
+            assert!(matches!(failed.error, Error::InvalidInput(_)), "{line}");
+        }
+    }
+
+    #[test]
+    fn smudge_の誤りの行は行番号つきの引数エラーになる() {
+        let bad = [
+            // points が無い。
+            r##"{"op":"smudge","width":5,"strength":0.5}"##,
+            // points が [x, y] の配列でない。
+            r##"{"op":"smudge","points":[[1]],"width":5,"strength":0.5}"##,
+            // width が無い。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"strength":0.5}"##,
+            // width が文字。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"width":"5","strength":0.5}"##,
+            // strength が無い。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"width":5}"##,
+            // strength が null。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"width":5,"strength":null}"##,
+            // 知らない項目（widths は stroke の名前）。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"widths":[5],"strength":0.5}"##,
         ];
 
         for line in bad {

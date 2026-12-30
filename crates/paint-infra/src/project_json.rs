@@ -56,6 +56,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
         | LogLine::Gradient { .. }
         | LogLine::PatchExternal { .. }
         | LogLine::PatchSelf { .. }
+        | LogLine::Smudge { .. }
         | LogLine::Stroke { .. } => paint_log_json(line),
     }
 }
@@ -115,6 +116,14 @@ fn paint_log_json(line: &LogLine) -> Value {
             region,
             seq,
         } => patch_self_log_json(image, *offset, region, *seq),
+        // smudge の行も別の関数に分ける。points は元の点のまま書く。
+        LogLine::Smudge {
+            image,
+            points,
+            seq,
+            strength,
+            width,
+        } => smudge_log_json(image, points, *seq, *strength, *width),
         // stroke の行も別の関数に分ける。points と widths は、元の点と太さのまま書く。
         // color・feather・seq は Copy なので * で取り出す。image・points・widths は借りたまま渡す（&Vec<Point> は &[Point] としても渡せる）。
         LogLine::Stroke {
@@ -572,6 +581,25 @@ fn stroke_log_json(
         // 色は、小文字 8 桁の #rrggbbaa の文にする。
         "color": format_color(color),
         "feather": feather,
+        "image": image_json(image),
+    })
+}
+
+// smudge の行。points は [x, y] の配列の配列、width は筆の直径、strength は運ぶ色の残りやすさ。
+fn smudge_log_json(
+    image: &ImageRef,
+    points: &[Point],
+    seq: u64,
+    strength: f64,
+    width: f64,
+) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "smudge",
+        "points": points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        "width": width,
+        "strength": strength,
         "image": image_json(image),
     })
 }
@@ -1167,6 +1195,28 @@ mod tests {
                 "type": "op", "seq": 6, "op": "stroke",
                 "points": [[0.5, -2.0], [7.0, 3.25]], "widths": [4.0, 0.5],
                 "color": "#ff00ab80", "feather": 1.5,
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
+    #[test]
+    fn smudge_の行は元の点と太さと_strength_と結果の画像と通し番号を持つ() {
+        let line = LogLine::Smudge {
+            image: image(),
+            points: vec![(0.5, -2.0), (7.0, 3.25)],
+            seq: 6,
+            strength: 0.75,
+            width: 9.0,
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 6, "op": "smudge",
+                "points": [[0.5, -2.0], [7.0, 3.25]], "width": 9.0, "strength": 0.75,
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );

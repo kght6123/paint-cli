@@ -118,6 +118,14 @@ pub enum LogLine {
         restored_from: String,
         seq: u64,
     },
+    // smudge の操作。筆が通る元の点・太さ（筆の直径）・strength と、できた画像。曲線は、リプレイが同じ計算でもう一度作る。
+    Smudge {
+        image: ImageRef,
+        points: Vec<Point>,
+        seq: u64,
+        strength: f64,
+        width: f64,
+    },
     // stroke の操作。曲線の元の点・太さ・色・ぼかしと、できた画像。曲線の折れ線は、リプレイが同じ計算でもう一度作る。
     // Stroke { ... } も、名前つきのフィールドを持つ形（ほかの形と同じ）。color は色、points は点の並び（Vec）、widths は太さの並び（Vec）。
     Stroke {

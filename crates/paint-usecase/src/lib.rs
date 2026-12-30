@@ -35,6 +35,8 @@ pub mod region;
 pub mod replay;
 // rollback は rollback コマンドのユースケース（チェックポイントの状態へ戻して、新しい id で残す）。
 pub mod rollback;
+// smudge は smudge コマンドのユースケース（線に沿って色を引きのばして、新しい画像にする）。
+pub mod smudge;
 mod staging;
 pub mod store;
 // stroke は stroke コマンドのユースケース（太さの変わるなめらかな線を引いて、新しい画像にする）。

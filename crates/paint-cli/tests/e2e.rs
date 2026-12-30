@@ -1108,6 +1108,21 @@ const BAD_CLONE_ARGS: [(&[&str], &str); 19] = [
     ),
 ];
 
+const SMUDGE_RED: [u8; 4] = [200, 30, 30, 255];
+const SMUDGE_BLUE: [u8; 4] = [30, 30, 200, 255];
+
+// 128×41 の画像（左の 12 列が赤、残りが青）の、赤と青の境目を右へなでる線の引数。
+// 筆の直径 9 の半径は 5。点は x が 10〜120、y が 20 に切り下がるので、bbox は x 5〜125、y 15〜25。
+const SMUDGE_LINE: [&str; 7] = [
+    "smudge",
+    "--points",
+    "10.5,20.5 120.5,20.5",
+    "--width",
+    "9",
+    "--strength",
+    "0.9",
+];
+
 // テスト用の空の一時フォルダ。paint はこのフォルダを「いまのフォルダ」として動かす。Drop で片付ける（paint-infra の test_dir.rs と同じ形）。
 struct Workdir {
     path: PathBuf,
@@ -8422,5 +8437,660 @@ fn 知らない_op_に変えた_clone_のログの行は終了コード2で止�
     // 止まった行は 4 行目。
     assert_eq!(error_json(&output)["error"]["line"], 4);
     // ! は「でない」。exists() は、あるか。失敗したので、.paint ができない（説明済み）。
+    assert!(!empty.file(".paint").exists());
+}
+
+// ここから smudge の E2E。
+
+// 左の left_width 列が left、残りが right の画像を init する。
+fn init_split(dir: &Workdir, (width, height): (u32, u32), left_width: u32, colors: [[u8; 4]; 2]) {
+    let pixels: Vec<u8> = (0..height)
+        .flat_map(|_| (0..width).map(|x| colors[usize::from(x >= left_width)]))
+        .flatten()
+        .collect();
+    write_png_sized(&dir.file("in.png"), width, height, &pixels);
+    assert_eq!(
+        dir.paint(&["init", "--from", "in.png"]).status.code(),
+        Some(0)
+    );
+}
+
+// 赤と青の境目の画像（128×41）を init する。
+fn init_smudge_canvas(dir: &Workdir) {
+    init_split(dir, (128, 41), 12, [SMUDGE_RED, SMUDGE_BLUE]);
+}
+
+// 一色ではない、画素ごとに違う画像（60×40、透明度も混ぜる）を init する。
+fn init_patterned(dir: &Workdir) {
+    let pixels: Vec<u8> = (0..60 * 40u32)
+        .flat_map(|index| {
+            let value = u8::try_from(index * 37 % 251).unwrap_or(0);
+            let alpha = [255, 255, 128, 255][usize::try_from(index % 4).unwrap_or(0)];
+            [value, 255 - value, 90, alpha]
+        })
+        .collect();
+    write_png_sized(&dir.file("in.png"), 60, 40, &pixels);
+    assert_eq!(
+        dir.paint(&["init", "--from", "in.png"]).status.code(),
+        Some(0)
+    );
+}
+
+// 前と後で、1 つでも違う画素の位置（x, y）。
+fn changed_positions(before: &[u8], after: &[u8], width: u32) -> Vec<(u32, u32)> {
+    before
+        .chunks(4)
+        .zip(after.chunks(4))
+        .enumerate()
+        .filter(|(_, (old, new))| old != new)
+        .map(|(index, _)| {
+            let at = u32::try_from(index).unwrap_or(0);
+            (at % width, at / width)
+        })
+        .collect()
+}
+
+// 前と後で、どれかのチャンネルが threshold 以上違う画素のうち、いちばん右の x。無ければ 0。
+fn farthest_x(before: &[u8], after: &[u8], width: u32, threshold: u8) -> u32 {
+    before
+        .chunks(4)
+        .zip(after.chunks(4))
+        .enumerate()
+        .filter(|(_, (old, new))| (0..4).any(|c| old[c].abs_diff(new[c]) >= threshold))
+        .map(|(index, _)| u32::try_from(index).unwrap_or(0) % width)
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。fill と同じ項目（region_id は無し）に、点・太さ・strength を足す。
+fn smudge_は線に沿って引きのばして_json_を1行だけ出す() {
+    let dir = Workdir::new("smudge_ok");
+    init_smudge_canvas(&dir);
+
+    let output = dir.paint(&SMUDGE_LINE);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "smudge");
+    assert_eq!(line["dry_run"], false);
+    assert!(line.get("region_id").is_none());
+    assert_eq!(
+        line["points"],
+        serde_json::json!([[10.5, 20.5], [120.5, 20.5]])
+    );
+    assert_eq!(line["width"], 9.0);
+    assert_eq!(line["strength"], 0.9);
+    assert_eq!(line["project_revision"], 2);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 5, "y": 15, "w": 121, "h": 11})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(line["blob"].as_str().map(str::len), Some(64));
+}
+
+#[test]
+// 新しい画像は新しい blob に書かれ、元の blob は残る。ログには smudge の行（元の点・太さ・strength・結果の blob）が増え、project.json の image は新しい blob を指す。
+fn smudge_は新しい_blob_とログと_project_json_を書く() {
+    let dir = Workdir::new("smudge_files");
+    init_smudge_canvas(&dir);
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&[
+        "smudge",
+        "--points",
+        "10,20 40,8 70,30",
+        "--width",
+        "7.5",
+        "--strength",
+        "0.6",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let blob = blob_name(&output);
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 2);
+    assert_eq!(project["last_seq"], 2);
+    assert_eq!(project["image"]["blob"], blob.as_str());
+    assert_ne!(project["image"]["blob"], before["image"]["blob"]);
+    assert_eq!(project["regions"], before["regions"]);
+    let blobs_after = blob_names(&dir);
+    assert_eq!(blobs_after.len(), blobs_before.len() + 1);
+    assert!(blobs_before.iter().all(|name| blobs_after.contains(name)));
+    let lines = log_lines(&dir);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2]["type"], "op");
+    assert_eq!(lines[2]["seq"], 2);
+    assert_eq!(lines[2]["op"], "smudge");
+    assert_eq!(
+        lines[2]["points"],
+        serde_json::json!([[10.0, 20.0], [40.0, 8.0], [70.0, 30.0]])
+    );
+    assert_eq!(lines[2]["width"], 7.5);
+    assert_eq!(lines[2]["strength"], 0.6);
+    assert_eq!(lines[2]["image"], project["image"]);
+    assert!(lines[2].get("region").is_none());
+}
+
+#[test]
+// D4: 一色の上では、何も変わらない。blob の名前も同じで、書き出した画素も同じ。版とログだけが進む。
+fn smudge_は一色の上では変化0で_blob_まで同じ() {
+    let colors = [SMUDGE_RED, [10, 200, 90, 128], [50, 60, 70, 0]];
+    for (index, color) in colors.into_iter().enumerate() {
+        let dir = Workdir::new(&format!("smudge_flat_{index}"));
+        init_split(&dir, (128, 41), 128, [color, color]);
+        let before = exported_pixels(&dir);
+        let name = blob_names(&dir).remove(0);
+
+        let line = ran(&dir, &SMUDGE_LINE);
+
+        assert_eq!(line["blob"], name.as_str(), "{color:?}");
+        assert_eq!(blob_names(&dir), [name], "{color:?}");
+        assert_eq!(exported_pixels(&dir), before, "{color:?}");
+        assert_eq!(line["project_revision"], 2);
+    }
+}
+
+#[test]
+// 赤の色が、線の向きに右へ運ばれる。始まりより左と、筆の半径の外は変わらない。
+fn smudge_は色を線の向きへ運ぶ() {
+    let dir = Workdir::new("smudge_carry");
+    init_smudge_canvas(&dir);
+    let before = exported_pixels(&dir);
+
+    ran(&dir, &SMUDGE_LINE);
+
+    let after = exported_pixels(&dir);
+    // 線の上の、境目の右の青だった画素が、赤へ寄る（遠くなるほど薄れる）。
+    let carried = pixel_at(&after, 128, 25, 20);
+    assert!(carried[0] > SMUDGE_BLUE[0] + 40, "{carried:?}");
+    assert!(carried[2] < SMUDGE_BLUE[2] - 40, "{carried:?}");
+    assert_eq!(carried[3], 255);
+    // 筆の通り道の外の画素は、元のバイトのまま。
+    for (x, y) in [(60, 5), (60, 35), (2, 20), (127, 20), (0, 0), (127, 40)] {
+        assert_eq!(
+            pixel_at(&after, 128, x, y),
+            pixel_at(&before, 128, x, y),
+            "({x}, {y})"
+        );
+    }
+}
+
+#[test]
+// D4: strength が大きいほど、色が遠くまで伸びる。
+fn smudge_は_strength_が大きいほど遠くまで伸びる() {
+    let weak = Workdir::new("smudge_weak");
+    let strong = Workdir::new("smudge_strong");
+    let mut reach = Vec::new();
+    for (dir, strength) in [(&weak, "0.3"), (&strong, "0.9")] {
+        init_smudge_canvas(dir);
+        let before = exported_pixels(dir);
+        let args = [&SMUDGE_LINE[..5], &["--strength", strength][..]].concat();
+        ran(dir, &args);
+        // 赤と青の差は最大 170。その 5% 以上、元の色と違う最も右の画素。
+        reach.push(farthest_x(&before, &exported_pixels(dir), 128, 9));
+    }
+
+    assert!(reach[0] > 15, "{reach:?}");
+    assert!(reach[1] > reach[0] + 20, "{reach:?}");
+}
+
+#[test]
+// D4: 筆の半径の外は変化0。画素ごとに違う画像で、直径 8（半径 4）の筆の通り道の外の画素が、8bit で 1 つも変わらない。変わった画素は bbox の中に収まる。
+fn smudge_の筆の半径の外は変わらない() {
+    let dir = Workdir::new("smudge_outside");
+    init_patterned(&dir);
+    let before = exported_pixels(&dir);
+
+    let line = ran(
+        &dir,
+        &[
+            "smudge",
+            "--points",
+            "20.5,20.5 40.5,20.5",
+            "--width",
+            "8",
+            "--strength",
+            "0.8",
+        ],
+    );
+
+    let moved = changed_positions(&before, &exported_pixels(&dir), 60);
+    assert!(!moved.is_empty());
+    // 筆の位置は x が 20〜40 に切り下がり、半径 4 の筆の濃さは中心から 4 未満で正。だから x 17〜43、y 17〜23。
+    for (x, y) in moved {
+        assert!(
+            (17..=43).contains(&x) && (17..=23).contains(&y),
+            "({x}, {y})"
+        );
+    }
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 16, "y": 16, "w": 29, "h": 9})
+    );
+}
+
+#[test]
+// bbox は、線を囲む四角に筆の半径を足して、画像に切ったもの。画像の端で切れる。
+fn smudge_の_bbox_は画像の端で切れる() {
+    let dir = Workdir::new("smudge_clip");
+    init_patterned(&dir);
+
+    // 画像は 60×40。x は -10〜58、y は 1〜36 に切り下がり、半径 6 を足すと x -16〜64、y -5〜42。
+    let line = ran(
+        &dir,
+        &[
+            "smudge",
+            "--points",
+            "-9.5,1.5 58.5,36.5",
+            "--width",
+            "12",
+            "--strength",
+            "0.5",
+            "--dry-run",
+        ],
+    );
+
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 0, "y": 0, "w": 60, "h": 40})
+    );
+    assert_eq!(line["tiles"], 1);
+}
+
+#[test]
+// --dry-run は何も書かず、bbox とタイル数だけ出す。本番と同じ bbox。
+fn smudge_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("smudge_dry");
+    init_smudge_canvas(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&[&SMUDGE_LINE[..], &["--dry-run"]].concat());
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    let dry = stdout_json(&output);
+    assert_eq!(dry["command"], "smudge");
+    assert_eq!(dry["dry_run"], true);
+    assert!(dry.get("blob").is_none());
+    assert!(dry.get("project_revision").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    let real = ran(&dir, &SMUDGE_LINE);
+    assert_eq!(dry["bbox"], real["bbox"]);
+    assert_eq!(dry["tiles"], real["tiles"]);
+}
+
+#[test]
+// 期待する版が違えば終了コード 4（conflict）で何も書かない。dry-run でも同じ。合えば通る。
+fn smudge_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("smudge_revision");
+    init_smudge_canvas(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [
+        &["--expected-revision", "9"][..],
+        &["--expected-revision", "9", "--dry-run"][..],
+    ] {
+        let output = dir.paint(&[&SMUDGE_LINE[..], extra].concat());
+
+        assert_eq!(output.status.code(), Some(4), "{extra:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    let output = dir.paint(&[&SMUDGE_LINE[..], &["--expected-revision", "1"]].concat());
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+// 点が 2 個未満・続けて同じ点・width が 1〜500 の外・strength が 0 以下か 1 超・NaN・計算量の上限超え・画像に届かない、は終了コード 2 で何も書かない。--dry-run でも同じ。
+fn smudge_の入力の誤りは終了コード2で何も書かない() {
+    let dir = Workdir::new("smudge_bad");
+    init_smudge_canvas(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    // (points, width, strength)。画像は 128×41。
+    let bad = [
+        // 点が 1 個。
+        ("10,10", "5", "0.5"),
+        // 続けて同じ点。
+        ("10,10 10,10 50,20", "5", "0.5"),
+        ("10,10 50,20 50,20", "5", "0.5"),
+        // width が 1〜500 の外。
+        ("10,10 50,20", "0", "0.5"),
+        ("10,10 50,20", "0.99", "0.5"),
+        ("10,10 50,20", "500.5", "0.5"),
+        ("10,10 50,20", "-3", "0.5"),
+        ("10,10 50,20", "NaN", "0.5"),
+        // strength が 0 以下か 1 超。
+        ("10,10 50,20", "5", "0"),
+        ("10,10 50,20", "5", "-0.5"),
+        ("10,10 50,20", "5", "1.01"),
+        ("10,10 50,20", "5", "NaN"),
+        // 点が NaN・無限・座標の上限（1e9）の外。
+        ("NaN,10 50,20", "5", "0.5"),
+        ("10,inf 50,20", "5", "0.5"),
+        ("10,10 5e9,20", "5", "0.5"),
+        // 計算量の上限（筆の位置の数 × 筆の四角の画素数が 2^30）超え。直径 500 の四角は 501×501 画素で、筆の位置が 4,277 を超える。
+        ("0,5 5000,5", "500", "0.5"),
+        // 変わる所（線を囲む四角に筆の半径を足したもの）が画像に届かない。
+        ("500,500 600,500", "5", "0.5"),
+        ("-100,20 -50,20", "5", "0.5"),
+    ];
+
+    for (points, width, strength) in bad {
+        for extra in [&[][..], &["--dry-run"][..]] {
+            let args = [
+                &[
+                    "smudge",
+                    "--points",
+                    points,
+                    "--width",
+                    width,
+                    "--strength",
+                    strength,
+                ][..],
+                extra,
+            ]
+            .concat();
+
+            let output = dir.paint(&args);
+
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(
+                error_json(&output)["error"]["kind"],
+                "invalid_input",
+                "{args:?}"
+            );
+        }
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 引数が足りない・読めないのは、clap が断る引数の誤り（終了コード 2、kind は usage）。
+fn smudge_の引数の欠けと読めない値は終了コード2で何も書かない() {
+    let dir = Workdir::new("smudge_usage");
+    init_smudge_canvas(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    let cases: [&[&str]; 6] = [
+        &["smudge", "--width", "9", "--strength", "0.9"],
+        &["smudge", "--points", "1,1 9,9", "--strength", "0.9"],
+        &["smudge", "--points", "1,1 9,9", "--width", "9"],
+        &[
+            "smudge",
+            "--points",
+            "a,b c,d",
+            "--width",
+            "9",
+            "--strength",
+            "0.9",
+        ],
+        &[
+            "smudge",
+            "--points",
+            "1,1 9,9",
+            "--width",
+            "x",
+            "--strength",
+            "0.9",
+        ],
+        &[
+            "smudge",
+            "--points",
+            "1,1 9,9",
+            "--width",
+            "9",
+            "--strength",
+            "x",
+        ],
+    ];
+
+    for args in cases {
+        let output = dir.paint(args);
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(error_json(&output)["error"]["kind"], "usage", "{args:?}");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 点は 1,000 個まで。1,001 個は終了コード 2。端の値（width 1・500、strength 1）は通る。
+fn smudge_の点の数の上限は千個で_width_と_strength_の端は通る() {
+    let dir = Workdir::new("smudge_limits");
+    init_smudge_canvas(&dir);
+    let points = |count: u32| {
+        (0..count)
+            .map(|index| format!("{},{}", 2 + index % 2 * 30, 3 + index % 14))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let dry = |points: &str, width: &str, strength: &str| {
+        dir.paint(&[
+            "smudge",
+            "--points",
+            points,
+            "--width",
+            width,
+            "--strength",
+            strength,
+            "--dry-run",
+        ])
+        .status
+        .code()
+    };
+
+    assert_eq!(dry(&points(1001), "1", "0.5"), Some(2));
+    assert_eq!(dry(&points(1000), "1", "0.5"), Some(0));
+    assert_eq!(dry("10,10 50,20", "1", "1"), Some(0));
+    assert_eq!(dry("10,10 50,20", "500", "0.0001"), Some(0));
+}
+
+#[test]
+// プロジェクトが無ければ 3、blob が壊れていれば 5、書く側が排他ロックを持っていれば 4。
+fn smudge_は_paint_が無い_blob_が壊れた_ロック中を断り何も書かない() {
+    let missing = Workdir::new("smudge_missing");
+    assert_eq!(missing.paint(&SMUDGE_LINE).status.code(), Some(3));
+
+    let broken = Workdir::new("smudge_corrupt");
+    init_smudge_canvas(&broken);
+    let name = blob_names(&broken).remove(0);
+    let path = broken.file(".paint/blobs").join(&name);
+    let mut bytes = fs::read(&path).expect("読める");
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).expect("書ける");
+    let before = snapshot(&broken.file(".paint"));
+    let output = broken.paint(&SMUDGE_LINE);
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(snapshot(&broken.file(".paint")), before);
+
+    let locked = Workdir::new("smudge_locked");
+    init_smudge_canvas(&locked);
+    let lock = fs::File::open(locked.file(".paint/lock")).expect("開ける");
+    lock.lock().expect("ロックを取れる");
+    assert_eq!(locked.paint(&SMUDGE_LINE).status.code(), Some(4));
+}
+
+#[test]
+// apply の smudge の行は、コマンドを 1 つずつ動かしたのと同じ project.json・ログ・blob を作る。
+fn apply_の_smudge_はコマンドを順に動かしたのと同じ結果になる() {
+    let together = Workdir::new("smudge_apply_a");
+    let one_by_one = Workdir::new("smudge_apply_b");
+    init_smudge_canvas(&together);
+    init_smudge_canvas(&one_by_one);
+    write_ops(
+        &together,
+        r##"{"op":"smudge","points":[[10.5,20.5],[60.5,20.5]],"width":9,"strength":0.9}
+{"op":"smudge","points":[[60,30],[20,10],[100,25]],"width":15,"strength":0.5}
+"##,
+    );
+
+    let line = ran(&together, &["apply", "ops.ndjson"]);
+    ran(
+        &one_by_one,
+        &[
+            "smudge",
+            "--points",
+            "10.5,20.5 60.5,20.5",
+            "--width",
+            "9",
+            "--strength",
+            "0.9",
+        ],
+    );
+    ran(
+        &one_by_one,
+        &[
+            "smudge",
+            "--points",
+            "60,30 20,10 100,25",
+            "--width",
+            "15",
+            "--strength",
+            "0.5",
+        ],
+    );
+
+    assert_eq!(project_snapshot(&together), project_snapshot(&one_by_one));
+    assert_eq!(line["ops"], 2);
+    assert_eq!(line["project_revision"], 3);
+    assert_eq!(line["steps"][1]["line"], 2);
+}
+
+#[test]
+// apply の --dry-run は何も書かず、操作の範囲を出す。
+fn apply_の_smudge_の_dry_run_は何も書かず筆の範囲を出す() {
+    let dir = Workdir::new("smudge_apply_dry");
+    init_smudge_canvas(&dir);
+    write_ops(
+        &dir,
+        r##"{"op":"smudge","points":[[10.5,20.5],[120.5,20.5]],"width":9,"strength":0.9}
+"##,
+    );
+    let before = snapshot(&dir.file(".paint"));
+
+    let line = ran(&dir, &["apply", "ops.ndjson", "--dry-run"]);
+
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 5, "y": 15, "w": 121, "h": 11})
+    );
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// apply の smudge の行の誤り（項目の欠け・形の違う値・知らない項目・入力の誤り）は、行番号つきの終了コード 2 で、何も書かない。
+fn apply_の_smudge_の誤りは行番号つきの終了コード2で何も書かない() {
+    let dir = Workdir::new("smudge_apply_bad");
+    init_smudge_canvas(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    let bad = [
+        // strength が無い。
+        r##"{"op":"smudge","points":[[10,10],[50,20]],"width":5}"##,
+        // width が無い。
+        r##"{"op":"smudge","points":[[10,10],[50,20]],"strength":0.5}"##,
+        // width が文字。
+        r##"{"op":"smudge","points":[[10,10],[50,20]],"width":"5","strength":0.5}"##,
+        // 点が 3 つの数（[x, y] でない）。
+        r##"{"op":"smudge","points":[[10,10,1],[50,20]],"width":5,"strength":0.5}"##,
+        // 知らない項目（widths は stroke の名前）。
+        r##"{"op":"smudge","points":[[10,10],[50,20]],"widths":[5],"strength":0.5}"##,
+        // 点が 1 個。
+        r##"{"op":"smudge","points":[[10,10]],"width":5,"strength":0.5}"##,
+        // 同じ点が続く。
+        r##"{"op":"smudge","points":[[10,10],[10,10]],"width":5,"strength":0.5}"##,
+        // width が 500 を超える。
+        r##"{"op":"smudge","points":[[10,10],[50,20]],"width":501,"strength":0.5}"##,
+        // strength が 0。
+        r##"{"op":"smudge","points":[[10,10],[50,20]],"width":5,"strength":0}"##,
+        // 筆が画像の外。
+        r##"{"op":"smudge","points":[[500,500],[600,500]],"width":5,"strength":0.5}"##,
+    ];
+
+    for text in bad {
+        write_ops(&dir, &format!("{{\"op\":\"checkpoint\"}}\n{text}\n"));
+
+        let output = dir.paint(&["apply", "ops.ndjson"]);
+
+        assert_eq!(output.status.code(), Some(2), "{text}");
+        assert_eq!(error_json(&output)["error"]["line"], 2, "{text}");
+        assert_eq!(snapshot(&dir.file(".paint")), before, "{text}");
+    }
+}
+
+#[test]
+// 空のフォルダで `paint apply log.ndjson --blobs <元>/.paint/blobs` を動かすと、project.json・ログ・blob・書き出した画素が、元と同じになる。
+fn 空のフォルダで_smudge_のログを再生すると元と同じになる() {
+    let original = Workdir::new("smudge_replay_original");
+    let empty = Workdir::new("smudge_replay_empty");
+    init_patterned(&original);
+    ran(
+        &original,
+        &[
+            "smudge",
+            "--points",
+            "6,14 14,4 26,16 44,6",
+            "--width",
+            "11",
+            "--strength",
+            "0.85",
+        ],
+    );
+    ran(
+        &original,
+        &[
+            "smudge",
+            "--points",
+            "10,30 50,32",
+            "--width",
+            "4.5",
+            "--strength",
+            "1",
+        ],
+    );
+    fs::copy(original.file(".paint/log.ndjson"), empty.file("log.ndjson")).expect("複製できる");
+    let blobs = relative_blobs(&original);
+
+    let line = ran(&empty, &replay_args(&blobs));
+    ran(&original, &["export", "out.png"]);
+    ran(&empty, &["export", "out.png"]);
+
+    assert_eq!(project_snapshot(&empty), project_snapshot(&original));
+    assert_eq!(
+        read_png(&empty.file("out.png")),
+        read_png(&original.file("out.png"))
+    );
+    assert_eq!(line["replay"], true);
+    // 操作は、init と smudge 2 つの 3 つ。
+    assert_eq!(line["ops"], 3);
+    assert_eq!(line["warnings"], serde_json::json!([]));
+}
+
+#[test]
+// 旧版の paint が知らない op は、終了コード 2 で止まる（既存の仕組み）。smudge の行を知らない版の代わりに、知らない名前の行で確かめる。
+fn 知らない_op_に変えた_smudge_のログの行は終了コード2で止まり何も残さない() {
+    let original = Workdir::new("smudge_unknown_original");
+    let empty = Workdir::new("smudge_unknown_empty");
+    init_smudge_canvas(&original);
+    ran(&original, &SMUDGE_LINE);
+    let log = fs::read_to_string(original.file(".paint/log.ndjson")).expect("読める");
+    fs::write(
+        empty.file("log.ndjson"),
+        log.replace("\"op\":\"smudge\"", "\"op\":\"finger\""),
+    )
+    .expect("書ける");
+
+    let output = empty.paint(&replay_args(&relative_blobs(&original)));
+
+    assert_eq!(output.status.code(), Some(2));
+    // ヘッダ・init・その行の 3 行目で止まる。
+    assert_eq!(error_json(&output)["error"]["line"], 3);
     assert!(!empty.file(".paint").exists());
 }

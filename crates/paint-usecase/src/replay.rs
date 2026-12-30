@@ -250,7 +250,7 @@ mod tests {
     // gradient_op を足した。
     // use の { } が長いので折り返してある（clone_op を足した）。
     use crate::op::tests::{
-        MemoryStore, all_ops, clone_op, gradient_op, region_op, stored, stroke_op,
+        MemoryStore, all_ops, clone_op, gradient_op, region_op, smudge_op, stored, stroke_op,
     };
     use crate::op::{Op, run_op};
     // ProjectReader は、読む約束。トレイトのメソッド（read_project）を呼ぶには、その約束を use で取り込む。
@@ -343,6 +343,7 @@ mod tests {
             | LogLine::PatchExternal { image, .. }
             | LogLine::PatchSelf { image, .. }
             | LogLine::Rollback { image, .. }
+            | LogLine::Smudge { image, .. }
             // stroke の行も、できた画像を持つ。| でつないだ形は、どれでも同じ腕になる。
             | LogLine::Stroke { image, .. } => Some(image.clone()),
             LogLine::Header { .. } | LogLine::RegionAdd { .. } => None,
@@ -423,6 +424,24 @@ mod tests {
         assert_eq!(replayed.warnings, []);
         // steps[2] は 3 つ目。
         assert_eq!(replayed.applied.steps[2].name, "clone");
+    }
+
+    #[test]
+    fn smudge_のログを空の保存先で再生すると元と同じになる() {
+        let ops = vec![smudge_op()];
+        let first = recorded(&ops);
+        let log = read_log_of(&first, ops);
+        let mut again = MemoryStore::default();
+
+        let replayed =
+            replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
+
+        let image = first.read_project().expect("読める").image;
+        assert_eq!(again.lines, first.lines);
+        assert_eq!(again.read_project(), first.read_project());
+        assert_eq!(again.blobs.get(&image.blob), first.blobs.get(&image.blob));
+        assert_eq!(replayed.warnings, []);
+        assert_eq!(replayed.applied.steps[1].name, "smudge");
     }
 
     // 範囲を足して gradient を塗り、そのログを空の保存先で再生する。
@@ -525,6 +544,7 @@ mod tests {
                 | Op::PatchSelf { .. }
                 | Op::RegionAdd { .. }
                 | Op::Rollback { .. }
+                | Op::Smudge { .. }
                 // stroke は、貼る外部の画像を持たない。
                 | Op::Stroke { .. } => None,
             })

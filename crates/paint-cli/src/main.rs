@@ -34,6 +34,8 @@ use paint_usecase::region::RegionAdd;
 use paint_usecase::stroke::Stroke;
 // RollbackRequest は、rollback のユースケースへ渡す頼み方の型。
 use paint_usecase::rollback::RollbackRequest;
+// Smudge は、smudge のユースケースへ渡す頼み方の型。
+use paint_usecase::smudge::Smudge;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::diff::DiffRequest;
 use paint_usecase::view::ViewRequest;
@@ -122,6 +124,8 @@ enum Command {
     },
     // Rollback は、指定したチェックポイントの状態へ戻して、戻した状態を新しい id で残す。引数は RollbackArgs にまとめる。
     Rollback(RollbackArgs),
+    // Smudge は、線に沿って色を引きのばす（指先ツール）。--points "x,y x,y ..." --width w --strength s。
+    Smudge(SmudgeArgs),
     // Stroke は、太さの変わるなめらかな線を引いて、新しい画像にする。--points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ（必須）。
     // Stroke(StrokeArgs) は、値を 1 つ持つ形（Rollback と同じ）。引数は StrokeArgs にまとめる。
     Stroke(StrokeArgs),
@@ -199,6 +203,21 @@ struct StrokeArgs {
     // 太さも同じ。フィールド名は width で、--width になる（Widths に包む）。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_widths)]
     width: commands::Widths,
+}
+
+// smudge の引数。--points と --width と --strength の確かめ（個数・範囲・NaN・計算の量・画像と重なる）は、ユースケースがする（終了コード2）。- で始まる値も受け取る。
+#[derive(Args)]
+struct SmudgeArgs {
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_polygon)]
+    points: commands::Polygon,
+    #[arg(long, allow_hyphen_values = true)]
+    strength: f64,
+    #[arg(long, allow_hyphen_values = true)]
+    width: f64,
 }
 
 // clone の引数。--source と --dest と --rotate の確かめ（有限・-360〜360・画像と重なる）は、ユースケースがする（終了コード2）。-1,2 のように - で始まる値も受け取る。
@@ -413,6 +432,7 @@ fn run() -> Result<(), Failure> {
             // checkpoint と同じ形。分岐は run_stroke に分けた。
             // （上のコメントは stroke の腕のもの。gradient の腕を足したとき、間に入った。）Gradient も同じ形で、分岐は run_gradient に分けた。
             Command::Gradient(args) => run_gradient(args),
+            Command::Smudge(args) => run_smudge(args),
             // stroke の腕。
             Command::Stroke(args) => run_stroke(args),
             Command::View {
@@ -590,6 +610,19 @@ fn run_gradient(args: GradientArgs) -> Result<(), Failure> {
             start: args.start,
         },
         // dry_run は頼み方に入れず、別の引数で渡す。
+        args.dry_run,
+    )
+}
+
+// smudge の引数を、ユースケースの頼み方（Smudge）にして呼ぶ。dry_run は、別の引数にする。
+fn run_smudge(args: SmudgeArgs) -> Result<(), Failure> {
+    commands::run_smudge(
+        &Smudge {
+            expected_revision: args.expected_revision,
+            points: args.points.0,
+            strength: args.strength,
+            width: args.width,
+        },
         args.dry_run,
     )
 }

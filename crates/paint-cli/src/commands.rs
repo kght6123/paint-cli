@@ -32,6 +32,8 @@ use paint_usecase::patch::{
 use paint_usecase::pick::{PickResult, pick};
 use paint_usecase::region::{RegionAdd, RegionAdded, RegionPreview, region_add, region_preview};
 use paint_usecase::rollback::{RollbackRequest, rollback, rollback_preview};
+// Smudge は頼み方の型、smudge は本番、smudge_preview は --dry-run 用の関数。
+use paint_usecase::smudge::{Smudge, smudge, smudge_preview};
 use paint_usecase::store::Project;
 // Stroke は頼み方の型、stroke は線を引く関数、stroke_preview は --dry-run 用の関数。
 use paint_usecase::stroke::{Stroke, stroke, stroke_preview};
@@ -610,6 +612,49 @@ fn gradient_line(painted: &Filled, request: &Gradient) -> Value {
     })
 }
 
+/// paint smudge --points "x,y x,y ..." --width w --strength s [--dry-run] [--expected-revision N]: 線に沿って色を引きのばして、新しい画像（blob）にする。
+/// --dry-run は、何も書かずに、bbox（線を囲む四角に筆の半径を足したもの）と触れるタイルの数だけを返す。入力の確かめと計算量の上限は本番と同じ。
+/// # Errors
+/// .paint か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、点・太さ・strength が不正・計算の量が上限を超える・筆が画像に届かない（2）、読めない・書けない（1）。
+pub fn run_smudge(request: &Smudge, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_smudge_preview(request)
+    } else {
+        run_smudge_write(request)
+    }
+}
+
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+fn run_smudge_preview(request: &Smudge) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let preview = smudge_preview(&store, request)?;
+    println!("{}", region_preview_line(&preview, "smudge"));
+    Ok(())
+}
+
+// 引きのばす。書くので、排他ロックを取る書く側（FsStore）で開く。
+fn run_smudge_write(request: &Smudge) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let smeared = smudge(&mut store, request)?;
+    println!("{}", smudge_line(&smeared, request));
+    Ok(())
+}
+
+// 引きのばした結果の 1 行。fill と同じ項目（region_id は無し）に、頼んだ点・太さ・strength を足す。
+fn smudge_line(smeared: &Filled, request: &Smudge) -> Value {
+    json!({
+        "command": "smudge",
+        "dry_run": false,
+        "points": request.points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        "width": request.width,
+        "strength": request.strength,
+        "blob": smeared.blob,
+        "bbox": bbox_json(&smeared.preview.bbox),
+        "tiles": smeared.preview.tiles,
+        "project_revision": smeared.project_revision,
+    })
+}
+
 /// paint stroke --points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ [--dry-run] [--expected-revision N]: 太さの変わるなめらかな線を引いて、新しい画像（blob）にする。
 /// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
 /// # Errors
@@ -948,7 +993,8 @@ mod tests {
         init_line, max_input_bytes, parse_bbox, parse_colors, parse_offset, parse_place,
         parse_point, parse_polygon, parse_rgba, parse_sampling, parse_widths, parse_xy,
         patch_external_line, patch_self_line, pick_line, planned_line, region_added_line,
-        region_preview_line, rollback_line, rollback_planned_line, round6, saved_line, stroke_line,
+        region_preview_line, rollback_line, rollback_planned_line, round6, saved_line, smudge_line,
+        stroke_line,
     };
     // Flip と CloneRequest は、テストで clone の頼み方を作るのに使う。
     use paint_usecase::Flip;
@@ -960,6 +1006,7 @@ mod tests {
     // テストで、gradient_line に渡す頼み方を作る。
     use paint_usecase::gradient::Gradient;
     // テストで、stroke_line に渡す頼み方を作るために使う。
+    use paint_usecase::smudge::Smudge;
     use paint_usecase::stroke::Stroke;
     // テストで、頼み方を作る。
     use paint_usecase::Place;
@@ -1415,6 +1462,37 @@ mod tests {
                 "command": "stroke", "dry_run": false,
                 "points": [[1.0, 2.5], [-3.0, 4.0]], "widths": [2.0, 0.0],
                 "color": "#01abff00", "feather": 0.5, "blob": "abc",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 9
+            })
+        );
+    }
+
+    #[test]
+    fn 引きのばした結果の行は_fill_と同じ項目から範囲の_id_を除き点と太さと_strength_を足す() {
+        let smeared = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        let request = Smudge {
+            expected_revision: None,
+            points: vec![(1.0, 2.5), (-3.0, 4.0)],
+            strength: 0.75,
+            width: 9.0,
+        };
+
+        let line = smudge_line(&smeared, &request);
+
+        assert_eq!(
+            line,
+            json!({
+                "command": "smudge", "dry_run": false,
+                "points": [[1.0, 2.5], [-3.0, 4.0]], "width": 9.0, "strength": 0.75,
+                "blob": "abc",
                 "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
                 "tiles": 3, "project_revision": 9
             })

@@ -8,14 +8,14 @@
 use crate::color::{linear_table, linear_to_srgb};
 use crate::curve::{CurveError, curve_points};
 use crate::image::{Image, ImageError};
-use crate::region::Point;
+use crate::region::{Bounds, Point};
 // from_fn は、番号から値を作って配列にする関数（color.rs で説明済み）。std::array は標準ライブラリの配列のモジュール。
 use std::array::from_fn;
 
 // 筆の太さ（直径、px）の下限と上限。
 // const 名前: 型 = 値; は、ずっと変わらない値（説明済み）。f64 は 64 ビットの小数。次の MAX_WIDTH と、STEP・FALLOFF も同じ形。
-const MIN_WIDTH: f64 = 1.0;
-const MAX_WIDTH: f64 = 500.0;
+pub const MIN_WIDTH: f64 = 1.0;
+pub const MAX_WIDTH: f64 = 500.0;
 // 曲線を刻む間隔の上限（px）。
 const STEP: f64 = 0.5;
 // 筆の濃さが 1 のまま続く内側の割合の残り。(1 − ρ) / 0.5 の 0.5。
@@ -319,19 +319,14 @@ fn brush_positions(curve: &[Point]) -> impl Iterator<Item = Stop> + '_ {
         .flatten()
 }
 
-// 筆を作る。計算の量（筆の位置の数 × 筆の四角の画素数）が上限を超えるなら、筆の濃さの表を作る前に断る。上限を超えたところで数えるのをやめる。
-// Result<Brush, SmudgeError> は、成功なら Brush、失敗なら SmudgeError（説明済み）。
-fn checked_brush(curve: &[Point], width: f64) -> Result<Brush, SmudgeError> {
+// 計算の量（筆の位置の数 × 筆の四角の画素数）が上限を超えるなら断る。上限を超えたところで数えるのをやめる。
+fn check_work(curve: &[Point], width: f64) -> Result<(), SmudgeError> {
     let side = Brush::side_of(width);
-    // usize の割り算（切り捨て）。許される筆の位置の数。
     let limit = MAX_WORK / (side * side);
-    // take(n) は、先頭の n 個だけ取り出す。count() は、個数を数える（説明済み）。limit + 1 個で止めるので、超えたかどうかだけが分かり、全部は数えない。
     if brush_positions(curve).take(limit + 1).count() > limit {
-        // Err(..) で、失敗を返す。
         return Err(SmudgeError::TooHeavy);
     }
-    // Ok(..) で、成功を返す。最後の式なので、そのまま戻り値。
-    Ok(Brush::new(width))
+    Ok(())
 }
 
 // 点を曲線にする。2 点未満なら誤り（曲線の関数は、1 点ならそのまま 1 点を返す）。
@@ -343,6 +338,22 @@ fn checked_curve(points: &[Point]) -> Result<Vec<Point>, SmudgeError> {
         // 形の中に、別の形を包んで返す。
         return Err(SmudgeError::Curve(CurveError::TooFewPoints));
     }
+    Ok(curve)
+}
+
+// 画像を作る前の確かめ。通れば、筆が通る曲線（折れ線）を返す。
+fn checked_input(points: &[Point], width: f64, strength: f64) -> Result<Vec<Point>, SmudgeError> {
+    // a..=b は、a から b まで（含む）の範囲。NaN はどの範囲にも入らないので、ここで断られる。
+    if !(MIN_WIDTH..=MAX_WIDTH).contains(&width) {
+        return Err(SmudgeError::WidthOutOfRange);
+    }
+    // NaN は <= や > で比べると、どちらも false になるので、先に is_nan で調べる。
+    if strength.is_nan() || strength <= 0.0 || strength > 1.0 {
+        return Err(SmudgeError::StrengthOutOfRange);
+    }
+    let curve = checked_curve(points)?;
+    check_work(&curve, width)?;
+
     Ok(curve)
 }
 
@@ -385,6 +396,50 @@ fn to_bytes(color: Px) -> [u8; 4] {
     ]
 }
 
+// 筆の位置（曲線の点を画素に切り下げたもの）の最小と最大に、筆の半径を足して、[0, len) に切る。(始まり, 長さ)。
+fn reach_axis(
+    values: impl Iterator<Item = f64> + Clone,
+    radius: i64,
+    len: u32,
+) -> Option<(u32, u32)> {
+    let floors = values.map(|value| value.floor() as i64);
+    let from = (floors.clone().min()? - radius).max(0);
+    let to = (floors.max()? + radius + 1).min(i64::from(len));
+    if from >= to {
+        return None;
+    }
+
+    Some((u32::try_from(from).ok()?, u32::try_from(to - from).ok()?))
+}
+
+// 筆が触れうる画素の四角。曲線の点を囲む四角に、筆の半径を足し、画像に切ったもの。
+fn reach_bounds(curve: &[Point], width: f64, (cols, rows): (u32, u32)) -> Option<Bounds> {
+    let radius = i64::try_from(Brush::side_of(width) / 2).ok()?;
+    let (x, across) = reach_axis(curve.iter().map(|point| point.0), radius, cols)?;
+    let (y, down) = reach_axis(curve.iter().map(|point| point.1), radius, rows)?;
+
+    Some(Bounds {
+        height: down,
+        width: across,
+        x,
+        y,
+    })
+}
+
+/// `smudge_image` と同じ入力の確かめをして（画像は作らない）、変わりうる画素の四角（bbox）を返す。曲線を囲む四角に筆の半径を足し、画像（`size` = 幅と高さ）に切ったもの。画像に届かなければ `None`。
+/// # Errors
+/// `smudge_image` の、画像を作る前の誤りと同じ（曲線にできないとき、`width` か `strength` が範囲の外か NaN のとき、計算の量が上限を超えるとき）。
+pub fn smudge_reach(
+    points: &[Point],
+    width: f64,
+    strength: f64,
+    size: (u32, u32),
+) -> Result<Option<Bounds>, SmudgeError> {
+    let curve = checked_input(points, width, strength)?;
+
+    Ok(reach_bounds(&curve, width, size))
+}
+
 /// 曲線に沿って筆を 1 回なでて、色を引きのばす。`points` は 2 つ以上（`curve_points` で曲線にする）。`width` は筆の直径（1〜500 px）、`strength` は 0 より大きく 1 以下。
 /// 筆の半径の外の画素は、元のバイトのまま。
 /// # Errors
@@ -396,17 +451,9 @@ pub fn smudge_image(
     width: f64,
     strength: f64,
 ) -> Result<Image, SmudgeError> {
-    // a..=b は、a から b まで（含む）の範囲。contains(&x) は、x が入るか（説明済み）。! は「でない」。NaN はどの範囲にも入らないので、ここで断られる（stroke.rs で説明済み）。
-    if !(MIN_WIDTH..=MAX_WIDTH).contains(&width) {
-        return Err(SmudgeError::WidthOutOfRange);
-    }
-    // is_nan() は、「数でない値」（NaN）か。NaN は <= や > で比べると、どちらも false になるので、先に is_nan で調べる。
-    if strength.is_nan() || strength <= 0.0 || strength > 1.0 {
-        return Err(SmudgeError::StrengthOutOfRange);
-    }
-    // ? は、Err ならここで返る（説明済み）。
-    let curve = checked_curve(points)?;
-    let brush = checked_brush(&curve, width)?;
+    // 画像を作る前の確かめ（太さ・濃さ・曲線・計算の量）は、画像の無い smudge_reach と同じ関数。
+    let curve = checked_input(points, width, strength)?;
+    let brush = Brush::new(width);
     // Smudger { 項目: 値, ... } で、struct の値を作る。brush と image は、項目と同じ名前の変数を渡す省略。Source { .. } は、入れ子で作る。strength as f32 は、f64 を f32 にする型の変換。
     let smudger = Smudger {
         brush,
@@ -431,7 +478,7 @@ pub fn smudge_image(
 // mod 名前 { } は、まとまり（説明済み）。テストをここに集める。
 mod tests {
     // use super::{..} は、1 つ上（このファイルの本体）の名前をまとめて使う（region.rs で説明済み）。
-    use super::{SmudgeError, smudge_image};
+    use super::{SmudgeError, smudge_image, smudge_reach};
     use crate::curve::CurveError;
     use crate::image::Image;
 
@@ -656,5 +703,78 @@ mod tests {
         let short = [(0.0, 5.0), (20.0, 5.0)];
         // 短い線なら、同じ太さでも通る。
         assert!(smudge_image(&image, &short, 500.0, 0.5).is_ok());
+    }
+
+    #[test]
+    fn 変わる画素は全部_reach_の四角の中にある() {
+        let image = patterned(60, 40);
+        let lines = [
+            vec![(20.5, 20.5), (40.5, 20.5)],
+            vec![(3.2, 35.9), (30.0, 5.5), (58.0, 30.0)],
+            vec![(-10.0, 10.0), (20.0, 12.0)],
+        ];
+        for line in lines {
+            let out = smudge_image(&image, &line, 7.0, 0.8).expect("できる");
+            let reach = smudge_reach(&line, 7.0, 0.8, (60, 40))
+                .expect("できる")
+                .expect("画像に届く");
+            for (x, y) in changed(&image, &out) {
+                assert!(
+                    (reach.x..reach.x + reach.width).contains(&x)
+                        && (reach.y..reach.y + reach.height).contains(&y),
+                    "({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reach_は線を囲む四角に筆の半径を足して画像に切る() {
+        let line = [(20.5, 20.5), (40.5, 22.5)];
+        // 太さ 6 の半径は 3。x は 20〜40、y は 20〜22 に切り下がるので、x 17〜43、y 17〜25。
+        let bounds = smudge_reach(&line, 6.0, 0.8, (100, 100)).expect("できる");
+        assert_eq!(
+            bounds.map(|b| (b.x, b.y, b.width, b.height)),
+            Some((17, 17, 27, 9))
+        );
+        // 画像の縁で切る。
+        let edge = smudge_reach(&line, 6.0, 0.8, (30, 20)).expect("できる");
+        assert_eq!(
+            edge.map(|b| (b.x, b.y, b.width, b.height)),
+            Some((17, 17, 13, 3))
+        );
+    }
+
+    #[test]
+    fn 筆が画像に届かなければ_reach_は_none() {
+        let far = [(-100.0, -100.0), (-50.0, -100.0)];
+        assert_eq!(smudge_reach(&far, 7.0, 0.8, (40, 10)), Ok(None));
+        // 半径の分だけ届くなら、四角はある。
+        let near = [(-3.0, 5.0), (-2.0, 5.0)];
+        assert!(matches!(
+            smudge_reach(&near, 7.0, 0.8, (40, 10)),
+            Ok(Some(_))
+        ));
+    }
+
+    #[test]
+    fn reach_も_smudge_image_と同じ入力の誤りを返す() {
+        let line = [(1.0, 1.0), (15.0, 15.0)];
+        assert_eq!(
+            smudge_reach(&[(1.0, 1.0)], 5.0, 0.5, (20, 20)),
+            Err(SmudgeError::Curve(CurveError::TooFewPoints))
+        );
+        assert_eq!(
+            smudge_reach(&line, 0.5, 0.5, (20, 20)),
+            Err(SmudgeError::WidthOutOfRange)
+        );
+        assert_eq!(
+            smudge_reach(&line, 5.0, f64::NAN, (20, 20)),
+            Err(SmudgeError::StrengthOutOfRange)
+        );
+        assert_eq!(
+            smudge_reach(&[(0.0, 5.0), (5000.0, 5.0)], 500.0, 0.5, (10, 10)),
+            Err(SmudgeError::TooHeavy)
+        );
     }
 }
