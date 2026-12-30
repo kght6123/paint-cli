@@ -1,6 +1,6 @@
 // paint smudge の計算（DESIGN §4・§5 の「4. paint smudge」）。曲線に沿って筆を進め、運んでいる色で絵を引きのばす。ここは計算だけ。
 // 筆の位置は曲線を 0.5px 以下で刻んで画素に切り下げたもの。筆の位置 (ix, iy) の中心は (ix + 0.5, iy + 0.5)。四角の中の画素 (dx, dy) は、筆の位置からの整数のずれで数える。
-// 運んでいる色は、筆の四角の画素ごとに 1 つ持つ。始まりは、筆の下の色を濃さ w で平均した 1 色を、全部の画素に入れる。
+// 運んでいる色は、筆の四角の画素ごとに 1 つ持つ。始まりは、各画素がその下の操作の前の絵の色をそのまま持つ（設計書の「筆の下の色を拾う」を画素ごとに読んだ。w で平均した 1 色にしないので、一色の上では運ぶ色が元の値そのもので、バイトまで変わらない）。
 // 計算は f32 のリニア・premultiplied。最後に 1 回だけ straight alpha の sRGB 8bit に丸め、値が変わらなかった画素は元のバイトのままにする。
 
 use crate::color::{linear_table, linear_to_srgb};
@@ -21,6 +21,8 @@ const MAX_WORK: usize = 1 << 30;
 
 // 赤・緑・青・透明度の順の、線形・premultiplied の 1 画素。
 type Px = [f32; 4];
+// 筆の位置（画素）と、前に使った筆の位置からそこまでの、曲線上の長さ d（px。飛ばした刻みの分も足す）。
+type Stop = ((i64, i64), f64);
 
 // smudge を作れなかった理由。Curve は曲線にできない（点が 2 つ未満、有限でないなど）、StrengthOutOfRange・WidthOutOfRange は範囲の外か NaN、TooHeavy は計算の量が上限を超える、Image は、できた画像を作れなかった内部の誤り。
 #[derive(Debug, Eq, PartialEq)]
@@ -56,16 +58,21 @@ struct Smudger<'a> {
 impl Brush {
     // 濃さが 0 より大きい画素を、(weights の番号, 筆の位置からの dx, dy, w) で返す。
     fn cells(&self) -> impl Iterator<Item = (usize, i64, i64, f32)> + '_ {
-        let radius = self.radius;
-        let side = i64::try_from(self.side).unwrap_or(i64::MAX);
         self.weights
             .iter()
             .enumerate()
             .filter(|(_, weight)| **weight > 0.0)
-            .map(move |(index, weight)| {
-                let at = i64::try_from(index).unwrap_or(i64::MAX);
-                (index, at % side - radius, at / side - radius, *weight)
+            .map(|(index, weight)| {
+                let (dx, dy) = self.offset(index);
+                (index, dx, dy, *weight)
             })
+    }
+
+    // weights の番号の画素の、筆の位置からのずれ (dx, dy)。
+    fn offset(&self, index: usize) -> (i64, i64) {
+        let side = i64::try_from(self.side).unwrap_or(i64::MAX);
+        let at = i64::try_from(index).unwrap_or(i64::MAX);
+        (at % side - self.radius, at / side - self.radius)
     }
 
     // 太さから、筆の四角の一辺（画素）。半径（太さの半分）を切り上げた画素数の 2 倍 + 1。
@@ -126,10 +133,9 @@ impl Source<'_> {
 }
 
 impl Smudger<'_> {
-    // 筆を 1 つ進める。from から to へ進んだ距離 d で、運んでいる色を操作の前の絵へ strength^(4d/太さ) だけ残して近づけ、
+    // 筆を 1 つ進める。to へ、曲線上を d 進んだとして（d は、斜めの線でも刻みの分だけ伸びる）、運んでいる色を操作の前の絵へ strength^(4d/太さ) だけ残して近づけ、
     // できあがりの絵を、運んでいる色へ 1 − (1 − w)^(4d/太さ) だけ近づける。
-    fn advance(&self, carried: &mut [Px], result: &mut [Px], from: (i64, i64), to: (i64, i64)) {
-        let distance = libm::sqrt(((to.0 - from.0).pow(2) + (to.1 - from.1).pow(2)) as f64);
+    fn advance(&self, carried: &mut [Px], result: &mut [Px], to: (i64, i64), distance: f64) {
         let power = (4.0 * distance / self.width) as f32;
         let keep = libm::powf(self.strength, power);
 
@@ -158,20 +164,18 @@ impl Smudger<'_> {
         bytes
     }
 
-    // 始まりの位置で、筆の下の色を濃さ w で平均して拾う。四角の全部の画素に、同じ色を入れる。
+    // 始まりの位置で、筆の四角の各画素が、その下の（操作の前の絵の）色をそのまま運ぶ色にする。
     fn pickup(&self, at: (i64, i64)) -> Vec<Px> {
-        let (sum, total) = self.brush.cells().fold(
-            ([0.0_f32; 4], 0.0_f32),
-            |(sum, total), (_, dx, dy, weight)| {
-                let color = self.source.at(at.0 + dx, at.1 + dy);
-                (from_fn(|i| sum[i] + color[i] * weight), total + weight)
-            },
-        );
-        vec![sum.map(|value| value / total); self.brush.side * self.brush.side]
+        (0..self.brush.side * self.brush.side)
+            .map(|index| {
+                let (dx, dy) = self.brush.offset(index);
+                self.source.at(at.0 + dx, at.1 + dy)
+            })
+            .collect()
     }
 
     // 筆の位置を順にたどって、できあがりの絵（線形・premultiplied）を作る。
-    fn smear(&self, stops: &[(i64, i64)]) -> Vec<Px> {
+    fn smear(&self, stops: &[Stop]) -> Vec<Px> {
         let (width, height) = self.source.size();
         let mut result: Vec<Px> = (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
@@ -179,35 +183,45 @@ impl Smudger<'_> {
             .collect();
         let mut carried = stops
             .first()
-            .map(|first| self.pickup(*first))
+            .map(|first| self.pickup(first.0))
             .unwrap_or_default();
-        for pair in stops.windows(2) {
-            self.advance(&mut carried, &mut result, pair[0], pair[1]);
+        for (at, distance) in stops.iter().skip(1) {
+            self.advance(&mut carried, &mut result, *at, *distance);
         }
         result
     }
 }
 
 // 筆の位置の並び。曲線の折れ線を長さ 0.5px 以下の等間隔に割り、画素に切り下げ、同じ画素が続けば飛ばす。
-fn brush_positions(curve: &[Point]) -> impl Iterator<Item = (i64, i64)> + '_ {
+// 進んだ距離 d は、前に使った位置からの曲線上の長さ（刻みの長さを足したもの。飛ばした刻みの分も足す）。切り下げた位置どうしの距離（1 か √2）にすると、斜めの線が短くしか伸びないため。
+fn brush_positions(curve: &[Point]) -> impl Iterator<Item = Stop> + '_ {
     curve
         .windows(2)
         .flat_map(|pair| {
             let (a, b) = (pair[0], pair[1]);
             let length = libm::hypot(b.0 - a.0, b.1 - a.1);
             let steps = ((length / STEP).ceil() as u64).max(1);
+            // 刻みの点と、次の刻みの点までの長さ。
             (0..steps).map(move |k| {
                 let t = k as f64 / steps as f64;
-                (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+                (
+                    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t),
+                    length / steps as f64,
+                )
             })
         })
-        .chain(curve.last().copied())
-        .map(|(x, y)| (x.floor() as i64, y.floor() as i64))
-        .scan(None, |previous: &mut Option<(i64, i64)>, at| {
-            let fresh = *previous != Some(at);
-            *previous = Some(at);
-            Some(fresh.then_some(at))
-        })
+        .chain(curve.last().map(|end| (*end, 0.0)))
+        .map(|((x, y), forward)| ((x.floor() as i64, y.floor() as i64), forward))
+        .scan(
+            (None, 0.0),
+            |state: &mut (Option<(i64, i64)>, f64), (at, forward)| {
+                let fresh = state.0 != Some(at);
+                let distance = state.1;
+                state.0 = Some(at);
+                state.1 = if fresh { forward } else { distance + forward };
+                Some(fresh.then_some((at, distance)))
+            },
+        )
         .flatten()
 }
 
@@ -286,7 +300,7 @@ pub fn smudge_image(
         strength: strength as f32,
         width,
     };
-    let stops: Vec<(i64, i64)> = brush_positions(&curve).collect();
+    let stops: Vec<Stop> = brush_positions(&curve).collect();
     let bytes = smudger.encode(&smudger.smear(&stops));
 
     Image::new(image.width(), image.height(), bytes).map_err(SmudgeError::Image)
@@ -346,17 +360,31 @@ mod tests {
         found
     }
 
-    // 始まり (10.5, 20.5) から、変わった画素までの距離の最大。
-    fn farthest(before: &Image, after: &Image) -> f64 {
+    // 始まり (10.5, 20.5) から、元の色との差（赤・緑・青・透明度のバイトの差の最大）が threshold 以上残る画素までの距離の最大。
+    fn farthest(before: &Image, after: &Image, threshold: f64) -> f64 {
         changed(before, after)
             .iter()
+            .filter(|&&(x, y)| {
+                let (old, new) = (pixel(before, x, y), pixel(after, x, y));
+                let gap = (0..4).map(|i| old[i].abs_diff(new[i])).max().unwrap_or(0);
+                f64::from(gap) >= threshold
+            })
             .map(|&(x, y)| libm::hypot(f64::from(x) - 10.0, f64::from(y) - 20.0))
             .fold(0.0, f64::max)
     }
 
     #[test]
     fn 一色の上では何も変わらない() {
-        for color in [RED, [10, 200, 90, 128], [0, 0, 0, 0]] {
+        let colors = [
+            RED,
+            [10, 200, 90, 128],
+            [0, 0, 0, 0],
+            [50, 60, 70, 0],
+            [255, 255, 255, 255],
+            [77, 77, 77, 64],
+            [255, 0, 128, 1],
+        ];
+        for color in colors {
             let image = split(30, 30, 30, color, color);
             let line = [(2.0, 3.0), (15.5, 20.0), (28.0, 9.0)];
             let out = smudge_image(&image, &line, 9.0, 0.7).expect("できる");
@@ -366,12 +394,15 @@ mod tests {
 
     #[test]
     fn strengthが大きいほど遠くまで伸びる() {
-        let image = split(128, 41, 20, RED, BLUE);
+        let image = split(128, 41, 12, RED, BLUE);
         let line = [(10.5, 20.5), (120.5, 20.5)];
         let weak = smudge_image(&image, &line, 9.0, 0.3).expect("できる");
         let strong = smudge_image(&image, &line, 9.0, 0.9).expect("できる");
-        assert!(farthest(&image, &weak) > 10.0);
-        assert!(farthest(&image, &strong) > farthest(&image, &weak) + 20.0);
+        // 赤と青の差は最大 170。その 5% 以上、元の色との差が残る最も遠い画素で比べる。
+        let threshold = 170.0 / 20.0;
+        let near = farthest(&image, &weak, threshold);
+        assert!(near > 3.0, "{near}");
+        assert!(farthest(&image, &strong, threshold) > near + 20.0);
     }
 
     #[test]
