@@ -143,9 +143,12 @@ enum Command {
     ///
     /// 座標は、絵の左上が 0,0。
     Pick {
-        /// 調べる画素の位置 x,y。0 以上の整数で、左上が 0,0。例 3,4
+        /// 調べる画素の位置 x,y。0 以上の整数で、左上が 0,0。--view を付けたときは、view の画像の座標で、絵の座標に直して切り下げる。例 3,4
         #[arg(value_name = "x,y", value_parser = commands::parse_point)]
         point: (u32, u32),
+        /// view の記録の id（paint view が返す viewport_id）。付けると、座標を view の画像の座標として書き、絵の座標に直す（太さ・ぼかし・σ は直さない）。省くと座標は絵の座標。例 vp-0003
+        #[arg(long, value_name = "view の id")]
+        view: Option<String>,
     },
     // Diff は、2 つのチェックポイントを比べて、結果の JSON と、見比べる画像（.paint/diffs/ に保存）を返す。読むだけ。
     /// 2 つのチェックポイントを比べる（結果の JSON と、見比べる画像）
@@ -280,10 +283,13 @@ struct StrokeArgs {
     // allow_hyphen_values は、-1 のように - で始まる値も値として受け取る指定。feather は必須（Option ではない）。
     #[arg(long, value_name = "σ", allow_hyphen_values = true)]
     feather: f64,
-    /// 線が通る点。空白で区切った x,y を 1 つ以上（絵の座標）。1 つなら丸い点になる。例 "10,10 50,40 90,10"
+    /// 線が通る点。空白で区切った x,y を 1 つ以上（絵の座標。--view を付けたときは view の画像の座標）。1 つなら丸い点になる。例 "10,10 50,40 90,10"
     // Vec を直接受けると複数回渡す引数になるので、包んだ Polygon にして、1 つの値を自分の関数で読む。
     #[arg(long, value_name = "x,y x,y ...", allow_hyphen_values = true, value_parser = commands::parse_polygon)]
     points: commands::Polygon,
+    /// view の記録の id（paint view が返す viewport_id）。付けると、座標を view の画像の座標として書き、絵の座標に直す（太さ・ぼかし・σ は直さない）。省くと座標は絵の座標。例 vp-0003
+    #[arg(long, value_name = "view の id")]
+    view: Option<String>,
     /// 線の太さ（直径、px）。カンマで区切って 1〜1000 個、各 0〜1000（全部 0 は不可）。線の長さを等分した位置に順に当て、間は直線でつなぐ。例 2,8,2
     // 太さも同じ。フィールド名は width で、--width になる（Widths に包む）。
     #[arg(long, value_name = "w1,w2,...", allow_hyphen_values = true, value_parser = commands::parse_widths)]
@@ -302,7 +308,7 @@ struct SmudgeArgs {
     // Option<u64> は、付けなければ None（説明済み）。
     #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
-    /// なでる線が通る点。空白で区切った x,y を 2 つ以上（絵の座標）。書いた順に 1 回だけなでる。例 "10,10 50,40 90,10"
+    /// なでる線が通る点。空白で区切った x,y を 2 つ以上（絵の座標。--view を付けたときは view の画像の座標）。書いた順に 1 回だけなでる。例 "10,10 50,40 90,10"
     // allow_hyphen_values は、-1 のように - で始まる値も受け取る指定（説明済み）。value_parser = 関数 で、"x,y x,y" の文を Polygon にする（説明済み。Polygon は点の並びを包んだ型）。
     #[arg(long, value_name = "x,y x,y ...", allow_hyphen_values = true, value_parser = commands::parse_polygon)]
     points: commands::Polygon,
@@ -310,6 +316,9 @@ struct SmudgeArgs {
     // strength は f64（小数）。付けないと clap が断る（Option ではないので必須）。NaN などの確かめはユースケースがする。
     #[arg(long, value_name = "強さ", allow_hyphen_values = true)]
     strength: f64,
+    /// view の記録の id（paint view が返す viewport_id）。付けると、座標を view の画像の座標として書き、絵の座標に直す（太さ・ぼかし・σ は直さない）。省くと座標は絵の座標。例 vp-0003
+    #[arg(long, value_name = "view の id")]
+    view: Option<String>,
     /// 筆の直径（px）。1〜500 の 1 つの数。例 20
     // width も同じ。フィールド名が width なので --width になる。stroke の --width と違い、1 つの数。
     #[arg(long, value_name = "px", allow_hyphen_values = true)]
@@ -321,7 +330,7 @@ struct SmudgeArgs {
 // #[derive(Args)]（上の行）は、struct の項目を、サブコマンドの引数として読めるようにする（説明済み）。項目は名前順に並べる。
 struct CloneArgs {
     // long は --dest の形で受け取る。allow_hyphen_values = true は、-1,2 のように - で始まる値も受け取る。value_parser = 関数 は、文字を自作の関数（parse_xy）で読む（説明済み）。
-    /// 写す先の点 x,y（絵の座標）。--source の点がここに重なる。--rotate と --flip の中心もこの点。例 120,80
+    /// 写す先の点 x,y（絵の座標。--view を付けたときは view の画像の座標）。--source の点がここに重なる。--rotate と --flip の中心もこの点。例 120,80
     // paint_usecase::Point は、(f64, f64) の組。
     #[arg(long, value_name = "x,y", allow_hyphen_values = true, value_parser = commands::parse_xy)]
     dest: paint_usecase::Point,
@@ -354,10 +363,13 @@ struct CloneArgs {
         default_value_t = 0.0
     )]
     rotate: f64,
-    /// 写す元の点 x,y（絵の座標）。この点が --dest に重なる。例 40,30
+    /// 写す元の点 x,y（絵の座標。--view を付けたときは view の画像の座標）。この点が --dest に重なる。例 40,30
     // dest と同じ。
     #[arg(long, value_name = "x,y", allow_hyphen_values = true, value_parser = commands::parse_xy)]
     source: paint_usecase::Point,
+    /// view の記録の id（paint view が返す viewport_id）。付けると、座標を view の画像の座標として書き、絵の座標に直す（太さ・ぼかし・σ は直さない）。省くと座標は絵の座標。例 vp-0003
+    #[arg(long, value_name = "view の id")]
+    view: Option<String>,
 }
 
 // clone の --flip の値。none は付けられない（付けないことで表す）。
@@ -380,7 +392,7 @@ struct GradientArgs {
     // bool の引数は、付ければ true、付けなければ false（値は取らない）。
     #[arg(long)]
     dry_run: bool,
-    /// 色の変わり終わりの点 x,y（絵の座標）。--start と同じ点は不可。radial では、--start からここまでの距離が半径になる。例 200,150
+    /// 色の変わり終わりの点 x,y（絵の座標。--view を付けたときは view の画像の座標）。--start と同じ点は不可。radial では、--start からここまでの距離が半径になる。例 200,150
     // allow_hyphen_values = true は、-1,2 のように - で始まる値も、値として受け取る。paint_usecase::Point は (f64, f64) の組。
     #[arg(long, value_name = "x,y", allow_hyphen_values = true, value_parser = commands::parse_xy)]
     end: paint_usecase::Point,
@@ -396,9 +408,12 @@ struct GradientArgs {
     // value_enum は、列挙（ShapeArg）の形の名前から値を選ぶ。default_value_t = 値 は、付けなかったときの既定値。
     #[arg(long, value_name = "linear|radial", value_enum, default_value_t = ShapeArg::Linear)]
     shape: ShapeArg,
-    /// 色の変わり始めの点 x,y（絵の座標）。例 0,0
+    /// 色の変わり始めの点 x,y（絵の座標。--view を付けたときは view の画像の座標）。例 0,0
     #[arg(long, value_name = "x,y", allow_hyphen_values = true, value_parser = commands::parse_xy)]
     start: paint_usecase::Point,
+    /// view の記録の id（paint view が返す viewport_id）。付けると、座標を view の画像の座標として書き、絵の座標に直す（太さ・ぼかし・σ は直さない）。省くと座標は絵の座標。例 vp-0003
+    #[arg(long, value_name = "view の id")]
+    view: Option<String>,
 }
 
 // gradient の --shape の値。
@@ -440,7 +455,7 @@ struct PatchArgs {
     #[arg(long, value_name = "self|external", value_enum)]
     // value_enum は、enum の形の名前だけを受け付ける指定。ほかの値は引数エラー（終了コード2）。
     from: PatchFrom,
-    /// --from self のときだけ。写す元の位置 = 貼る先の位置 + この差 dx,dy（px、整数。負でもよい）。例 -30,0
+    /// --from self のときだけ。写す元の位置 = 貼る先の位置 + この差 dx,dy（px、整数。負でもよい）。--view を付けたときは、view の画像での差で、倍率で割って四捨五入する。例 -30,0
     // allow_hyphen_values は、-3,4 のように - で始まる値を、別の引数と見なさず値として受け取る指定。
     #[arg(long, value_name = "dx,dy", allow_hyphen_values = true, value_parser = commands::parse_offset)]
     // --from self のときだけ使う。Option は、付けなければ None。
@@ -450,7 +465,7 @@ struct PatchArgs {
     #[arg(long, value_name = "PNG のパス")]
     // PathBuf は、ファイルの場所（パス）を持つ型。
     path: Option<PathBuf>,
-    /// --from external のときだけ。PNG を貼る四角 <x,y,幅,高さ>。左上の x,左上の y,幅,高さ（px）で、右下の点ではない。x,y は負でもよく、幅と高さは 1 以上の整数。PNG はこの大きさに拡大・縮小する。例 100,50,200,150
+    /// --from external のときだけ。PNG を貼る四角 <x,y,幅,高さ>。左上の x,左上の y,幅,高さ（px）で、右下の点ではない。x,y は負でもよく、幅と高さは 1 以上の整数。PNG はこの大きさに拡大・縮小する。--view を付けたときは、view の画像の座標で、左上の点を絵の座標に直し、幅と高さは倍率で割る（どれも四捨五入。幅か高さが 0 になれば終了コード 2）。例 100,50,200,150
     // --from external のときだけ使う、貼る長方形 x,y,w,h。x, y は負の値もよい。
     #[arg(long, value_name = "x,y,幅,高さ", allow_hyphen_values = true, value_parser = commands::parse_place)]
     // -5,-4,20,16 のように - で始まる値も受け取るので、allow_hyphen_values を付けた。
@@ -458,6 +473,9 @@ struct PatchArgs {
     /// 貼る先の範囲の id。region add が返す。例 r1
     #[arg(long, value_name = "範囲の id")]
     region: String,
+    /// view の記録の id（paint view が返す viewport_id）。付けると、座標を view の画像の座標として書き、絵の座標に直す（太さ・ぼかし・σ は直さない）。省くと座標は絵の座標。例 vp-0003
+    #[arg(long, value_name = "view の id")]
+    view: Option<String>,
 }
 
 // patch の --from の値。self は、画像の中の別の場所から写す（self は Rust の予約語なので、名前だけ Itself にして、書き方は self にする）。
@@ -492,7 +510,7 @@ enum RegionAction {
         #[arg(long, value_name = "σ", allow_hyphen_values = true)]
         // f64 は小数。-1 のような負の値も、まず値として受け取り、範囲の確かめは、ユースケースがする（終了コード2）。
         feather: f64,
-        /// 範囲の多角形の頂点。空白で区切った x,y を 3 つ以上（絵の座標）。例 "10,10 90,10 50,80"
+        /// 範囲の多角形の頂点。空白で区切った x,y を 3 つ以上（絵の座標。--view を付けたときは view の画像の座標）。例 "10,10 90,10 50,80"
         #[arg(long, value_name = "x,y x,y x,y ...", allow_hyphen_values = true, value_parser = commands::parse_polygon)]
         // value_parser に自分の関数を渡して、文字を Polygon にする。失敗は引数エラー（終了コード2）。
         polygon: commands::Polygon,
@@ -501,6 +519,9 @@ enum RegionAction {
         #[arg(long)]
         // bool は true か false。#[arg(long)] の bool は、--smooth を付けると true、付けないと false（値は取らない旗）。
         smooth: bool,
+        /// view の記録の id（paint view が返す viewport_id）。付けると、座標を view の画像の座標として書き、絵の座標に直す（太さ・ぼかし・σ は直さない）。省くと座標は絵の座標。例 vp-0003
+        #[arg(long, value_name = "view の id")]
+        view: Option<String>,
     },
 }
 
@@ -553,7 +574,7 @@ fn run() -> Result<(), Failure> {
             Command::Init { from } => commands::run_init(&from),
             // タプルの形の値は、(args) で受け取る。patch の分岐は run_patch に分けて、run の長さを抑える。
             Command::Patch(args) => run_patch(args),
-            Command::Pick { point } => commands::run_pick(point.0, point.1),
+            Command::Pick { point, view } => run_pick(point, view.as_deref()),
             // region の分岐は、run の長さを抑えるため run_region に分けた。
             // { action } は、Region の中の action だけを取り出す書き方（名前だけ書く省略）。
             Command::Region { action } => run_region(action),
@@ -607,8 +628,11 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
         path,
         place,
         region,
+        view,
         // = の右の値（args）を、左の形で分ける。
     } = args;
+    // --view があれば、座標を絵の座標に直す変換を、先に読む（無い id・壊れた記録は、ここで断る）。
+    let map = commands::view_map(view.as_deref())?;
 
     // (from, offset, path, place) の組で分ける。_ は使わず、from の形ごとに、合う組と、合わない組を書く。
     // 4 つの値を () でひとまとめにして（タプル）、1 回の match で形を見る。
@@ -616,7 +640,13 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
         // external は、--offset が無く（None）、--path と --place がある（Some）ときだけ。Some(path) の path は、中の値の名前になる。
         (PatchFrom::External, None, Some(path), Some(place)) => {
             // &path は、パスを借りて渡す。place は Copy。
-            commands::run_patch_external(&path, place, region, expected_revision, dry_run)
+            commands::run_patch_external(
+                &path,
+                map.place(place)?,
+                region,
+                expected_revision,
+                dry_run,
+            )
         }
         // .. は、残りの値は何でもよい、という印。上の腕に合わなかった external は、引数のまちがい（終了コード2）。
         (PatchFrom::External, ..) => Err(Failure::Usage(
@@ -628,7 +658,7 @@ fn run_patch(args: PatchArgs) -> Result<(), Failure> {
         (PatchFrom::Itself, Some(offset), None, None) => commands::run_patch_self(
             &PatchSelf {
                 expected_revision,
-                offset,
+                offset: map.offset(offset)?,
                 region,
             },
             dry_run,
@@ -675,13 +705,14 @@ fn run_region(action: RegionAction) -> Result<(), Failure> {
             feather,
             polygon,
             smooth,
+            view,
         } => commands::run_region_add(
             // RegionAdd { ... } は、構造体の値を作る式。項目と同じ名前の変数は、名前だけ書ける（expected_revision・feather・smooth）。& で借りて渡す。
             &RegionAdd {
                 expected_revision,
                 feather,
                 // polygon.0 は、Polygon の中の Vec。
-                polygon: polygon.0,
+                polygon: commands::view_map(view.as_deref())?.points(polygon.0),
                 smooth,
             },
             dry_run,
@@ -703,12 +734,13 @@ fn run_rollback(args: RollbackArgs) -> Result<(), Failure> {
 // clone の引数を、ユースケースの頼み方（CloneRequest）にして呼ぶ。dry_run は、別の引数にする。
 // run_gradient と同じ形（説明済み）。
 fn run_clone(args: CloneArgs) -> Result<(), Failure> {
+    let map = commands::view_map(args.view.as_deref())?;
     // 最後の式なので、その戻り値がそのまま返る（説明済み）。commands:: は、commands モジュールの中。
     commands::run_clone(
         // CloneRequest { ... } の値を作って、借りて（&）渡す。
         &CloneRequest {
             // args の項目を、頼み方に移す。
-            dest: args.dest,
+            dest: map.point(args.dest),
             expected_revision: args.expected_revision,
             // clap 用の Option<FlipArg> を、usecase の Flip に直す。match で、None と Some の形を全部書く。
             flip: match args.flip {
@@ -720,7 +752,7 @@ fn run_clone(args: CloneArgs) -> Result<(), Failure> {
             },
             region: args.region,
             rotate: args.rotate,
-            source: args.source,
+            source: map.point(args.source),
         },
         // dry_run は頼み方に入れず、別の引数で渡す（説明済み）。
         args.dry_run,
@@ -729,12 +761,13 @@ fn run_clone(args: CloneArgs) -> Result<(), Failure> {
 
 // gradient の引数を、ユースケースの頼み方（Gradient）にして呼ぶ。dry_run は、別の引数にする。
 fn run_gradient(args: GradientArgs) -> Result<(), Failure> {
+    let map = commands::view_map(args.view.as_deref())?;
     // commands::run_gradient を呼ぶ。最後の式なので、その戻り値がそのまま返る。
     commands::run_gradient(
         // & で、作った頼み方を借りて渡す。args の項目は、持ち主ごと取り出して頼み方に移す（args.colors.0 は、タプル構造体の中の Vec）。
         &Gradient {
             colors: args.colors.0,
-            end: args.end,
+            end: map.point(args.end),
             expected_revision: args.expected_revision,
             region: args.region,
             // clap 用の ShapeArg を、usecase の Shape に直す。match で全部の形を書く（足し忘れるとコンパイルできない）。
@@ -742,7 +775,7 @@ fn run_gradient(args: GradientArgs) -> Result<(), Failure> {
                 ShapeArg::Linear => Shape::Linear,
                 ShapeArg::Radial => Shape::Radial,
             },
-            start: args.start,
+            start: map.point(args.start),
         },
         // dry_run は頼み方に入れず、別の引数で渡す。
         args.dry_run,
@@ -752,13 +785,14 @@ fn run_gradient(args: GradientArgs) -> Result<(), Failure> {
 // smudge の引数を、ユースケースの頼み方（Smudge）にして呼ぶ。dry_run は、別の引数にする。
 // 引数は SmudgeArgs を値で受け取る。Result<(), Failure> は、成功しても返す値は無い（説明済み）。
 fn run_smudge(args: SmudgeArgs) -> Result<(), Failure> {
+    let map = commands::view_map(args.view.as_deref())?;
     // commands:: は、commands モジュールの中の関数。同じ名前（run_smudge）でも、道が違う別のもの（説明済み）。
     commands::run_smudge(
         // &Smudge { ... } は、struct の値をその場で作って、借りて渡す。
         &Smudge {
             expected_revision: args.expected_revision,
             // args.points.0 は、Polygon（タプル構造体）の中の Vec を取り出す（.0 は 1 つ目の値。説明済み）。
-            points: args.points.0,
+            points: map.points(args.points.0),
             // strength と width は、args の同じ名前の値をそのまま入れる（Copy の f64）。
             strength: args.strength,
             width: args.width,
@@ -770,6 +804,7 @@ fn run_smudge(args: SmudgeArgs) -> Result<(), Failure> {
 
 // stroke の引数を、ユースケースの頼み方（Stroke）にして呼ぶ。dry_run は、別の引数にする。
 fn run_stroke(args: StrokeArgs) -> Result<(), Failure> {
+    let map = commands::view_map(args.view.as_deref())?;
     // commands:: は、commands モジュールの中の関数。同じ名前（run_stroke）でも、道が違う別のもの。
     commands::run_stroke(
         // Stroke { ... } の値を作って、借りて（&）渡す。
@@ -778,13 +813,20 @@ fn run_stroke(args: StrokeArgs) -> Result<(), Failure> {
             expected_revision: args.expected_revision,
             feather: args.feather,
             // .0 は、タプル構造体 Polygon の中の Vec<Point> を取り出す。
-            points: args.points.0,
+            points: map.points(args.points.0),
             // Widths の中の Vec<f64> を取り出す。
             widths: args.width.0,
         },
         // 2 つ目の引数。dry_run は、頼み方（Stroke）には入れない。
         args.dry_run,
     )
+}
+
+// pick の点を、--view があれば絵の座標（切り下げ）に直して呼ぶ。
+fn run_pick(point: (u32, u32), view: Option<&str>) -> Result<(), Failure> {
+    let (x, y) = commands::view_map(view)?.pixel(point);
+
+    commands::run_pick(x, y)
 }
 
 // serve の引数を、paint-web の起動の設定（Config）にして呼ぶ。

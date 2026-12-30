@@ -1,7 +1,8 @@
-use crate::fs_io::{io_error, sync_parent, write_atomic};
+use crate::fs_io::{io_error, read_file_limited, sync_parent, write_atomic};
 use crate::fs_store::is_older_than;
 use paint_usecase::error::Error;
 use paint_usecase::view::ViewInfo;
+use paint_usecase::view_map::ViewMap;
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -10,6 +11,9 @@ use std::time::Duration;
 
 // 記録の無い画像を「途中で落ちたもの」とみなす時間。1 時間。確保したあと書き始めるまで止まっている別の paint の画像を、掃除が消してしまわないよう、十分に長くしている（write_view も、消されていないかを最後に確かめる）。
 const UNFINISHED_AFTER: Duration = Duration::from_secs(3600);
+
+// view の記録（JSON）を読む大きさの上限。記録は数百バイトなので、十分に大きく取る。
+const MAX_RECORD_BYTES: u64 = 65_536;
 
 // viewport_id の番号を取り合ったとき、次の番号を試す回数の上限。これを超えるのは、普通ではない（番号の名前がリンクで埋められている、など）。
 const MAX_CLAIMS: u32 = 1000;
@@ -36,6 +40,46 @@ pub fn save_view_in(paint_dir: &Path, png: &[u8], info: &ViewInfo) -> Result<Str
         &record,
     )?;
     Ok(id)
+}
+
+/// --view の記録（.paint/views/vp-XXXX.json）を読んで、座標の変換に要る原点と倍率を返す。絵（project.json と blob）は見ない。
+/// # Errors
+/// id が vp- と数字だけの形でないとき、記録が無いとき（`Error::NotFound`）、記録が壊れているとき（`Error::Internal`）。
+pub fn load_view_map(project_dir: &Path, id: &str) -> Result<ViewMap, Error> {
+    let name = format!("{id}.json");
+    // vp- と数字だけの名前でなければ、ファイルを探さずに断る（.paint の外を指す名前を通さない）。
+    if view_number(&name).is_none() {
+        return Err(Error::NotFound(format!(
+            "--view {id} は、view の id の形（vp-0003）ではありません。paint view が返す viewport_id を書いてください"
+        )));
+    }
+    let path = project_dir.join(".paint").join("views").join(&name);
+    let bytes = read_file_limited(&path, MAX_RECORD_BYTES).map_err(|error| match error {
+        Error::NotFound(_) => Error::NotFound(format!(
+            "view {id} の記録がありません。paint view で作った viewport_id を書いてください"
+        )),
+        Error::Conflict(message)
+        | Error::HashMismatch(message)
+        | Error::Internal(message)
+        | Error::InvalidInput(message) => Error::Internal(message),
+    })?;
+    let broken = || Error::Internal(format!("view {id} の記録が壊れています"));
+    let record: Value = serde_json::from_slice(&bytes).map_err(|_| broken())?;
+    let numbers = [
+        &record["origin"]["x"],
+        &record["origin"]["y"],
+        &record["scale_x"],
+        &record["scale_y"],
+    ]
+    .map(Value::as_f64);
+
+    match numbers {
+        [Some(x), Some(y), Some(scale_x), Some(scale_y)] => {
+            ViewMap::new((x, y), (scale_x, scale_y))
+        }
+        _ => None,
+    }
+    .ok_or_else(broken)
 }
 
 #[must_use]
@@ -208,7 +252,7 @@ fn ensure_png_remains(png_path: &Path) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{claim_png, save_view_in, view_json, view_number, write_view};
+    use super::{claim_png, load_view_map, save_view_in, view_json, view_number, write_view};
     use crate::test_dir::TestDir;
     use paint_usecase::error::Error;
     use paint_usecase::view::{ViewInfo, ViewRequest};
@@ -317,6 +361,38 @@ mod tests {
         assert_eq!(line["sampling"], "nearest");
         assert_eq!(line["project_revision"], 7);
         assert_eq!(line["blob"], "abc");
+    }
+
+    #[test]
+    fn 記録から原点と倍率を読んで座標を絵の座標に直せる() {
+        let dir = TestDir::new("views_load");
+        let paint_dir = dir.path().join(".paint");
+        fs::create_dir_all(&paint_dir).expect("作れる");
+        save_view_in(&paint_dir, b"PNG", &info()).expect("書ける");
+
+        let map = load_view_map(dir.path(), "vp-0001").expect("読める");
+
+        // 原点 (3,5)、倍率 (2,2)。
+        assert_eq!(map.point((6.0, 4.0)), (6.0, 7.0));
+    }
+
+    #[test]
+    fn 形の違う_id_と無い_id_は_not_found_で壊れた記録は_internal() {
+        let dir = TestDir::new("views_load_error");
+        let views = dir.path().join(".paint/views");
+        fs::create_dir_all(&views).expect("作れる");
+        fs::write(views.join("vp-0002.json"), "{}").expect("書ける");
+
+        for id in ["vp-x", "../vp-0001", "vp-0001", "vp-0003"] {
+            assert!(matches!(
+                load_view_map(dir.path(), id),
+                Err(Error::NotFound(_))
+            ));
+        }
+        assert!(matches!(
+            load_view_map(dir.path(), "vp-0002"),
+            Err(Error::Internal(_))
+        ));
     }
 
     #[test]

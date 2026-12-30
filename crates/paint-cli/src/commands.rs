@@ -8,7 +8,7 @@ use paint_infra::fs_io::{is_inside, read_file_limited, write_atomic};
 use paint_infra::fs_store::{FsReader, FsStore};
 use paint_infra::input_codec::InputCodec;
 use paint_infra::png_codec::PngCodec;
-use paint_infra::views::view_json;
+use paint_infra::views::{load_view_map, view_json};
 // decode メソッドを使うには、その trait を use で読み込んでおく必要がある。
 use paint_usecase::checkpoint::{
     CheckpointRequest, Planned, Saved, checkpoint, checkpoint_preview,
@@ -39,6 +39,7 @@ use paint_usecase::store::Project;
 // Stroke は頼み方の型、stroke は線を引く関数、stroke_preview は --dry-run 用の関数。
 use paint_usecase::stroke::{Stroke, stroke, stroke_preview};
 use paint_usecase::view::{ViewRequest, view};
+use paint_usecase::view_map::ViewMap;
 // Place は、貼る長方形（paint-usecase が再公開したもの）。
 use paint_usecase::{
     Bbox, Bounds, ColorError, Place, Point, Rgba, Sampling, format_color, parse_color,
@@ -341,6 +342,16 @@ pub fn parse_place(text: &str) -> Result<Place, String> {
 pub fn parse_sampling(text: &str) -> Result<Sampling, String> {
     Sampling::from_name(text)
         .ok_or_else(|| format!("lanczos か nearest を指定してください（受け取った値: {text}）"))
+}
+
+/// --view の値から、座標を絵の座標に直す変換を作る。付けなければ、何も変えない変換を返す。
+/// # Errors
+/// id が vp- と数字だけの形でない・記録が無い（3）、記録が壊れている（1）。
+pub fn view_map(view: Option<&str>) -> Result<ViewMap, Failure> {
+    match view {
+        Some(id) => Ok(load_view_map(Path::new("."), id)?),
+        None => Ok(ViewMap::identity()),
+    }
 }
 
 /// paint pick x,y: 画素 (x, y) の色を sRGB・線形・OKLab で標準出力に 1 行の JSON で出す。座標は 0 から数える。何も書かない。
