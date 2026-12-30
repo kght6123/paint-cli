@@ -220,8 +220,11 @@ fn interpolate(image: &Image, table: &[f32; 256], at: (f64, f64)) -> [f64; 4] {
     let (wx, wy) = (weights(at.0 - ix), weights(at.1 - iy));
 
     // (0..16) は 0 から 15 の範囲。fold(初めの値, |積み上げ, 要素| ...) は、要素を順に見て、積み上げた値を次へ渡す（diff.rs で説明済み）。ここでは 16 画素を順に見て、重みつきの和と、4 値ごとの最小・最大を積み上げる。積み上げは 3 つの配列の組で、最小は +∞、最大は -∞ から始める。
+    // let (a, b, c) = 式; は、3 つの値の組を 3 つの変数に分ける（2 つの組は説明済み）。fold の引数が長いので、rustfmt が 1 行に 1 つずつ並べた形。
     let (sum, low, high) = (0..16).fold(
+        // fold の初めの値。3 つの配列を並べた組で、和・最小・最大の順。[値; 4] は、同じ値を 4 つ並べた配列（説明済み）。f64::INFINITY は +∞、f64::NEG_INFINITY は -∞ を表す f64 の定数（gradient.rs で説明済み）。
         ([0.0_f64; 4], [f64::INFINITY; 4], [f64::NEG_INFINITY; 4]),
+        // |(sum, low, high), n| { ... } は、引数が 2 つのクロージャ。1 つ目の引数は積み上げの組で、引数の場所でそのまま 3 つの変数に分けて受け取る（組を分けるパターンは、for の変数の場所で説明済み）。この sum・low・high は、クロージャの中だけの変数。上の let の sum・low・high は、この式が終わってから作られるので、別のもの。
         |(sum, low, high), n| {
             // % は余り、/ は整数どうしの割り算（小数部は捨てる）。n を、列 i（0〜3）と行 j（0〜3）にする。i と j は、下で配列の番号に使うので usize になる。
             let (i, j) = (n % 4, n / 4);
@@ -233,15 +236,20 @@ fn interpolate(image: &Image, table: &[f32; 256], at: (f64, f64)) -> [f64; 4] {
             let color = premultiplied(pixel, table);
 
             // 3 つの配列の組が、クロージャの値（fold の次の積み上げ）。和、最小、最大の順。
+            // ( , , ) は、3 つの値を並べて組にする書き方。
             (
+                // [0, 1, 2, 3].map(|c| 式) は、番号 c ごとに式を計算して、4 つの配列にする（gradient.rs で説明済み）。c は配列の番号なので usize。sum[c] + weight * color[c] は、積み上げた和の c 番目に、重み × 色の c 番目を足す（* が先）。
                 [0, 1, 2, 3].map(|c| sum[c] + weight * color[c]),
+                // a.min(b) は、f64 の 2 つの値の小さいほう（fill.rs の min と同じ。整数にもある）。いまの最小と、この画素の値の小さいほうを、次の最小にする。
                 [0, 1, 2, 3].map(|c| low[c].min(color[c])),
+                // max は、min の反対で、大きいほう。
                 [0, 1, 2, 3].map(|c| high[c].max(color[c])),
             )
         },
     );
 
     // 和を、読んだ 16 画素の最小〜最大に収める。a = −0.5 の双三次は、くっきりした境目で行きすぎるため。
+    // sum[c].clamp(low[c], high[c]) は、sum[c] を low[c] 以上 high[c] 以下に収める（clamp は説明済み。ここは下限と上限が配列の c 番目）。; が無い最後の式なので、4 つの配列が、この関数の戻り値。
     [0, 1, 2, 3].map(|c| sum[c].clamp(low[c], high[c]))
 }
 
@@ -368,10 +376,12 @@ fn transform_of(source: (f64, f64), dest: (f64, f64), degrees: f64, flip: Flip) 
 #[cfg(test)]
 mod tests {
     // use super::{...} は、1 つ上（このファイルの本体）の名前を使う（説明済み）。
+    // { } の中に名前を並べると、まとめて取り込める。長いので、rustfmt が 1 行に 1 つずつ並べた形（説明済み）。足した interpolate・pixel_at・premultiplied・weights は、このファイルの本体の関数で、非公開（pub が無い）。子の mod tests からは、親の非公開の名前も使える。
     use super::{
         CloneError, Flip, check_clone, clone_image, interpolate, pixel_at, premultiplied, weights,
     };
     // ほかのファイルの名前は、crate::ファイル名::名前 で取り込む（説明済み）。linear_to_srgb と srgb_to_linear は、色の変換（color.rs）。patch_self は、整数の差だけずらして写す関数（patch.rs）で、clone の結果と比べる相手。region_mask は、多角形から範囲のマスクを作る関数（region.rs）。
+    // 足した linear_table は、0〜255 の線形の値の表（[f32; 256]）を作る関数（color.rs）。補間の関数に借りて渡す。
     use crate::color::{linear_table, linear_to_srgb, srgb_to_linear};
     use crate::image::Image;
     use crate::patch::patch_self;
@@ -645,31 +655,47 @@ mod tests {
     #[test]
     fn 二色の市松を斜めに回して写しても二色の間から外れた色が出ない() {
         // 4 画素の升目の市松模様。明るい色と濃い色の 2 色だけで、境目はくっきりしている。
+        // [R, G, B, A] の配列（説明済み）。整数に型を書いていないが、下の make のクロージャが [u8; 4] を返すので、u8 の配列に決まる。
         let light = [235, 235, 235, 255];
+        // light と同じ形。
         let dark = [30, 70, 150, 255];
+        // make にクロージャを渡す（説明済み）。|x, y| で、画素の位置を受け取る。
         let image = make(16, 16, |x, y| {
+            // x / 4 は整数の割り算（小数部は捨てる）なので、4 画素ごとに同じ値になる。x / 4 + y / 4 が偶数なら明るい升目、奇数なら濃い升目。% 2 == 0 は、2 で割った余りが 0（偶数）。( ) を付けるのは、% より先に + を計算するため。if ... else の値が、そのままクロージャの値になる（式。下の四十五度のテストでも出る）。light と dark は配列で、中身が Copy なので、使ったあとも下で使える。
             if (x / 4 + y / 4) % 2 == 0 {
                 light
             } else {
                 dark
             }
         });
+        // rect は、長方形の範囲を作る補助（上）。16×16 の画像の全体を範囲にする。
         let mask = rect(0.0, 0.0, 16.0, 16.0, 16, 16);
 
+        // 配列を 1 つずつ取り出す（説明済み）。-30.0 のような負の小数も書ける。angle は、回す度数（f64）。
         for angle in [30.0, 45.0, -30.0, 17.5, 123.0, 200.0] {
+            // 元 source と先 dest を同じ点 (8, 8)（画像の真ん中）にして、angle 度だけ回す。Flip::None は反転なし。
             let out = run(&image, &mask, (8.0, 8.0), (8.0, 8.0), angle, Flip::None);
+            // 二重の for で、全部の画素を見る。外が行 y、中が列 x（説明済み）。x と y は、pixel の引数の型から u32。
             for y in 0..16 {
                 for x in 0..16 {
+                    // pixel は上の補助。got は、画素 (x, y) の 4 バイトの配列。
                     let got = pixel(&out, x, y);
                     // 赤・緑・青のどれも、2 色の最小〜最大の中。透明度は 255 のまま。
+                    // 0..3 は 0・1・2（赤・緑・青の番号）。channel は、配列の番号に使うので usize になる。
                     for channel in 0..3 {
+                        // a.min(b) は、2 つの値の小さいほう。u8 どうしでも使える（f64 の min は説明済み）。light[channel] は、配列の channel 番目。
                         let low = light[channel].min(dark[channel]);
+                        // max は、大きいほう。
                         let high = light[channel].max(dark[channel]);
+                        // assert!(条件, メッセージ) は、条件が false のときに、メッセージを出して落ちる（assert_eq! のメッセージは説明済み）。
+                        // (low..=high) は、high を含む範囲（説明済み）。( ) で包むのは、範囲全体に .contains を付けるため。&got[channel] は、配列の channel 番目を借りる（contains は借りた値を受け取る）。
+                        // メッセージの {angle} {x} {y} は、同じ名前の変数を埋める。{got:?} は Debug の形（説明済み）。( ) と「度」はそのままの文字。
                         assert!(
                             (low..=high).contains(&got[channel]),
                             "{angle} 度 ({x}, {y}) {got:?}"
                         );
                     }
+                    // got[3] は透明度。assert_eq! の 3 つ目の引数が、落ちたときのメッセージ（説明済み）。
                     assert_eq!(got[3], 255, "{angle} 度 ({x}, {y}) {got:?}");
                 }
             }
@@ -679,34 +705,56 @@ mod tests {
     #[test]
     fn 半透明の画素を含む絵でも補間の結果は読んだ四かける四の最小と最大に入る() {
         // 透明度が 255・128・1・0 の繰り返しで、色も画素ごとに違う絵。
+        // patterned は上の補助。10×10 の画像。
         let image = patterned(10, 10);
+        // linear_table() は、8bit の値から線形の値を引く表（[f32; 256]）。下で借りて（&table）渡す。
         let table = linear_table();
+        // mut は、あとで書き換える印（説明済み）。整数に型を書いていないので i32。行きすぎた位置の数を数える。
         let mut overshoots = 0;
 
         // 縁の外にかかる位置（−0.8 や 9.5）も含めて、小数の位置を変えながら見る。
+        // 0..30 は 0 から 29。ny と nx は、型を書いていない整数なので i32。
         for ny in 0..30 {
             for nx in 0..30 {
+                // 組を作る。f64::from(nx) は、i32 を f64 にする、失敗しない変換（説明済み）。* が先に計算されるので、−0.8 から 0.37 ずつ進む（nx = 29 で約 9.9）。
                 let at = (-0.8 + f64::from(nx) * 0.37, -0.8 + f64::from(ny) * 0.37);
+                // 確かめる本体の関数。引数は、画像を借りる・表を借りる・位置の組。got は、f64 が 4 つの配列（収めたあとの値）。
                 let got = interpolate(&image, &table, at);
+                // ここから下の 2 行は、interpolate と同じ（組を分ける let と floor は説明済み）。ix・iy は左上の画素の番号、wx・wy は横と縦の重み。
                 let (ix, iy) = (at.0.floor(), at.1.floor());
                 let (wx, wy) = (weights(at.0 - ix), weights(at.1 - iy));
                 // 読んだ 16 画素の、R・G・B・A（premultiplied）ごとの最小と最大。収めない和も出す。
+                // mut は、下の for の中で書き換えるため。[値; 4] と f64::INFINITY は、interpolate と同じ。最小は +∞ から始める。
                 let mut low = [f64::INFINITY; 4];
+                // 最大は -∞ から始める。
                 let mut high = [f64::NEG_INFINITY; 4];
+                // 0.0 を 4 つ並べた配列。収める前の和。型は、下で f64 の値を足すので f64 に決まる。
                 let mut raw = [0.0; 4];
+                // 16 画素を 1 つずつ見る。interpolate の fold と同じ（0..16 は 0 から 15）。
                 for n in 0..16 {
+                    // interpolate と同じ。% は余り、/ は整数の割り算。i と j は、配列の番号に使うので usize。
                     let (i, j) = (n % 4, n / 4);
+                    // premultiplied(画素, 表) は、4 バイトの画素を線形・premultiplied の 4 値にする（上の関数）。引数が長いので、rustfmt が 1 行に 1 つずつ並べた形。
                     let color = premultiplied(
+                        // interpolate と同じ番号の出し方（as i64 は説明済み）。pixel_at は、画素の 4 バイトを借りて返す（縁の外は縁の画素）。
                         pixel_at(&image, ix as i64 + i as i64 - 1, iy as i64 + j as i64 - 1),
+                        // 表を借りて渡す。
                         &table,
                     );
+                    // c は 4 値の番号（R・G・B・A）。配列の番号に使うので usize。
                     for c in 0..4 {
+                        // 配列の要素に = で入れ直す（配列が let mut なので書ける）。いまの最小と color[c] の小さいほう。
                         low[c] = low[c].min(color[c]);
+                        // 大きいほう。
                         high[c] = high[c].max(color[c]);
+                        // += は、左の値に右を足して入れ直す（説明済み）。重み × 重み × 色を足す。interpolate の和と同じ計算で、clamp はしない。
                         raw[c] += wx[i] * wy[j] * color[c];
                     }
                 }
+                // もう一度、4 値ごとに確かめる。
                 for c in 0..4 {
+                    // assert!(条件, メッセージ, 引数...) は、条件が false のときに、メッセージを出して落ちる。条件は、最小以上 && 最大以下（&& は「かつ」）。
+                    // メッセージの {} は、後ろの引数を順に埋める（got[c]、low[c]、high[c] の順）。{at:?} と {c} は、同じ名前の変数を埋める。2 つの書き方は混ぜて書ける。
                     assert!(
                         got[c] >= low[c] && got[c] <= high[c],
                         "{at:?} チャンネル {c}: {} が {}〜{} の外",
@@ -714,7 +762,9 @@ mod tests {
                         low[c],
                         high[c]
                     );
+                    // || は「または」（説明済み）。収める前の和が、最小より小さいか最大より大きければ、行きすぎ。
                     if raw[c] < low[c] || raw[c] > high[c] {
+                        // 数を 1 つ増やす。
                         overshoots += 1;
                     }
                 }
@@ -722,27 +772,35 @@ mod tests {
         }
 
         // 収めない和が行きすぎる位置が、実際にあること（この試験が、収める処理を見ている印）。
+        // overshoots > 0 は、1 回でも数えていれば true。
         assert!(overshoots > 0);
     }
 
     #[test]
     fn 単調な移り変わりの上では収めても補間の値が変わらない() {
         // 横に 0・50・100・150・200・250 と明るくなる、不透明な灰色。
+        // 0_u8 は u8 の 0（説明済み）。6 つの u8 の配列。
         let grays = [0_u8, 50, 100, 150, 200, 250];
+        // |x, _| は、y を使わないクロージャ（説明済み）。赤・緑・青を同じ値にして灰色にし、4 つ目の 255 で不透明にする。
         let image = make(6, 3, |x, _| {
             [grays[x as usize], grays[x as usize], grays[x as usize], 255]
         });
+        // 8bit から線形への表（上のテストと同じ）。
         let table = linear_table();
 
         // 位置 (2.5, 1.0) は、画素 1〜4（50〜200）の間。重みは −1/16, 9/16, 9/16, −1/16。
+        // 組 (2.5, 1.0) を、そのまま引数に書く。
         let got = interpolate(&image, &table, (2.5, 1.0));
+        // 手計算の期待値。iter・zip・map・sum の形は、半画素ずれたテスト（上）と同じ（説明済み）。違いは、f64 で足すこと。srgb_to_linear は f32 を返すので、f64::from で f64 にしてから重みを掛ける。重みの -0.0625_f64 は、f64 の負の数。sum::<f64>() は、f64 で全部足す。
         let expected = [50_u8, 100, 150, 200]
             .iter()
             .zip([-0.0625_f64, 0.5625, 0.5625, -0.0625])
             .map(|(&gray, weight)| weight * f64::from(srgb_to_linear(gray)))
             .sum::<f64>();
 
+        // 小数は丸め誤差が出るので、== ではなく、差の絶対値（abs は説明済み）が 1e-9 より小さいかで比べる。got[0] は赤の値（不透明なので、線形の色そのもの）。メッセージの {got:?} と {expected} は、同じ名前の変数を埋める。
         assert!((got[0] - expected).abs() < 1e-9, "{got:?} {expected}");
+        // got[3] は透明度。不透明の画素だけなので、f64 の 1.0 とぴったり等しい。
         assert_eq!(got[3], 1.0);
     }
 
