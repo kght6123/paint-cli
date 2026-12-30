@@ -20,6 +20,7 @@ use paint_usecase::Rgba;
 // CheckpointRequest は、checkpoint のユースケースへ渡す頼み方の型。
 use paint_usecase::checkpoint::CheckpointRequest;
 // CloneRequest は、clone のユースケースへ渡す頼み方の型。
+// use は、他のファイルの名前を使えるようにする（説明済み）。
 use paint_usecase::clone::CloneRequest;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
@@ -42,6 +43,7 @@ use paint_web::guard::parse_allow_host;
 use paint_web::server::Config;
 // Place は、貼る長方形（--place を読んだ結果の型）。
 // { } の中に Shape を足した。paint-cli は paint-domain に直接つながらないので、usecase が再公開した名前を使う。
+// Flip は、裏返しの向きの enum（paint-usecase から）。clap 用の FlipArg から、これに直す。
 use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Flip, Place, Sampling, Shape};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
@@ -68,6 +70,7 @@ enum Command {
     // Checkpoint は、いまの状態を新しい id（cp-0001 の形）で残す。引数は CheckpointArgs にまとめる。
     Checkpoint(CheckpointArgs),
     // Clone は、範囲に、絵の別の場所を回したり裏返したりして写す。--region r1 --source x,y --dest x,y [--rotate 度] [--flip horizontal|vertical]。
+    // Clone(CloneArgs) は、値を 1 つ持つ形（Gradient と同じ）。形の名前の Clone は、derive(Clone) の機能の Clone とは別のもの。
     Clone(CloneArgs),
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
@@ -200,27 +203,39 @@ struct StrokeArgs {
 
 // clone の引数。--source と --dest と --rotate の確かめ（有限・-360〜360・画像と重なる）は、ユースケースがする（終了コード2）。-1,2 のように - で始まる値も受け取る。
 #[derive(Args)]
+// #[derive(Args)]（上の行）は、struct の項目を、サブコマンドの引数として読めるようにする（説明済み）。項目は名前順に並べる。
 struct CloneArgs {
+    // long は --dest の形で受け取る。allow_hyphen_values = true は、-1,2 のように - で始まる値も受け取る。value_parser = 関数 は、文字を自作の関数（parse_xy）で読む（説明済み）。
+    // paint_usecase::Point は、(f64, f64) の組。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
     dest: paint_usecase::Point,
+    // bool の引数は、付ければ true（値は取らない）。
     #[arg(long)]
     dry_run: bool,
+    // Option は、付けなければ None（説明済み）。
     #[arg(long)]
     expected_revision: Option<u64>,
     // 付けなければ裏返さない。
+    // value_enum は、列挙（FlipArg）の形の名前から値を選ぶ。default_value_t が無く、Option なので、付けなければ None（反転しない）。
+    // Option<FlipArg> は、FlipArg があるか無いか。
     #[arg(long, value_enum)]
     flip: Option<FlipArg>,
+    // String は、持ち主のある文字（範囲の id）。
     #[arg(long)]
     region: String,
     // 画面で見て時計回りが正の度数。付けなければ 0。
+    // default_value_t = 0.0 は、付けなかったときの既定値（説明済み）。-30 のような負の値も受け取る。
+    // f64 は小数。
     #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
     rotate: f64,
+    // dest と同じ。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
     source: paint_usecase::Point,
 }
 
 // clone の --flip の値。none は付けられない（付けないことで表す）。
 #[derive(Clone, Copy, ValueEnum)]
+// ShapeArg と同じ（説明済み）。clap 用の型で、Flip（usecase の型）に直すのは、下の run_clone。形は 2 つだけ（none は付けられない）。
 enum FlipArg {
     Horizontal,
     Vertical,
@@ -365,6 +380,7 @@ fn run() -> Result<(), Failure> {
             // run の長さを抑えるため、checkpoint の分岐は run_checkpoint に分けた。
             Command::Apply(args) => run_apply(args),
             Command::Checkpoint(args) => run_checkpoint(args),
+            // Clone の腕を足した。match は全部の形を書かないとコンパイルできない（説明済み）。分岐は run_clone に分けた。
             Command::Clone(args) => run_clone(args),
             Command::Export { out } => commands::run_export(&out),
             // 取り出した値から Fill を作って渡す。dry_run は、Fill には入れず、run_fill の別の引数にする。
@@ -530,13 +546,20 @@ fn run_rollback(args: RollbackArgs) -> Result<(), Failure> {
 }
 
 // clone の引数を、ユースケースの頼み方（CloneRequest）にして呼ぶ。dry_run は、別の引数にする。
+// run_gradient と同じ形（説明済み）。
 fn run_clone(args: CloneArgs) -> Result<(), Failure> {
+    // 最後の式なので、その戻り値がそのまま返る（説明済み）。commands:: は、commands モジュールの中。
     commands::run_clone(
+        // CloneRequest { ... } の値を作って、借りて（&）渡す。
         &CloneRequest {
+            // args の項目を、頼み方に移す。
             dest: args.dest,
             expected_revision: args.expected_revision,
+            // clap 用の Option<FlipArg> を、usecase の Flip に直す。match で、None と Some の形を全部書く。
             flip: match args.flip {
+                // 付けなければ（None）、裏返さない。Flip::None は Flip の形で、Option の None とは別のもの。
                 None => Flip::None,
+                // Some(FlipArg::Horizontal) は、Some の中の形まで、一度に書くパターン。
                 Some(FlipArg::Horizontal) => Flip::Horizontal,
                 Some(FlipArg::Vertical) => Flip::Vertical,
             },
@@ -544,6 +567,7 @@ fn run_clone(args: CloneArgs) -> Result<(), Failure> {
             rotate: args.rotate,
             source: args.source,
         },
+        // dry_run は頼み方に入れず、別の引数で渡す（説明済み）。
         args.dry_run,
     )
 }

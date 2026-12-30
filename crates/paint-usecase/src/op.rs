@@ -1,6 +1,7 @@
 // この部品は、操作を 1 つ受け取って、単独のコマンドと同じユースケースを呼ぶ。apply だけの別の計算は作らない。
 // use は他のモジュールの名前を使えるようにする。crate:: は、このクレートの一番上からの場所。
 use crate::checkpoint::{CheckpointRequest, checkpoint, planned};
+// { } で 2 つまとめて使う（説明済み）。CloneRequest は clone の頼み方の型、clone_region は clone を実行する関数。
 use crate::clone::{CloneRequest, clone_region};
 use crate::error::Error;
 use crate::export::verified_image;
@@ -13,6 +14,7 @@ use crate::rollback::{RollbackRequest, rollback};
 use crate::store::{ImageRef, ProjectReader, Store};
 // Stroke は頼み方の型、stroke はその関数（fill と同じ組）。
 use crate::stroke::{Stroke, stroke};
+// Flip は、裏返しの向きの enum。
 use paint_domain::clone::Flip;
 use paint_domain::fill::Rgba;
 // Shape は、gradient の色の位置の決め方。
@@ -30,6 +32,8 @@ pub enum Op {
         name: Option<String>,
     },
     // rotate と flip は apply の入力では省ける（省くと 0 と none）。ログの行には常に書く。
+    // Clone { ... } は、Op の 1 つの形（名前つきの値を持つ）。LogLine::Clone から、image と seq を除いた項目。形は名前順に並べる。
+    // dest は写す先、source は元の点（どちらも Point）、rotate は度（f64）、flip は裏返しの向き。
     Clone {
         dest: Point,
         flip: Flip,
@@ -87,6 +91,7 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Checkpoint { .. } => "checkpoint",
+            // { .. } は、中の値を見ない書き方（説明済み）。
             Self::Clone { .. } => "clone",
             Self::Fill { .. } => "fill",
             // 新しい形の腕。{ .. } は中のフィールドを見ない（説明済み）。
@@ -114,12 +119,14 @@ pub fn run_op(
     match op {
         // as_deref は Option<String> を Option<&str> にする（中身を借りるだけ）。clone は持ち主のある複製。
         Op::Checkpoint { id, name } => run_checkpoint(store, id.as_deref(), name.clone()),
+        // Clone の形の中身を、名前のまま変数に取り出す。match が借りているので、dest などは参照（&）。
         Op::Clone {
             dest,
             flip,
             region,
             rotate,
             source,
+            // 頼み方を作って呼ぶ部分は run_clone に分ける（Fill・Gradient と同じ形）。(*source, *dest) は、2 つの点を組（タプル）にして 1 つの引数にする。* は、借りた値の中身を取り出す（Point・f64・Flip は Copy）。region は借りたまま渡す。
         } => run_clone(store, region, (*source, *dest), *rotate, *flip),
         // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_fill に分けた（gradient と同じ形）。*color は、借りている値（&Rgba）の中身を取り出す。
         Op::Fill { color, region } => run_fill(store, *color, region),
@@ -231,22 +238,31 @@ fn run_stroke(
 }
 
 // clone の頼み方を作って実行する。版の確かめは apply の入口で済ませるので、expected_revision は None。points は (source, dest)。
+// 引数の型は run_fill と同じ作り（説明済み）。
 fn run_clone(
+    // run_fill と同じ（説明済み）。
     store: &mut (impl Store + ProjectReader),
     region: &str,
+    // (Point, Point) は、点 2 つの組の型。.0 が source、.1 が dest。2 つの点を、1 つの引数にまとめて受け取る。
     points: (Point, Point),
+    // 度。Copy の小数なので、借りずに値で受け取る。
     rotate: f64,
+    // Flip も Copy なので、値で受け取る。
     flip: Flip,
 ) -> Result<(Bounds, Option<String>), Error> {
+    // CloneRequest { ... } で、頼み方の値を作る（run_fill と同じ）。flip と rotate は、変数と同じ名前なので、名前だけの省略形（説明済み）。
     let request = CloneRequest {
+        // points.1 は、組の 2 つ目（dest）。組の中身は .0、.1 の番号で取り出す。
         dest: points.1,
         expected_revision: None,
         flip,
         region: region.to_string(),
         rotate,
+        // points.0 は、組の 1 つ目（source）。
         source: points.0,
     };
 
+    // run_fill と同じ（? で Err なら抜け、.preview.bbox を取り出す）。clone は id を採番しないので、2 つ目は None。
     Ok((clone_region(store, &request)?.preview.bbox, None))
 }
 
@@ -398,6 +414,7 @@ pub(crate) fn load_image(
 pub(crate) mod tests {
     use super::{Op, run_op};
     use crate::checkpoint::{CheckpointRequest, checkpoint};
+    // テストで、clone の頼み方の型と、ユースケースを直接呼ぶ関数を使う。
     use crate::clone::{CloneRequest, clone_region};
     use crate::error::Error;
     use crate::fill::{Fill, fill};
@@ -410,6 +427,7 @@ pub(crate) mod tests {
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     // テストで、コマンドと同じ頼み方を直接作って比べる。
     use crate::stroke::{Stroke, stroke};
+    // テストで使う Flip。
     use paint_domain::clone::Flip;
     // テストで Shape::Radial を使う。
     use paint_domain::gradient::Shape;
@@ -539,9 +557,12 @@ pub(crate) mod tests {
     }
 
     // 範囲 r1 の窓へ、(3, 1) の点を (2, 1) の点に重ねて、左右に裏返してから時計回りに 90 度回して写す clone（範囲 r1 を先に足しておく）。
+    // pub(crate) は、同じクレートの中だけに見せる（説明済み）。apply と replay のテストが使う。
     pub(crate) fn clone_op() -> Op {
+        // 最後の式なので、; を付けずに Op を返す（gradient_op と同じ）。
         Op::Clone {
             dest: (2.0, 1.0),
+            // Flip::Horizontal は、enum の形を :: で指す書き方。
             flip: Flip::Horizontal,
             region: "r1".to_string(),
             rotate: 90.0,
@@ -753,6 +774,7 @@ pub(crate) mod tests {
     fn clone_の操作は_コマンドと同じ結果になり名前は_clone() {
         let mut by_op = stored();
         let mut by_command = stored();
+        // コマンド（ユースケース）と同じ頼み方。clone_op と同じ値。
         let request = CloneRequest {
             dest: (2.0, 1.0),
             expected_revision: None,
@@ -762,13 +784,19 @@ pub(crate) mod tests {
             source: (3.0, 1.0),
         };
 
+        // 範囲 r1 を足す。clone の前に、範囲が要る。expect は、Err ならテストを失敗させる（説明済み）。
         run_op(&mut by_op, &region_op(Some("r1"))).expect("実行できる");
+        // 戻り値の組 (bbox, id) を 2 つの変数に分ける（stroke と同じ）。
         let (bbox, id) = run_op(&mut by_op, &clone_op()).expect("実行できる");
         run_op(&mut by_command, &region_op(Some("r1"))).expect("実行できる");
+        // コマンドと同じ道（ユースケース）を直接呼ぶ。戻り値は使わない。
         clone_region(&mut by_command, &request).expect("写せる");
 
+        // 保存先どうしの比べ（説明済み）。
         assert_eq!(by_op, by_command);
+        // clone は id を採番しないので None。
         assert_eq!(id, None);
+        // 組どうしを比べる。窓（4×3）の大きさ。
         assert_eq!((bbox.width, bbox.height), (4, 3));
         assert_eq!(clone_op().name(), "clone");
     }

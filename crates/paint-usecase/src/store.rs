@@ -1,4 +1,5 @@
 use crate::error::Error;
+// Flip は、裏返しの向きの enum（paint-domain の clone.rs にある）。LogLine::Clone の項目の型に使う。
 use paint_domain::clone::Flip;
 use paint_domain::fill::Rgba;
 // Shape は、gradient の色の位置の決め方（Linear か Radial の列挙）。ログに残す。use は他のファイルの名前を使えるようにする（説明済み）。
@@ -40,13 +41,20 @@ pub enum LogLine {
         seq: u64,
     },
     // clone の操作。範囲 region に、source の点が dest の点に重なるように写して、できた画像が image。rotate（度）と flip は常に書く。あとで apply がリプレイできる形。
+    // Clone { ... } は enum の 1 つの形で、名前つきの値を持つ（Fill・Gradient と同じ）。形の名前の Clone は、derive(Clone) の機能の Clone とは別のもの（LogLine::Clone と書けば形）。
+    // 足したので、LogLine を match する所には、腕を足さないとコンパイルできない。
     Clone {
+        // Point は (f64, f64) の組。dest は、写す先の点（source の点がここに重なる）。
         dest: Point,
+        // Flip は、裏返しの向き（none・horizontal・vertical のどれか）。
         flip: Flip,
+        // image・region・seq は Fill と同じ（説明済み）。
         image: ImageRef,
         region: String,
+        // f64 は小数。rotate は、回す角度（度）。
         rotate: f64,
         seq: u64,
+        // source は、写す元の点。
         source: Point,
     },
     // gradient の操作。範囲 region を、colors を start から end まで並べた色で塗って、できた画像が image。shape は色の位置の決め方（常に書く）。あとで apply がリプレイできる形。

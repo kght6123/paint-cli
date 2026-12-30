@@ -1,5 +1,6 @@
 // apply が受け取る NDJSON（1 行が 1 つの JSON）を読んで、usecase の Op にする。JSON を読むのは infra の役目。
 use paint_usecase::apply::{ApplyError, NumberedOp};
+// parse_flip は、"none"・"horizontal"・"vertical" の文字を Flip にする関数。知らない名前は None。
 use paint_usecase::clone::parse_flip;
 use paint_usecase::error::Error;
 // parse_shape は、"linear" か "radial" の文字を Shape にする関数。知らない名前は None。
@@ -66,6 +67,7 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
     // as_str は String を &str にする。文字の match は、最後に残りを受ける名前（other）が要る。
     match name.as_str() {
         "checkpoint" => checkpoint_op(fields),
+        // clone の腕を足した（gradient と同じ。"文字" => 式 は、文字が合うときに式を実行する）。
         "clone" => clone_op(fields),
         "fill" => fill_op(fields),
         // gradient の腕を足した。"文字" => 式 は、文字が合うときに式を実行する。
@@ -89,21 +91,30 @@ fn checkpoint_op(fields: &Fields) -> Result<Op, String> {
     })
 }
 
+// gradient_op と同じ形。失敗は、人が読む文（String）。
 fn clone_op(fields: &Fields) -> Result<Op, String> {
+    // known は、知らない項目があれば Err にして、借りた fields を返す（説明済み）。ここに無い名前（image や seq など）の行は断る。
     let fields = known(
         fields,
         &["type", "op", "region", "source", "dest", "rotate", "flip"],
     )?;
     // flip は省ける（省くと none）。rotate も省ける（省くと 0）。
+    // optional_text は、無いか null なら None、文字なら Some(文字)。unwrap_or_else(|| 値) は、None のときだけクロージャを呼んで既定の値にする（説明済み）。
     let flip = optional_text(fields, "flip")?.unwrap_or_else(|| "none".to_string());
 
+    // Ok(Op::Clone { ... }) は、成功の値として、Op の clone の形を返す。項目は名前順に並べる。
     Ok(Op::Clone {
+        // xy は、[x, y] の項目を点（組）にする。? は、Err ならここで抜ける。
         dest: xy(fields, "dest")?,
+        // &flip は、String を &str として借りる。parse_flip は Option<Flip>。ok_or_else は、None を Err(文) にする（クロージャは None のときだけ呼ばれる）。
         flip: parse_flip(&flip).ok_or_else(|| {
             format!("flip は none か horizontal か vertical にしてください: {flip}")
         })?,
+        // text は、文字の項目を取り出す（説明済み）。
         region: text(fields, "region")?,
+        // optional_number は、下の関数。無いか null なら None。unwrap_or(0.0) は、None のときの代わりの値（Option の中身が数なので、クロージャは要らない）。
         rotate: optional_number(fields, "rotate")?.unwrap_or(0.0),
+        // dest と同じ。
         source: xy(fields, "source")?,
     })
 }
@@ -291,10 +302,15 @@ fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, String> 
 }
 
 // 無いか null は None。数でない値は断る。
+// optional_text と同じ形で、数（f64）を読む。Result<Option<f64>, String> は、失敗（文）か、成功（数が「ある」か「無い」か）。
 fn optional_number(fields: &Fields, name: &str) -> Result<Option<f64>, String> {
+    // get は Option<&Value>（説明済み）。形ごとに分ける。
     match fields.get(name) {
+        // | は「どちらでも」。無いか null は、省いたことにする（説明済み）。
         None | Some(Value::Null) => Ok(None),
+        // Value::Number(found) は、JSON の数。found.as_f64() は、小数として読めれば Some(f64)。JSON の整数 1 も 1.0 になる。
         Some(Value::Number(found)) => Ok(found.as_f64()),
+        // _ は何でも合う。文字・配列などは Err（optional_bool と同じ）。{name} は、変数の値を埋める。
         Some(_) => Err(format!("{name} は数にしてください")),
     }
 }
@@ -363,6 +379,7 @@ mod tests {
     use paint_usecase::op::Op;
     use paint_usecase::store::{ImageRef, LogLine, Region};
     // Shape を足した（gradient のテストで使う）。
+    // テストで使う Flip を足した。
     use paint_usecase::{Flip, Place, Rgba, Shape};
 
     const RED: Rgba = [255, 0, 16, 128];
@@ -446,9 +463,12 @@ mod tests {
     }
 
     // clone の行と、それと同じ意味の操作の組。
+    // stroke_pair と同じ形（説明済み）。組 ( , ) で、ログの行と、同じ意味の操作を返す。
     fn clone_pair() -> (LogLine, Op) {
         (
+            // ログの行。image と seq を持つ。image("a") は、ImageRef を作るテストの補助（説明済み）。
             LogLine::Clone {
+                // 点は (x, y) の組。負の数も書ける。
                 dest: (2.5, -1.0),
                 flip: Flip::Vertical,
                 image: image("a"),
@@ -457,6 +477,7 @@ mod tests {
                 seq: 10,
                 source: (0.5, 4.0),
             },
+            // 同じ意味の操作。image と seq は持たない（ログに書くときだけ付く）。
             Op::Clone {
                 dest: (2.5, -1.0),
                 flip: Flip::Vertical,
@@ -550,6 +571,7 @@ mod tests {
             .chain(paint_pairs())
             // chain は、並びをつなぐ。[x] は 1 つだけの配列。
             // gradient_pair を足した。[a, b] は 2 つの要素の配列で、chain に渡せる。
+            // clone_pair も足した（chain は説明済み）。
             .chain([stroke_pair(), gradient_pair(), clone_pair()])
         {
             let mut value = log_line_json(&line);
@@ -607,8 +629,11 @@ mod tests {
     }
 
     #[test]
+    // rotate と flip を省いた行と、null にした行は、同じ操作として読めるか。
     fn clone_の_rotate_と_flip_は省ける_省くと_0_と_none() {
+        // r#"..."# は、中に " を書ける文字列（説明済み）。rotate と flip を省いた行。
         let text = r#"{"op":"clone","region":"r1","source":[1,2],"dest":[3.5,4]}"#;
+        // 読んだあとに期待する操作。省いたので、rotate は 0.0、flip は Flip::None。
         let expected = Op::Clone {
             dest: (3.5, 4.0),
             flip: Flip::None,
@@ -616,11 +641,15 @@ mod tests {
             rotate: 0.0,
             source: (1.0, 2.0),
         };
+        // rotate と flip を null にした行。null も、省いたのと同じ。
         let nulls = r#"{"op":"clone","region":"r1","source":[1,2],"dest":[3.5,4],"rotate":null,"flip":null}"#;
 
+        // 2 つの行を、1 つずつ取り出す。
         for line in [text, nulls] {
+            // parse_ops は、バイト列（as_bytes）から操作の並びを読む（説明済み）。expect(line) は、失敗したときに行の文字を出す。
             let parsed = parse_ops(line.as_bytes()).expect(line);
 
+            // parsed[0] は 1 つ目の NumberedOp。.op は操作。最後の "{line}" は、失敗したとき出す文（変数を埋める）。
             assert_eq!(parsed[0].op, expected, "{line}");
         }
     }

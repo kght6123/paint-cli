@@ -7,6 +7,7 @@ pub mod apply;
 pub mod browse;
 pub mod checkpoint;
 // clone は clone コマンドのユースケース（範囲に、絵の別の場所を回したり裏返したりして写して、新しい画像にする）。
+// pub mod 名前; は、同じ名前のファイル（clone.rs）を、このクレートの部品として公開する（説明済み）。
 pub mod clone;
 pub mod codec;
 // diff は diff コマンドのユースケース（2 つのチェックポイントを比べて、読むだけで、見比べる画像を記録する）。
@@ -46,6 +47,7 @@ pub mod watch;
 // pub use は、別のクレートの名前を、ここから使えるように出し直す（再公開）。
 // paint-infra は paint-domain に直接つながらない（依存の向きの決まり）ので、画像の型は usecase を通して使う。
 // clone の裏返しの向きも、同じ理由でここから出す。
+// pub use は、他のクレートの名前の再公開（説明済み）。Flip は、裏返しの向き（none・horizontal・vertical）の enum。
 pub use paint_domain::clone::Flip;
 // fill の色の型と、色の文字の読み書きも、同じ理由でここから出す。
 pub use paint_domain::fill::{ColorError, Rgba, format_color, parse_color};
