@@ -1,11 +1,13 @@
 // use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
 // :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
 // 曲線の誤りの型と、点の数の上限（メッセージに入れる）。
+// { } の中の MAX_SEGMENTS は、割った直線の数の上限の定数。メッセージの文に埋め込むために取り込む。
 use paint_domain::curve::{CurveError, MAX_POINTS, MAX_SEGMENTS};
 use paint_domain::image::ImageError;
 // メッセージに上限の値を入れるので、定数も取り込む。
 use paint_domain::region::{MAX_COORD, MAX_FEATHER, RegionError};
 // 線の誤りの型と、太さの上限（メッセージに入れる）。
+// MAX_WIDTH_COUNT は、太さの個数の上限の定数。MAX_WIDTH と同じく、メッセージの文に埋め込むために取り込む。
 use paint_domain::stroke::{MAX_WIDTH, MAX_WIDTH_COUNT, StrokeError};
 use paint_domain::view::ViewError;
 use std::fmt;
@@ -144,6 +146,8 @@ impl From<CurveError> for Error {
             CurveError::TooFewPoints => Self::InvalidInput("点が足りません".to_string()),
             CurveError::TooManyPoints => Self::InvalidInput(format!("点は {MAX_POINTS} 個まで")),
             // 割った直線の数の上限。点を作る前に数えて断る。
+            // format!("... {MAX_SEGMENTS} ...") は、定数 MAX_SEGMENTS の値を文に埋め込む（上の {MAX_COORD} と同じ）。文が長いので、format!( のあとで改行して、文を次の行に書く（rustfmt の形）。
+            // 腕の終わりの )), は、format!( を閉じる ) と、Self::InvalidInput( を閉じる ) と、腕の区切りの , 。
             CurveError::TooManySegments => Self::InvalidInput(format!(
                 "曲線を割った直線が {MAX_SEGMENTS} 本を超えます（点の間を近づけるか、点を減らしてください）"
             )),
@@ -167,6 +171,7 @@ impl From<StrokeError> for Error {
             // Region(inner) は、中の RegionError を inner に取り出す。Self::from(inner) は、上の From<RegionError> を呼ぶ（region と同じ文になる）。
             StrokeError::Region(inner) => Self::from(inner),
             StrokeError::TooHeavy => Self::InvalidInput("線の計算が大きすぎます".to_string()),
+            // 右が長い腕は { } で包む（上の InvalidPoints と同じ）。format!("--width は {MAX_WIDTH_COUNT} 個まで") は、定数の値を文に埋め込む。
             StrokeError::TooManyWidths => {
                 Self::InvalidInput(format!("--width は {MAX_WIDTH_COUNT} 個まで"))
             }

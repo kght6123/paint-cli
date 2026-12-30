@@ -4,6 +4,7 @@
 // use 道::{A, B}; は、同じ場所から複数の名前を取り込む（gradient.rs で説明済み）。次の 2 行の use も同じ形。LinearPaint は、(線形の赤・緑・青, 透明度) の組の別名。composite_linear は、画素ごとに「重ねる色（あれば）」を返す関数を渡して、画像に重ねる関数（どちらも fill.rs）。Mask と Bounds は region.rs の型で、被覆率マスクと、値のある画素の範囲。
 use crate::fill::{LinearPaint, composite_linear};
 use crate::image::{Image, ImageError};
+// MAX_COORD は、region.rs の座標の上限（f64。gradient.rs でも使っている）。
 use crate::region::{Bounds, MAX_COORD, Mask};
 
 // 回転は 90 度の倍数かを見る許し幅（90 で割った値の差）。これ以内なら、sin と cos を正確な 0・1・−1 にする。
@@ -117,6 +118,8 @@ pub fn check_clone(
         return Err(CloneError::NotFinite);
     }
     // 座標の絶対値が MAX_COORD（region add と同じ上限）を超えたら断る。rotate は対象外。
+    // any(|value| 条件) は、1 つでも条件が true なら true（curve.rs で説明済み）。4 つの座標を借りて 1 つずつ見て、abs() の絶対値が上限を超えたものが 1 つでもあれば入る。gradient.rs の check_gradient と同じ形。
+    // 超えたら、Err(..) を return して、ここで関数を終える（説明済み）。rotate は配列に入れていないので、この上限は掛からない。
     if [source.0, source.1, dest.0, dest.1]
         .iter()
         .any(|value| value.abs() > MAX_COORD)
@@ -360,6 +363,7 @@ mod tests {
     use crate::color::{linear_to_srgb, srgb_to_linear};
     use crate::image::Image;
     use crate::patch::patch_self;
+    // MAX_COORD を足して取り込む。上限ちょうどと、上限を超える値を作るのに使う。
     use crate::region::{Bounds, MAX_COORD, Mask, region_mask};
 
     // 幅 w・高さ h の画像。画素 (x, y) の色は f が決める。
@@ -864,19 +868,25 @@ mod tests {
 
     #[test]
     fn source_と_dest_の座標が上限ちょうどなら通り上限を超えると誤りになる() {
+        // Some(Bounds { 項目: 値, ... }) は、範囲がある（Some）ことを表し、中の Bounds は struct の値を項目の名前つきで作る（region.rs で説明済み）。ここは左上 (0, 0)、幅 2・高さ 2 の窓。項目は名前の順に並べる（rustfmt の決まり）。
         let window = Some(Bounds {
             height: 2,
             width: 2,
             x: 0,
             y: 0,
         });
+        // 長い名前 MAX_COORD を、短い変数 max に入れる（f64 のコピー）。
         let max = MAX_COORD;
+        // クロージャを変数 check に入れる（説明済み）。source と dest の型は、中の check_clone の引数から決まるので、書かなくてよい。window は外の変数で、クロージャが何度も使う（Option<Bounds> は Copy）。(4, 4) は画像の幅と高さ、0.0 は rotate、Flip::None は裏返さない。
         let check = |source, dest| check_clone(window, (4, 4), source, dest, 0.0, Flip::None);
 
         // 上限ちょうど（負も）は通る。元の側へ移した四角が画像に重なるよう、差は 1 にしてある。
+        // check(...) は、クロージャを関数と同じ形で呼ぶ（説明済み）。(max, -max) は (x, y) の点で、-max は max の符号を反転した値。-max + 1.0 は、(-max) に 1.0 を足す。成功は Ok(()) で、値の無い成功（説明済み）と比べる。
         assert_eq!(check((max, -max), (max - 1.0, -max + 1.0)), Ok(()));
+        // source と dest が同じ点（差が 0）でも、上限ちょうどなら通る。
         assert_eq!(check((-max, max), (-max, max)), Ok(()));
         // source と dest の x と y、それぞれが上限を超えたら、OutOfRange（移した四角は画像に重なるが、座標だけで断る）。
+        // 組の配列を、source と dest の 2 つの変数に分けて 1 つずつ取り出す（view.rs のテストで説明済み）。4 つの組は、source の x・source の y・dest の x・dest の y のそれぞれが、上限を 1 だけ超える場合。
         for (source, dest) in [
             ((max + 1.0, 0.0), (max, 0.0)),
             ((0.0, -max - 1.0), (0.0, -max)),
@@ -884,6 +894,7 @@ mod tests {
             ((0.0, -max), (0.0, -max - 1.0)),
         ] {
             assert_eq!(
+                // assert_eq! の 3 つ目の引数は、落ちたときに出す文。{source:?} は、変数を Debug の形で埋める（説明済み）。どの組で落ちたか分かる。
                 check(source, dest),
                 Err(CloneError::OutOfRange),
                 "{source:?} {dest:?}"

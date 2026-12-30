@@ -8,6 +8,7 @@ use crate::fill::{LinearPaint, Rgba, composite_linear};
 use crate::image::{Image, ImageError};
 // pick.rs の OKLab の行列を使う。逆の行列は、ここで作る。
 use crate::pick::{TO_LMS, TO_OKLAB, dot, linear_to_oklab};
+// MAX_COORD は、region.rs の座標の上限（f64）。座標の絶対値が上限を超えるかを見るのに使う。
 use crate::region::{MAX_COORD, Mask, Point};
 
 // 色の数の下限と上限（--colors は 2〜16 色）。
@@ -30,6 +31,7 @@ pub enum GradientError {
     BadColorCount,
     Image(ImageError),
     NotFinite,
+    // OutOfRange は、座標の絶対値が上限を超えたことを表す形（値は持たない）。形は名前の順に並べる（curve.rs と同じ）。
     OutOfRange,
     SamePoints,
 }
@@ -174,6 +176,8 @@ pub fn check_gradient(colors: &[Rgba], start: Point, end: Point) -> Result<(), G
         return Err(GradientError::NotFinite);
     }
     // 座標の絶対値が MAX_COORD（region add と同じ上限）を超えたら断る。
+    // any(|v| 条件) は、1 つでも条件が true なら true（curve.rs で説明済み。all は「全部」、any は「どれか 1 つ」）。v は借りた f64 で、abs() は絶対値（curve.rs で説明済み）。
+    // 絶対値を上限と比べるので、正の側も負の側も 1 回の比べで見られる。超えていたら、Err(..) を return してここで抜ける（説明済み）。
     if [start.0, start.1, end.0, end.1]
         .iter()
         .any(|v| v.abs() > MAX_COORD)
@@ -305,6 +309,7 @@ mod tests {
     use crate::color::linear_table;
     use crate::fill::{Rgba, fill_image};
     use crate::image::Image;
+    // MAX_COORD を足して取り込む（本体の use と同じ名前）。上限ちょうどと、上限を超える値を作るのに使う。
     use crate::region::{MAX_COORD, Mask, Point, region_mask};
 
     // const で名前をつけた色。Rgba は赤・緑・青・透明度の 4 バイトの配列。
@@ -682,12 +687,16 @@ mod tests {
 
     #[test]
     fn start_と_end_の座標が上限ちょうどなら通り上限を超えると誤りになる() {
+        // RED と BLUE は、上の const の色（4 バイトの配列）。2 色を並べた配列で、色の数の下限 2 を満たす。
         let colors = [RED, BLUE];
+        // 長い名前 MAX_COORD を、短い変数 max に入れる（f64 のコピー）。
         let max = MAX_COORD;
 
         // 上限ちょうど（負も）は通る。
+        // &colors は、配列を借りて渡す（引数は &[Rgba]）。(-max, max) は、x が負の上限、y が正の上限の点（- は前に付けると符号を反転）。Ok(()) は、値の無い成功（説明済み）。
         assert_eq!(check_gradient(&colors, (-max, max), (max, -max)), Ok(()));
         // start と end の x と y、それぞれが上限を超えたら、OutOfRange。
+        // for (start, end) in [ ... ] は、組の配列を 1 つずつ取り出し、組を start と end の 2 つの変数に分ける（view.rs のテストで説明済み）。4 つの組は、start の x・start の y・end の x・end の y のそれぞれが、上限を 1 だけ超える場合。
         for (start, end) in [
             ((max + 1.0, 0.0), (0.0, 1.0)),
             ((0.0, -max - 1.0), (0.0, 1.0)),
@@ -695,6 +704,7 @@ mod tests {
             ((0.0, 0.0), (1.0, -max - 1.0)),
         ] {
             assert_eq!(
+                // assert_eq! の 3 つ目の引数 "{start:?} {end:?}" は、落ちたときに出す文。{start:?} は、変数を Debug の形で埋める（説明済み）。どの組で落ちたか分かる。
                 check_gradient(&colors, start, end),
                 Err(GradientError::OutOfRange),
                 "{start:?} {end:?}"

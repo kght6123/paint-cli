@@ -11,6 +11,7 @@ use std::iter::once;
 pub const MAX_WIDTH: f64 = 1000.0;
 
 // 太さを書ける個数の上限。
+// pub const と usize は curve.rs の MAX_POINTS と同じ。個数の上限なので、整数の型 usize にしている。
 pub const MAX_WIDTH_COUNT: usize = 1000;
 
 // 直線ごとに調べる四角の画素数の合計の上限（2^28）。
@@ -91,7 +92,9 @@ fn radii_of(points: &[Point], widths: &[f64]) -> Result<Vec<f64>, StrokeError> {
         return Err(StrokeError::InvalidPoints);
     }
     // 太さの個数が上限を超えたら断る。
+    // len() は並びの長さ（usize）。usize の MAX_WIDTH_COUNT と、そのまま > で比べられる（curve.rs の as f64 のような変換は要らない）。下の太さの中身の確認より前に、個数だけで断る。
     if widths.len() > MAX_WIDTH_COUNT {
+        // Err(..) を return して、ここで関数を終える（説明済み）。
         return Err(StrokeError::TooManyWidths);
     }
     // 空と全部 0 は合計が 0。NaN は範囲に入らない。1 つの点に書ける太さは 1 個だけ。
@@ -270,6 +273,7 @@ fn coverage(piece: &Piece, cx: f64, cy: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    // { } の中に名前をまとめて取り込む（説明済み）。MAX_WIDTH_COUNT は、上限ちょうどの個数のテストで使う。
     use super::{MAX_WIDTH, MAX_WIDTH_COUNT, StrokeError, stroke_mask};
     use crate::curve::curve_points;
     use crate::region::{Mask, RegionError};
@@ -592,12 +596,16 @@ mod tests {
 
     #[test]
     fn 太さが千個なら通り千一個なら誤りになる() {
+        // ( , ) の組を 2 つ並べた配列で、2 点の線。
         let line = [(1.0, 1.0), (9.0, 9.0)];
         // vec![値; 個数] で、同じ太さを並べる。
         let ok = vec![1.0; MAX_WIDTH_COUNT];
+        // 個数の場所には、MAX_WIDTH_COUNT + 1 のように式も書ける。1.0 は f64 なので、Vec<f64> になる。
         let over = vec![1.0; MAX_WIDTH_COUNT + 1];
 
+        // &line と &ok は借りて渡す（配列と Vec が、&[Point] と &[f64] として渡せる）。0.0 は feather、20, 20 は画像の幅と高さ。is_ok() は、Result が Ok のとき true、Err なら false。
         assert!(stroke_mask(&line, &ok, 0.0, 20, 20).is_ok());
+        // assert_eq!(左, 右) の 2 つの引数を、1 行に 1 つずつ書いた形（Err(..) と比べる形は curve.rs と同じ）。
         assert_eq!(
             stroke_mask(&line, &over, 0.0, 20, 20),
             Err(StrokeError::TooManyWidths)
