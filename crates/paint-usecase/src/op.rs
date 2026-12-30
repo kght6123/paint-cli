@@ -159,13 +159,19 @@ pub fn run_op(
 
 // Fill はコマンドの頼み方そのもの。版の確かめは apply の入口で済ませるので、expected_revision は None。
 fn run_fill(
+    // &mut (impl Store + ProjectReader) は、run_op と同じ（書き換える借り方で、2 つの約束を満たす型）。
     store: &mut (impl Store + ProjectReader),
+    // Rgba は Copy の色。呼ぶ側が * で取り出した値を、借りずに受け取る。
     color: Rgba,
+    // &str は、文字列を借りた参照。呼ぶ側の &String（region）は、そのまま &str として渡せる。
     region: &str,
+    // 戻り値の型は run_op と同じ。(範囲, 採番した id か None) の組を Result で返す。
 ) -> Result<(Bounds, Option<String>), Error> {
+    // Fill { 項目: 値, ... } で、頼み方の値を作る。color, は color: color の省略（説明済み）。
     let request = Fill {
         color,
         expected_revision: None,
+        // to_string は、借りた文字から持ち主のある String を作る（Fill の region は String）。
         region: region.to_string(),
     };
 
