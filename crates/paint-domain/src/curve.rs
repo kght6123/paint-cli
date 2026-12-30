@@ -603,6 +603,7 @@ mod tests {
     }
 
     // v より 1 つ小さい f64。2×端 − 隣 が丸められて、端の点と同じになる点を作る。
+    // to_bits() は、f64 を内部の 64 ビットの並び（u64）にする。正の f64 は、ビットの並びの大きさと数の大きさが同じ順なので、1 を引いてから f64::from_bits（ビットの並びから f64 を作る関数。型に付いた関数を :: で呼ぶ形）に戻すと、1 つ小さい f64 になる。v が 0.0 だと、引き算で 0 より下になり止まる（パニック）ので、v は正の数だけ。
     fn below(v: f64) -> f64 {
         f64::from_bits(v.to_bits() - 1)
     }
@@ -610,6 +611,7 @@ mod tests {
     #[test]
     fn 制御点が決まらない点は端の点のままで_nan_を出さない() {
         // 折り返した点が端と同じ（l_in が 0）、同じ点が 3 つ、の例。どれも scale が 0 になり、制御点は mid のまま。
+        // (1.0, 0.0) は f64 の組（Point）。組は Copy なので、p を何度渡しても使える。assert_eq! は、2 つの値が等しいか（説明済み）で、組どうしも比べられる。
         let p = (1.0, 0.0);
         assert_eq!(handle(p, p, (5.0, 5.0)), p);
         assert_eq!(handle(p, p, p), p);
@@ -619,16 +621,19 @@ mod tests {
     #[test]
     fn 折り返した点が端と同じになる点列でも点は全部有限() {
         // 端の点の 1 つ下の点が隣にあると、折り返した点が端の点に丸められる。向きと軸を変えて並べる。
+        // cases は、点の Vec の配列（vec! は説明済み）。点の数が違っても、Vec なので 1 つの配列に入る。
         let cases = [
             vec![(1.0, 0.0), (below(1.0), 0.0), (5.0, 5.0)],
             vec![(5.0, 5.0), (below(1.0), 0.0), (1.0, 0.0)],
             vec![(2.0, 3.0), (below(2.0), 3.0), (9.0, -4.0), (30.0, 8.0)],
             vec![(0.0, 4.0), (0.0, below(4.0)), (7.0, 1.0)],
         ];
+        // for は、配列を持ち主ごと受け取り、Vec を 1 つずつ取り出す。points は、その Vec。
         for points in cases {
             let open = curve_points(&points).expect("通る");
             let closed = closed_curve_points(&points).expect("通る");
             // 開いた曲線も輪も、全部の点の x と y が有限。
+            // a.into_iter().chain(b) は、a の要素の後に b の要素をつなぐ並び（記号の表の once(x).chain(y) と同じ形）。for の (x, y) は、点の組を分けて受け取る。is_finite() は、NaN と ±∞ でないとき true（説明済み）。&& は「かつ」。"{points:?}" は、失敗したときに出す文（説明済み）。
             for (x, y) in open.into_iter().chain(closed) {
                 assert!(x.is_finite() && y.is_finite(), "{points:?}");
             }
