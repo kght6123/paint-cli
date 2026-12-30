@@ -1,5 +1,7 @@
 use crate::error::Error;
 use paint_domain::fill::Rgba;
+// Shape は、gradient の色の位置の決め方（Linear か Radial の列挙）。ログに残す。use は他のファイルの名前を使えるようにする（説明済み）。
+use paint_domain::gradient::Shape;
 // Place は、外部の画像を貼る長方形。ログに残す。
 use paint_domain::patch::Place;
 use paint_domain::region::Point;
@@ -35,6 +37,24 @@ pub enum LogLine {
         image: ImageRef,
         region: String,
         seq: u64,
+    },
+    // gradient の操作。範囲 region を、colors を start から end まで並べた色で塗って、できた画像が image。shape は色の位置の決め方（常に書く）。あとで apply がリプレイできる形。
+    // Gradient { ... } は enum の 1 つの形で、名前つきの値を持つ（Fill と同じ）。足したら、LogLine を match する所に腕を足さないとコンパイルできない。
+    Gradient {
+        // Vec<Rgba> は、色の並び（2〜16 個）。
+        colors: Vec<Rgba>,
+        // Point は (f64, f64) の組。end は終わりの座標。
+        end: Point,
+        // できた画像の参照。
+        image: ImageRef,
+        // 塗った範囲の id。
+        region: String,
+        // ログの通し番号。
+        seq: u64,
+        // 色の位置の決め方。
+        shape: Shape,
+        // 始まりの座標。
+        start: Point,
     },
     // Header は先頭の行（形式の版・アプリの版・入力画像のハッシュ）。Init は init の操作で、通し番号 seq を持つ。
     // u64 は 64 ビットの符号なしの整数。

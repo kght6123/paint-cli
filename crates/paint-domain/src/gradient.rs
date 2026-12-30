@@ -138,22 +138,9 @@ pub fn gradient_image(
     start: Point,
     end: Point,
 ) -> Result<Image, GradientError> {
-    // ! は「でない」。MIN_COLORS..=MAX_COLORS は、2 から 16 までの範囲（..= は終わりを含む。説明済み）。contains(&値) は、範囲に値が入るか。colors.len() は並びの長さ。範囲の外なら、次の行で抜ける。
-    if !(MIN_COLORS..=MAX_COLORS).contains(&colors.len()) {
-        // return 値 は、その場で関数を抜けて値を返す（説明済み）。ここは失敗の Err(形)。
-        return Err(GradientError::BadColorCount);
-    }
-    // [a, b, c, d] は 4 つの座標の配列。iter().all(|v| 条件) は、全部が条件を満たすか（説明済み）。v は借りた f64 で、is_finite() は NaN でも ±inf でもない数なら true。前の ! で、1 つでも有限でなければ入る。
-    if ![start.0, start.1, end.0, end.1]
-        .iter()
-        .all(|v| v.is_finite())
-    {
-        return Err(GradientError::NotFinite);
-    }
-    // 組どうしの == は、項目ごとに比べる（x も y も同じなら true）。
-    if start == end {
-        return Err(GradientError::SamePoints);
-    }
+    // 引数の確かめは check_gradient に分けた（paint gradient の --dry-run も同じ確かめを使う）。
+    // check_gradient は成功のとき Ok(()) を返す。() は「中身が無い」値。let () = は、その () を受けて捨てる書き方で、? は Err ならここで関数を抜けて返す（説明済み）。
+    let () = check_gradient(colors, start, end)?;
     // 左の型 Vec<Stop> が、collect の集め先を決める（説明済み）。|color| は借りた Rgba で、*color で値を取り出す。Stop::new で、1 色ずつ OKLab の値にする。
     let stops: Vec<Stop> = colors.iter().map(|color| Stop::new(*color)).collect();
     // Axis::new は、上の関連関数。
@@ -166,6 +153,32 @@ pub fn gradient_image(
         Some(color_at(&stops, axis.position(x, y), table))
     })
     .map_err(GradientError::Image)
+}
+
+/// 色の数・座標・向きの確かめ。`gradient_image` が最初にする確かめと同じで、画像を作らずに、頼み方の誤りだけを返す。
+/// # Errors
+/// 色の数が 2〜16 の外のとき、`start` か `end` の座標が有限の数でないとき、`start` と `end` が同じ点のとき。
+// pub は外のファイルからも呼べる印。Result<(), E> は、成功のときに返す値が () （何も無い）の Result。確かめるだけで、返す値が無いときに使う。
+pub fn check_gradient(colors: &[Rgba], start: Point, end: Point) -> Result<(), GradientError> {
+    // ! は「でない」。MIN_COLORS..=MAX_COLORS は、2 から 16 までの範囲（..= は終わりを含む）。contains(&値) は、範囲に値が入るか。範囲の外なら、次の行で抜ける。
+    if !(MIN_COLORS..=MAX_COLORS).contains(&colors.len()) {
+        // return 値 は、その場で関数を抜けて値を返す。ここは失敗の Err(形)。
+        return Err(GradientError::BadColorCount);
+    }
+    // 4 つの座標の配列を作り、iter().all(|v| 条件) で全部が有限か見る。v は借りた f64 で、is_finite() は NaN でも ±inf でもない数なら true。前の ! で、1 つでも有限でなければ入る。
+    if ![start.0, start.1, end.0, end.1]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(GradientError::NotFinite);
+    }
+    // 組どうしの == は、項目ごとに比べる（x も y も同じなら true）。
+    if start == end {
+        return Err(GradientError::SamePoints);
+    }
+
+    // Ok(()) は、成功で、中身は () 。最後の式なので、; を付けずに返す。
+    Ok(())
 }
 
 // 3×3 の行列の逆行列（余因子を行列式で割る）。行列式が 0 の行列は渡さない（OKLab の行列は、0 ではない）。

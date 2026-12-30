@@ -183,7 +183,8 @@ mod tests {
     };
     use crate::error::Error;
     // { } の中の名前を並べて、まとめて使えるようにする。stroke_op を足した。
-    use crate::op::tests::{MemoryStore, RED, all_ops, stored, stroke_op};
+    // gradient_op と region_op を足した。
+    use crate::op::tests::{MemoryStore, RED, all_ops, gradient_op, region_op, stored, stroke_op};
     use crate::op::{Op, run_op};
     use crate::staging::Staging;
     use crate::store::{LogLine, Project, ProjectReader, Store};
@@ -325,6 +326,27 @@ mod tests {
         assert_eq!(together, one_by_one);
         // steps[1] は 2 番目の結果（番号は 0 から）。name は操作の名前。
         assert_eq!(applied.steps[1].name, "stroke");
+    }
+
+    // 範囲を足してから、gradient を 2 回続けて塗る。
+    #[test]
+    fn gradient_もまとめて実行した結果は_1つずつ実行した結果と同じになる() {
+        // vec![ ... ] で Op の並びを作る。Some("r1") は、範囲の id を指定する（Option の「ある」）。
+        let ops = vec![region_op(Some("r1")), gradient_op(), gradient_op()];
+        let mut together = stored();
+        let mut one_by_one = stored();
+
+        // ops.clone() は並びの複製（あとで ops をもう一度使うため）。apply は、まとめて実行する。
+        let applied = apply(&mut together, &request(ops.clone())).expect("実行できる");
+        // for op in &ops は、並びを借りて 1 つずつ取り出す。1 つずつ run_op で実行する。
+        for op in &ops {
+            run_op(&mut one_by_one, op).expect("実行できる");
+        }
+
+        // まとめて実行しても、1 つずつ実行しても、保存先の中身は同じ。
+        assert_eq!(together, one_by_one);
+        // steps[2] は 3 つ目の操作（番号は 0 から数える）。その名前は gradient。
+        assert_eq!(applied.steps[2].name, "gradient");
     }
 
     #[test]

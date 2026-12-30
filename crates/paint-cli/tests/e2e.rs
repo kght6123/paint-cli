@@ -664,6 +664,309 @@ const BAD_STROKE_ARGS: [(&[&str], &str); 21] = [
     ),
 ];
 
+// 画像（40×20）の全体を覆う範囲。
+// const は、変わらない値。&str は借りた文字（コードに書いた文字）。"x,y x,y ..." の形で、--polygon に渡す。
+const WHOLE: &str = "0,0 40,0 40,20 0,20";
+
+// 画像の中に収まる、ぼかし付き（σ 1 → 半径 3）の範囲。
+const BOX: &str = "10,5 30,5 30,15 10,15";
+
+// 赤から青へ、左端の画素の中心（0.5, 10）から右端の画素の中心（39.5, 10）まで塗る引数。範囲 r1 は足してある前提。
+// [&str; 9] は、文字 9 個の配列（個数は型の一部）。paint にそのまま渡す引数の並び。
+const RED_TO_BLUE: [&str; 9] = [
+    "gradient",
+    "--region",
+    "r1",
+    "--colors",
+    "#ff0000 #0000ff",
+    "--start",
+    "0.5,10",
+    "--end",
+    "39.5,10",
+];
+
+// gradient の引数の誤り。(引数, 期待する error.kind)。範囲 r1 は、40×20 の画像に足してある前提。
+// BAD_STROKE_ARGS と同じ形（上で説明済み）。(引数の並び, error.kind) の組が 20 個。usage は clap が断る誤り、invalid_input などは、読めたあとにユースケースが断る誤り。
+const BAD_GRADIENT_ARGS: [(&[&str], &str); 20] = [
+    // 最初の 10 個は、clap が引数として断る（usage、終了コード 2）。
+    // --region が無い。
+    (
+        &[
+            "gradient",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0",
+            "--end",
+            "1,0",
+        ],
+        "usage",
+    ),
+    // --colors が無い。
+    (
+        &[
+            "gradient", "--region", "r1", "--start", "0,0", "--end", "1,0",
+        ],
+        "usage",
+    ),
+    // --start が無い。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--end",
+            "1,0",
+        ],
+        "usage",
+    ),
+    // --end が無い。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0",
+        ],
+        "usage",
+    ),
+    // 色の 1 つが名前（#rrggbb の形でない）。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 blue",
+            "--start",
+            "0,0",
+            "--end",
+            "1,0",
+        ],
+        "usage",
+    ),
+    // 色に # が無い。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "ff0000 0000ff",
+            "--start",
+            "0,0",
+            "--end",
+            "1,0",
+        ],
+        "usage",
+    ),
+    // start が数でない（x,y）。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "x,y",
+            "--end",
+            "1,0",
+        ],
+        "usage",
+    ),
+    // start が 3 つの数（[x, y] でない）。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0,0",
+            "--end",
+            "1,0",
+        ],
+        "usage",
+    ),
+    // shape が知らない名前（conic）。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0",
+            "--end",
+            "1,0",
+            "--shape",
+            "conic",
+        ],
+        "usage",
+    ),
+    // shape の大文字小文字が違う（Linear）。名前は小文字だけ。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0",
+            "--end",
+            "1,0",
+            "--shape",
+            "Linear",
+        ],
+        "usage",
+    ),
+    // ここから下は、引数としては読めて、ユースケースが断る（invalid_input）。色が 1 色。
+    (
+        &[
+            "gradient", "--region", "r1", "--colors", "#ff0000", "--start", "0,0", "--end", "1,0",
+        ],
+        "invalid_input",
+    ),
+    // 色が 0 色。
+    (
+        &[
+            "gradient", "--region", "r1", "--colors", "", "--start", "0,0", "--end", "1,0",
+        ],
+        "invalid_input",
+    ),
+    // 色が 17 色。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#000000 #000001 #000002 #000003 #000004 #000005 #000006 #000007 #000008 #000009 #00000a #00000b #00000c #00000d #00000e #00000f #000010",
+            "--start",
+            "0,0",
+            "--end",
+            "1,0",
+        ],
+        "invalid_input",
+    ),
+    // start と end が同じ。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "5,5",
+            "--end",
+            "5,5",
+        ],
+        "invalid_input",
+    ),
+    // 同じ点を、違う書き方で。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "5,5",
+            "--end",
+            "5.0,5e0",
+        ],
+        "invalid_input",
+    ),
+    // start が NaN。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "NaN,0",
+            "--end",
+            "1,0",
+        ],
+        "invalid_input",
+    ),
+    // end が無限大。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0",
+            "--end",
+            "0,inf",
+        ],
+        "invalid_input",
+    ),
+    // end が -inf。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0",
+            "--end",
+            "-inf,0",
+        ],
+        "invalid_input",
+    ),
+    // 範囲が無い。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r9",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0",
+            "--end",
+            "1,0",
+        ],
+        "not_found",
+    ),
+    // 版が違う。
+    (
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,0",
+            "--end",
+            "1,0",
+            "--expected-revision",
+            "99",
+        ],
+        "conflict",
+    ),
+];
+
 // apply のテストで使う操作。すべての op を 1 回以上使う。SOURCE は、貼る外部の画像の blob の名前に置きかえる。
 // r##"..."## は、中の " や # をそのまま書ける文字列。
 const APPLY_OPS: &str = r##"{"op":"region_add","region":{"id":"r1","polygon":[[0.5,0.5],[3.5,0.5],[3.5,2.5],[0.5,2.5]],"feather":0.5}}
@@ -6469,4 +6772,783 @@ fn ログの_region_add_に_smooth_があると終了コード2で止まり何�
         assert_eq!(error_json(&output)["error"]["line"], 3, "{smooth}");
         assert!(!empty.file(".paint").exists(), "{smooth}");
     }
+}
+
+// ここから gradient の E2E。
+
+// 40×20 の画像に、全体を覆う範囲 r1 を足す。
+// &Workdir は、テスト用の作業フォルダを借りる。
+fn init_with_whole(dir: &Workdir) {
+    // 40×20 の画像を init する（init_back は上の補助の関数）。
+    init_back(dir);
+    // ran は、成功するはずのコマンドを動かす補助。&[...] は、引数の配列を借りて渡す。--feather 0 は、ぼかし無し。
+    ran(
+        dir,
+        &["region", "add", "--polygon", WHOLE, "--feather", "0"],
+    );
+}
+
+// 40×20 の画像に、ぼかし付きの範囲 r1 を足す。
+fn init_with_box(dir: &Workdir) {
+    init_back(dir);
+    // 引数が短いので、1 行に収まる（cargo fmt の整え方）。--feather 1 は、ぼかしの σ が 1。
+    ran(dir, &["region", "add", "--polygon", BOX, "--feather", "1"]);
+}
+
+#[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。fill と同じ項目に、色・形・始まり・終わりを足す。shape を省くと linear。
+// #[test] は、テストの関数の印。名前は日本語（決まり）。
+fn gradient_は範囲を塗って_json_を1行だけ出す() {
+    // Workdir::new は、空の一時フォルダを作る（Drop で片付ける）。label は、フォルダの名前に入る。
+    let dir = Workdir::new("gradient_ok");
+    init_with_whole(&dir);
+
+    // dir.paint は、本物の paint をこのフォルダで動かして、終了コードと出力を集める。&RED_TO_BLUE は、配列を借りて渡す。
+    let output = dir.paint(&RED_TO_BLUE);
+
+    // status.code() は Option<i32>。Some(0) は終了コード 0（成功）。
+    assert_eq!(output.status.code(), Some(0));
+    // 標準エラーは空。
+    assert!(output.stderr.is_empty());
+    // from_utf8_lossy は、バイト列を文字にする。lines().count() は行の数。1 行だけ。
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    // stdout_json は、標準出力の 1 行を JSON の値（Value）にする補助。
+    let line = stdout_json(&output);
+    // line["名前"] は、JSON の項目を取り出す（無ければ null）。文字や真偽値と、そのまま == で比べられる。
+    assert_eq!(line["command"], "gradient");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["region_id"], "r1");
+    // 配列は、serde_json::json! で期待する値を書いて比べる。色は #rrggbbaa の小文字 8 桁で出る。
+    assert_eq!(
+        line["colors"],
+        serde_json::json!(["#ff0000ff", "#0000ffff"])
+    );
+    // shape を省いたので linear。
+    assert_eq!(line["shape"], "linear");
+    // 座標は小数で出る（10 は 10.0）。
+    assert_eq!(line["start"], serde_json::json!([0.5, 10.0]));
+    assert_eq!(line["end"], serde_json::json!([39.5, 10.0]));
+    // init が 1、region add が 2、gradient で 3。
+    assert_eq!(line["project_revision"], 3);
+    // 全体を覆う範囲（ぼかし無し）の bbox は、画像の全体。
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 0, "y": 0, "w": 40, "h": 20})
+    );
+    assert_eq!(line["tiles"], 1);
+    // as_str() は、文字なら Some(&str)。map(str::len) で長さにして、64 文字（BLAKE3 の 16 進）と比べる。
+    assert_eq!(line["blob"].as_str().map(str::len), Some(64));
+}
+
+#[test]
+// 新しい画像は新しい blob に書かれ、元の blob は残る。ログには gradient の行（範囲・色・形・始まり・終わり・結果の blob）が増え、範囲は変わらない。
+fn gradient_は新しい_blob_とログと_project_json_を書く() {
+    let dir = Workdir::new("gradient_files");
+    init_with_whole(&dir);
+    // read_json は、フォルダの中のファイルを JSON として読む補助。塗る前の project.json と blob の名前を控える。
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    // 引数の配列をその場で書く。3 色、radial。--end の -4.5 のように - で始まる値も、値として受け取る。
+    let output = dir.paint(&[
+        "gradient",
+        "--region",
+        "r1",
+        "--colors",
+        "#ff0000 #00ff0080 #0000ff",
+        "--start",
+        "2,3",
+        "--end",
+        "20,-4.5",
+        "--shape",
+        "radial",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    // blob_name は、標準出力の JSON から、blob の名前（String）を取り出す補助。
+    let blob = blob_name(&output);
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["project_revision"], 3);
+    assert_eq!(project["last_seq"], 3);
+    // blob.as_str() は、String を &str として借りる。JSON の文字と比べるため。
+    assert_eq!(project["image"]["blob"], blob.as_str());
+    // assert_ne! は、等しくないことを確かめる（画像の blob は新しくなる）。
+    assert_ne!(project["image"]["blob"], before["image"]["blob"]);
+    // 範囲の一覧は変わらない。
+    assert_eq!(project["regions"], before["regions"]);
+    let blobs_after = blob_names(&dir);
+    // blob は 1 つ増える。元の blob は消えずに残る（all(|name| 条件) は、全部が条件を満たすか）。
+    assert_eq!(blobs_after.len(), blobs_before.len() + 1);
+    assert!(blobs_before.iter().all(|name| blobs_after.contains(name)));
+    // log_lines は、ログを 1 行ずつ JSON にして、配列で返す補助。
+    let lines = log_lines(&dir);
+    // ログは、ヘッダ・init・region_add・gradient の 4 行。
+    assert_eq!(lines.len(), 4);
+    // lines[3] は 4 行目（番号は 0 から）。gradient の行。
+    assert_eq!(lines[3]["type"], "op");
+    assert_eq!(lines[3]["seq"], 3);
+    assert_eq!(lines[3]["op"], "gradient");
+    assert_eq!(lines[3]["region"], "r1");
+    assert_eq!(
+        lines[3]["colors"],
+        serde_json::json!(["#ff0000ff", "#00ff0080", "#0000ffff"])
+    );
+    assert_eq!(lines[3]["shape"], "radial");
+    assert_eq!(lines[3]["start"], serde_json::json!([2.0, 3.0]));
+    assert_eq!(lines[3]["end"], serde_json::json!([20.0, -4.5]));
+    // ログの image は、project.json の image と同じ。
+    assert_eq!(lines[3]["image"], project["image"]);
+}
+
+#[test]
+// 両端の画素の中心では、指定した色がそのまま出る。3 色のとき、真ん中の色の位置の画素は、その色そのもの。間は混ざる。
+fn gradient_の両端の色は指定どおりで_間の色は混ざる() {
+    let dir = Workdir::new("gradient_ends");
+    init_with_whole(&dir);
+
+    // 戻り値（JSON）は使わない。ran は、失敗したらテストを落とす。
+    ran(&dir, &RED_TO_BLUE);
+    // exported_pixels は、export して、書き出された PNG の画素（R・G・B・A の並び）を返す補助。
+    let pixels = exported_pixels(&dir);
+
+    // 0..20 は 0 から 19 までの範囲（終わりを含まない）。全部の行の両端を見る。
+    for y in 0..20 {
+        // pixel_at(画素の並び, 幅, x, y) は、画素 (x, y) の 4 バイトを借りる。配列 [u8; 4] と比べられる。
+        assert_eq!(pixel_at(&pixels, 40, 0, y), [255, 0, 0, 255], "左端 {y}");
+        assert_eq!(pixel_at(&pixels, 40, 39, y), [0, 0, 255, 255], "右端 {y}");
+    }
+    let middle = pixel_at(&pixels, 40, 20, 10);
+    // assert!(条件, 文) は、条件が false なら落ちる。&& は「かつ」。赤と青の値が、0 と 255 の間にある（混ざっている）。{middle:?} は、デバッグの形で埋める。
+    assert!(middle[0] > 0 && middle[0] < 255, "{middle:?}");
+    assert!(middle[2] > 0 && middle[2] < 255, "{middle:?}");
+
+    // 3 色。x = 19 の画素の中心（19.5）が、0.5 から 38.5 の真ん中に当たる。
+    let three = Workdir::new("gradient_three");
+    init_with_whole(&three);
+    ran(
+        &three,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #00ff00 #0000ff",
+            "--start",
+            "0.5,0",
+            "--end",
+            "38.5,0",
+        ],
+    );
+    // 同じ名前 pixels を、let で作り直す（前の pixels は、これ以降は使わない）。
+    let pixels = exported_pixels(&three);
+    assert_eq!(pixel_at(&pixels, 40, 0, 7), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 40, 19, 7), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 40, 38, 7), [0, 0, 255, 255]);
+    // end の先は、最後の色のまま。
+    assert_eq!(pixel_at(&pixels, 40, 39, 7), [0, 0, 255, 255]);
+}
+
+#[test]
+// 色の位置は start → end の向きで決まる。縦の向きなら、同じ行は同じ色になる。start の手前は最初の色。
+fn gradient_の_linear_は向きに沿って変わり手前と先は端の色() {
+    let dir = Workdir::new("gradient_linear");
+    init_with_whole(&dir);
+
+    // 縦の向き（y = 5 から y = 15）に、赤から青へ。
+    ran(
+        &dir,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "0,5",
+            "--end",
+            "0,15",
+        ],
+    );
+    let pixels = exported_pixels(&dir);
+
+    // 配列を 1 つずつ取り出す。左端・途中・右端の 3 つの列を見る。
+    for x in [0, 17, 39] {
+        // start（y = 5）の手前の行は最初の色、end（y = 15）の先の行は最後の色。
+        assert_eq!(pixel_at(&pixels, 40, x, 3), [255, 0, 0, 255], "手前 {x}");
+        assert_eq!(pixel_at(&pixels, 40, x, 17), [0, 0, 255, 255], "先 {x}");
+        // 同じ行は、どの列でも同じ色（x の値で色が変わらない）。
+        assert_eq!(pixel_at(&pixels, 40, x, 10), pixel_at(&pixels, 40, 0, 10));
+    }
+    // 真ん中の行は、どちらの端の色でもない（混ざっている）。
+    assert_ne!(pixel_at(&pixels, 40, 0, 10), [255, 0, 0, 255]);
+    assert_ne!(pixel_at(&pixels, 40, 0, 10), [0, 0, 255, 255]);
+}
+
+#[test]
+// radial は start を中心、end までの距離を半径とする円。中心の画素は最初の色、半径の外は最後の色、同じ距離の画素は同じ色。
+fn gradient_の_radial_は中心から半径までで変わり外は最後の色() {
+    let dir = Workdir::new("gradient_radial");
+    init_with_whole(&dir);
+
+    // ran が返す JSON の値を、line で受け取る（shape の確かめに使う）。
+    let line = ran(
+        &dir,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff",
+            "--start",
+            "19.5,9.5",
+            "--end",
+            "29.5,9.5",
+            "--shape",
+            "radial",
+        ],
+    );
+    let pixels = exported_pixels(&dir);
+
+    assert_eq!(line["shape"], "radial");
+    // 中心の画素の中心が start。
+    assert_eq!(pixel_at(&pixels, 40, 19, 9), [255, 0, 0, 255]);
+    // 半径 10 の外（四隅）は最後の色。
+    // 組の配列を、(x, y) の 2 つの変数に分けて 1 つずつ取り出す。
+    for (x, y) in [(0, 0), (39, 0), (0, 19), (39, 19), (29, 9)] {
+        assert_eq!(pixel_at(&pixels, 40, x, y), [0, 0, 255, 255], "({x}, {y})");
+    }
+    // 中心から同じ距離（5）の 4 つの画素は、同じ色で、中心とも外とも違う。
+    // ring は、その 1 つ目（右）の画素。残りの 3 つ（左・上・下）を、これと比べる。
+    let ring = pixel_at(&pixels, 40, 24, 9);
+    for (x, y) in [(14, 9), (19, 4), (19, 14)] {
+        assert_eq!(pixel_at(&pixels, 40, x, y), ring, "({x}, {y})");
+    }
+    assert_ne!(ring, [255, 0, 0, 255]);
+    assert_ne!(ring, [0, 0, 255, 255]);
+}
+
+#[test]
+// 色が全部同じなら、どの形でも、ぼかし付きの範囲でも、半透明でも、fill と同じ blob（バイトまで同じ絵）になる。
+fn gradient_は全部同じ色なら_fill_と同じ絵になる() {
+    // 組の配列を (shape, color) に分けて 1 つずつ取り出す。形と色（不透明・半透明・透明）の組み合わせを試す。
+    for (shape, color) in [
+        ("linear", "#10c85a"),
+        ("radial", "#10c85a"),
+        ("linear", "#10c85a80"),
+        ("radial", "#10c85a80"),
+        ("linear", "#10c85a00"),
+    ] {
+        // フォルダの名前が組ごとに重ならないよう、format! で形と色を入れる。&format!(...) は、作った文字を借りて渡す。
+        let by_gradient = Workdir::new(&format!("gradient_same_g_{shape}_{color}"));
+        let by_fill = Workdir::new(&format!("gradient_same_f_{shape}_{color}"));
+        init_with_box(&by_gradient);
+        init_with_box(&by_fill);
+        // 同じ色を 3 つ、空白でつなぐ。
+        let colors = format!("{color} {color} {color}");
+
+        // 引数の配列に、変数（&colors、shape）も入れる。&colors は String を &str として借りる。
+        let painted = by_gradient.paint(&[
+            "gradient", "--region", "r1", "--colors", &colors, "--start", "11,7", "--end", "28,13",
+            "--shape", shape,
+        ]);
+        // 同じ色を fill で塗る。
+        let filled = by_fill.paint(&["fill", "--region", "r1", "--color", color]);
+
+        // 落ちたとき、どの組か分かるように、文に shape と color を埋める。
+        assert_eq!(painted.status.code(), Some(0), "{shape} {color}");
+        assert_eq!(filled.status.code(), Some(0), "{shape} {color}");
+        // blob の名前は画素の BLAKE3 なので、同じなら絵がバイトまで同じ。
+        assert_eq!(blob_name(&painted), blob_name(&filled), "{shape} {color}");
+        // 書き出した画素も同じ。
+        assert_eq!(
+            exported_pixels(&by_gradient),
+            exported_pixels(&by_fill),
+            "{shape} {color}"
+        );
+    }
+}
+
+#[test]
+// 範囲の bbox（ぼかしを含む）の外の画素は、8bit で 1 つも変わらない。中では変わる。start と end が画像の外でも塗れる。
+fn gradient_の範囲の外は変わらない() {
+    let dir = Workdir::new("gradient_outside");
+    init_with_box(&dir);
+    // 塗る前の画素を控える。
+    let before = exported_pixels(&dir);
+
+    // start と end が画像の外（負の数や、画像より大きい数）でも塗れる。
+    let line = ran(
+        &dir,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #00ff0080 #0000ff",
+            "--start",
+            "-50,-50",
+            "--end",
+            "60,30",
+        ],
+    );
+
+    // &line["bbox"] は、bbox の JSON を借りる。
+    let bbox = &line["bbox"];
+    // 組で 2 つの変数を同時に作る。as_u64() は、JSON の数を Option<u64> にする。unwrap_or(0) は、None なら 0。
+    let (x0, y0) = (
+        bbox["x"].as_u64().unwrap_or(0),
+        bbox["y"].as_u64().unwrap_or(0),
+    );
+    // 右端と下端は、始まりに幅と高さを足す。
+    let (x1, y1) = (
+        x0 + bbox["w"].as_u64().unwrap_or(0),
+        y0 + bbox["h"].as_u64().unwrap_or(0),
+    );
+    // ぼかしの半径は 3 なので、範囲（10〜30, 5〜15）の外へ 3 画素広がる。
+    // 4 つの値の組どうしを比べる。
+    assert_eq!((x0, y0, x1, y1), (7, 2, 33, 18));
+    let after = exported_pixels(&dir);
+    // 変わった画素の数を数える。型は、あとの += 1 と比べる数から決まる。
+    let mut changed = 0;
+    // 0..20_u32 の _u32 は、数の型を決める書き方（説明済み）。二重の for で、全部の画素を見る。
+    for y in 0..20_u32 {
+        for x in 0..40_u32 {
+            // (x0..x1) は範囲（終わりを含まない）。contains(&値) は、範囲に入るか。u64::from(x) は、u32 を u64 に広げる（失敗しない変換）。横も縦も入っていれば、bbox の中。
+            let inside = (x0..x1).contains(&u64::from(x)) && (y0..y1).contains(&u64::from(y));
+            // bbox の外は、塗る前と 1 つも変わらない。
+            if !inside {
+                assert_eq!(
+                    pixel_at(&after, 40, x, y),
+                    pixel_at(&before, 40, x, y),
+                    "({x}, {y})"
+                );
+            // bbox の中で、画素が変わったものを数える。
+            } else if pixel_at(&after, 40, x, y) != pixel_at(&before, 40, x, y) {
+                changed += 1;
+            }
+        }
+    }
+    // 中では、たくさん変わっている（何も塗れていないテストにならないため）。
+    assert!(changed > 100, "{changed}");
+}
+
+#[test]
+// 半透明の色は、下の絵と混ざる。透明な色（アルファ 0）の端へ薄れても、間に別の色は出ない（赤から透明な赤へ、で、緑や青が出ない）。
+fn gradient_の半透明の色は下の絵と混ざり透明へ薄れても別の色が出ない() {
+    let dir = Workdir::new("gradient_alpha");
+    init_with_whole(&dir);
+
+    // 赤から、アルファ 0 の赤へ（#ff000000 の最後の 00 が透明度 0）。
+    ran(
+        &dir,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #ff000000",
+            "--start",
+            "0.5,0",
+            "--end",
+            "39.5,0",
+        ],
+    );
+    let pixels = exported_pixels(&dir);
+
+    // 左端は赤、右端は下の絵のまま。
+    assert_eq!(pixel_at(&pixels, 40, 0, 5), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 40, 39, 5), [50, 60, 70, 255]);
+    // 間は、下の絵の色と赤の間（緑と青は、下の絵の値 60・70 以下に収まる）。
+    // 1..39 は 1 から 38 までの範囲。両端の列は、上で確かめた。
+    for x in 1..39 {
+        let pixel = pixel_at(&pixels, 40, x, 5);
+        // 赤の値は 50 以上、緑は 60 以下、青は 70 以下。別の色（緑や青の混じり）が出ていない。
+        assert!(
+            pixel[0] >= 50 && pixel[1] <= 60 && pixel[2] <= 70,
+            "{x}: {pixel:?}"
+        );
+    }
+}
+
+#[test]
+// --dry-run は何も書かず、command・dry_run・bbox・tiles だけを出す。本番と同じ bbox。
+fn gradient_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("gradient_dry");
+    init_with_box(&dir);
+    // snapshot は、フォルダの中身を (相対パス, 中身) の一覧にする補助。前後で比べるために控える。
+    let before = snapshot(&dir.file(".paint"));
+
+    // [&RED_TO_BLUE[..], &["--dry-run"]].concat() は、2 つの並びをつなげて 1 つの Vec にする。[..] は、配列の全部を並び（&[&str]）として借りる。
+    let output = dir.paint(&[&RED_TO_BLUE[..], &["--dry-run"]].concat());
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "gradient");
+    assert_eq!(line["dry_run"], true);
+    // 範囲（10〜30, 5〜15）にぼかしの半径 3 を足した bbox。
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 7, "y": 2, "w": 26, "h": 16})
+    );
+    assert_eq!(line["tiles"], 1);
+    // get("名前") は、無ければ None。is_none() で、項目が無いことを確かめる。
+    assert!(line.get("blob").is_none());
+    assert!(line.get("project_revision").is_none());
+    // .paint の中身は、何も変わっていない。
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    // 本番を動かして、同じ bbox とタイルの数になることを確かめる。
+    let written = ran(&dir, &RED_TO_BLUE);
+    assert_eq!(written["bbox"], line["bbox"]);
+    assert_eq!(written["tiles"], line["tiles"]);
+}
+
+#[test]
+// 期待する版が違えば終了コード 4（conflict）で何も書かない。dry-run でも同じ。合えば通る（init が 1、region add が 2）。
+fn gradient_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("gradient_revision");
+    init_with_whole(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    // 足す引数の並びを 2 つ（本番と --dry-run）。[..] で、長さの違う配列を同じ &[&str] にそろえる。
+    for extra in [
+        &["--expected-revision", "9"][..],
+        &["--expected-revision", "9", "--dry-run"][..],
+    ] {
+        // RED_TO_BLUE に extra をつなげた引数で動かす。
+        let output = dir.paint(&[&RED_TO_BLUE[..], extra].concat());
+
+        // 版が違うので、終了コード 4。{extra:?} は、落ちたとき引数をデバッグの形で出す。
+        assert_eq!(output.status.code(), Some(4), "{extra:?}");
+        // 何も標準出力に出さない。
+        assert!(output.stdout.is_empty());
+        // error_json は、標準エラーの JSON。error.kind が conflict。
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    }
+    // 何も書かれていない。
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    // 版が合う（2）なら通る。
+    let output = dir.paint(&[&RED_TO_BLUE[..], &["--expected-revision", "2"]].concat());
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+// 引数の誤り・色の数・start と end・無い範囲・違う版は、決まった終了コードで何も書かない。本番と --dry-run の両方。
+fn gradient_の誤りは終了コードで断り何も書かない() {
+    let dir = Workdir::new("gradient_bad_args");
+    init_with_whole(&dir);
+    let before = snapshot(&dir.file(".paint"));
+
+    // 表の組を (引数, kind) に分けて 1 つずつ取り出す（説明済み）。
+    for (args, kind) in BAD_GRADIENT_ARGS {
+        // kind から期待する終了コードを決める。文字の値で match し、_ は「それ以外の全部」。usage と invalid_input は 2。
+        let code = match kind {
+            "not_found" => 3,
+            "conflict" => 4,
+            _ => 2,
+        };
+        // [&[][..], &["--dry-run"][..]] は、足さない場合と、--dry-run を足す場合。
+        for extra in [&[][..], &["--dry-run"][..]] {
+            let output = dir.paint(&[args, extra].concat());
+
+            assert_eq!(output.status.code(), Some(code), "{args:?} {extra:?}");
+            assert!(output.stdout.is_empty(), "{args:?} {extra:?}");
+            assert_eq!(
+                error_json(&output)["error"]["kind"],
+                kind,
+                "{args:?} {extra:?}"
+            );
+        }
+    }
+    // 全部の誤りを試したあとも、何も書かれていない。
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 色は 2 色から 16 色まで塗れる。
+fn gradient_の色の数は2色から16色まで() {
+    let dir = Workdir::new("gradient_count");
+    init_with_whole(&dir);
+    // ["#ff0000"; 16] は、同じ文字を 16 個並べた配列。join(" ") は、空白でつないで 1 つの String にする。
+    let sixteen = ["#ff0000"; 16].join(" ");
+
+    // 境目の 2 色と 16 色を試す。sixteen.as_str() は、String を &str として借りる（配列の中の型をそろえるため）。
+    for colors in ["#ff0000 #0000ff", sixteen.as_str()] {
+        let output = dir.paint(&[
+            "gradient", "--region", "r1", "--colors", colors, "--start", "0,0", "--end", "40,0",
+        ]);
+
+        assert_eq!(output.status.code(), Some(0), "{colors}");
+    }
+}
+
+#[test]
+// .paint が無いと終了コード 3、blob が壊れていると 5、ロック中は 4。どれも何も書かない。
+fn gradient_は_paint_が無い_blob_が壊れた_ロック中を断り何も書かない() {
+    // init していないフォルダ。.paint が無いので 3。
+    let missing = Workdir::new("gradient_missing");
+    assert_eq!(missing.paint(&RED_TO_BLUE).status.code(), Some(3));
+
+    let broken = Workdir::new("gradient_corrupt");
+    init_with_whole(&broken);
+    // remove(0) は、並びの 1 つ目を取り出して（並びからは消して）返す。blob の名前。
+    let name = blob_names(&broken).remove(0);
+    // join は、フォルダの道に名前をつないで、ファイルの道にする。
+    let path = broken.file(".paint/blobs").join(&name);
+    // fs::read は、ファイルをバイト列として読む。expect は、失敗したらテストを落とす。
+    let mut bytes = fs::read(&path).expect("読める");
+    // ^= 1 は、1 つ目のバイトの最下位のビットを反転する（1 バイトだけ壊す）。
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).expect("書ける");
+    let before = snapshot(&broken.file(".paint"));
+    // blob の中身が名前（ハッシュ）と合わないので 5。
+    let output = broken.paint(&RED_TO_BLUE);
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(snapshot(&broken.file(".paint")), before);
+
+    let locked = Workdir::new("gradient_locked");
+    init_with_whole(&locked);
+    // lock ファイルを開いて、排他ロックを取ったままにする（lock 変数が生きている間、持ち続ける）。
+    let lock = fs::File::open(locked.file(".paint/lock")).expect("開ける");
+    lock.lock().expect("ロックを取れる");
+    // 書く側が排他ロックを取れないので 4。
+    assert_eq!(locked.paint(&RED_TO_BLUE).status.code(), Some(4));
+}
+
+#[test]
+// apply の gradient の行は、コマンドを 1 つずつ動かしたのと同じ project.json・ログ・blob を作る。shape を省くと linear。
+fn apply_の_gradient_はコマンドを順に動かしたのと同じ結果になる() {
+    // together はまとめて apply、one_by_one はコマンドを 1 つずつ。
+    let together = Workdir::new("gradient_apply_a");
+    let one_by_one = Workdir::new("gradient_apply_b");
+    init_back(&together);
+    init_back(&one_by_one);
+    // write_ops は、ops.ndjson を書く補助。r##"..."## は、中の " や # をそのまま書ける文字列（説明済み）。1 行 1 操作。2 つ目の gradient は shape を省いている（linear）。
+    write_ops(
+        &together,
+        r##"{"op":"region_add","region":{"polygon":[[10,5],[30,5],[30,15],[10,15]],"feather":1}}
+{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff80"],"start":[10,5],"end":[30,15]}
+{"op":"gradient","region":"r1","colors":["#00ff00","#ff00ff","#ffff00"],"shape":"radial","start":[20,10],"end":[30,10]}
+"##,
+    );
+
+    // apply の結果の JSON を line で受け取る。
+    let line = ran(&together, &["apply", "ops.ndjson"]);
+    // 同じことを、コマンドを 1 つずつ動かして行う。
+    ran(
+        &one_by_one,
+        &["region", "add", "--polygon", BOX, "--feather", "1"],
+    );
+    ran(
+        &one_by_one,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #0000ff80",
+            "--start",
+            "10,5",
+            "--end",
+            "30,15",
+        ],
+    );
+    ran(
+        &one_by_one,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#00ff00 #ff00ff #ffff00",
+            "--start",
+            "20,10",
+            "--end",
+            "30,10",
+            "--shape",
+            "radial",
+        ],
+    );
+
+    // project_snapshot は、.paint の中身（views と lock を除く）の一覧。バイトまで同じ。
+    assert_eq!(project_snapshot(&together), project_snapshot(&one_by_one));
+    // 操作は 3 つ。版は init の 1 から、3 つ分進んで 4。
+    assert_eq!(line["ops"], 3);
+    assert_eq!(line["project_revision"], 4);
+    // steps[2] は 3 つ目の操作。その行番号は 3（行は 1 から数える）。
+    assert_eq!(line["steps"][2]["line"], 3);
+}
+
+#[test]
+// apply の --dry-run は何も書かず、gradient の範囲（bbox）を出す。
+fn apply_の_gradient_の_dry_run_は何も書かず塗る範囲を出す() {
+    let dir = Workdir::new("gradient_apply_dry");
+    init_with_box(&dir);
+    // 範囲 r1 に、gradient を 1 行だけ書く。
+    write_ops(
+        &dir,
+        r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[40,0]}
+"##,
+    );
+    let before = snapshot(&dir.file(".paint"));
+
+    let line = ran(&dir, &["apply", "ops.ndjson", "--dry-run"]);
+
+    // apply の --dry-run の JSON は dry_run が true で、範囲の bbox を出す。
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 7, "y": 2, "w": 26, "h": 16})
+    );
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// apply の gradient の行の誤りは、行番号つきで、引数の誤りなら終了コード 2、無い範囲なら 3 で、何も書かない。
+fn apply_の_gradient_の誤りは行番号つきの終了コードで何も書かない() {
+    let dir = Workdir::new("gradient_apply_bad");
+    init_with_whole(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    // (行の JSON, 期待する終了コード) の組の配列。r##"..."## は、中の " や # をそのまま書ける文字列。
+    let bad = [
+        // 色が 1 色。
+        (
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000"],"start":[0,0],"end":[1,0]}"##,
+            2,
+        ),
+        // 色が 17 色。
+        (
+            r##"{"op":"gradient","region":"r1","colors":["#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000","#000000"],"start":[0,0],"end":[1,0]}"##,
+            2,
+        ),
+        // 色の書き方が違う。
+        (
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","blue"],"start":[0,0],"end":[1,0]}"##,
+            2,
+        ),
+        // start と end が同じ。
+        (
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[3,3],"end":[3,3]}"##,
+            2,
+        ),
+        // shape が知らない名前。
+        (
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"shape":"conic"}"##,
+            2,
+        ),
+        // start が無い。
+        (
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"end":[1,0]}"##,
+            2,
+        ),
+        // 知らない項目。
+        (
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"feather":1}"##,
+            2,
+        ),
+        // 無い範囲。
+        (
+            r##"{"op":"gradient","region":"r9","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0]}"##,
+            3,
+        ),
+    ];
+
+    // 組を (text, code) に分けて 1 つずつ取り出す。
+    for (text, code) in bad {
+        // 1 行目は正しい checkpoint、2 行目に誤りの行を置く。{{ と }} は { と } の文字そのもの、\" は文字列の中の "、\n は改行。
+        write_ops(&dir, &format!("{{\"op\":\"checkpoint\"}}\n{text}\n"));
+
+        let output = dir.paint(&["apply", "ops.ndjson"]);
+
+        // 終了コードと、誤りの行番号（2 行目）。何も書かれていない。
+        assert_eq!(output.status.code(), Some(code), "{text}");
+        assert_eq!(error_json(&output)["error"]["line"], 2, "{text}");
+        assert_eq!(snapshot(&dir.file(".paint")), before, "{text}");
+    }
+}
+
+#[test]
+// 空のフォルダで `paint apply log.ndjson --blobs <元>/.paint/blobs` を動かすと、project.json・ログ・blob・書き出した画素が、元と同じになる。
+fn 空のフォルダで_gradient_のログを再生すると元と同じになる() {
+    // original で gradient を 2 回塗り、そのログを empty（空のフォルダ）で再生する。
+    let original = Workdir::new("gradient_replay_original");
+    let empty = Workdir::new("gradient_replay_empty");
+    init_with_box(&original);
+    // 1 回目は linear（shape を省く）の 3 色。
+    ran(
+        &original,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ff0000 #00ff0080 #0000ff",
+            "--start",
+            "8,4",
+            "--end",
+            "31,16",
+        ],
+    );
+    // 2 回目は radial。#00000000 は、透明な黒。
+    ran(
+        &original,
+        &[
+            "gradient",
+            "--region",
+            "r1",
+            "--colors",
+            "#ffffff #00000000",
+            "--start",
+            "19.5,9.5",
+            "--end",
+            "25,9.5",
+            "--shape",
+            "radial",
+        ],
+    );
+    // fs::copy は、ファイルを複製する。元のログを、空のフォルダに置く。
+    fs::copy(original.file(".paint/log.ndjson"), empty.file("log.ndjson")).expect("複製できる");
+    // relative_blobs は、空のフォルダから元の blobs への相対パス。replay_args は、apply log.ndjson --blobs <道> の引数。
+    let blobs = relative_blobs(&original);
+
+    let line = ran(&empty, &replay_args(&blobs));
+    // 両方を書き出して、PNG（幅・高さ・画素の組）を比べる。
+    ran(&original, &["export", "out.png"]);
+    ran(&empty, &["export", "out.png"]);
+
+    // .paint の中身も、書き出した絵も、元と同じ。
+    assert_eq!(project_snapshot(&empty), project_snapshot(&original));
+    assert_eq!(
+        read_png(&empty.file("out.png")),
+        read_png(&original.file("out.png"))
+    );
+    assert_eq!(line["replay"], true);
+    // 操作は、init・region_add・gradient 2 つの 4 つ。
+    assert_eq!(line["ops"], 4);
+    // 警告は 1 つも無い（空の配列）。
+    assert_eq!(line["warnings"], serde_json::json!([]));
+}
+
+#[test]
+// 旧版の paint が知らない op は、終了コード 2 で止まる（既存の仕組み）。gradient の行を知らない版の代わりに、知らない名前の行で確かめる。
+fn 知らない_op_に変えた_gradient_のログの行は終了コード2で止まり何も残さない() {
+    let original = Workdir::new("gradient_unknown_original");
+    let empty = Workdir::new("gradient_unknown_empty");
+    init_with_whole(&original);
+    ran(&original, &RED_TO_BLUE);
+    // fs::read_to_string は、ファイルを文字として読む。
+    let log = fs::read_to_string(original.file(".paint/log.ndjson")).expect("読める");
+    // replace(a, b) は、文字の中の a を b に替えた新しい文字を返す。\" は文字列の中の "。gradient の行の op の名前だけを、知らない名前に替える。
+    fs::write(
+        empty.file("log.ndjson"),
+        log.replace("\"op\":\"gradient\"", "\"op\":\"brush\""),
+    )
+    .expect("書ける");
+
+    let output = empty.paint(&replay_args(&relative_blobs(&original)));
+
+    // 知らない op は、終了コード 2。ログの 4 行目（ヘッダ・init・region_add・その行）で止まる。
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["line"], 4);
+    // 失敗したら何も残さない（.paint ができない）。exists() は、ファイルやフォルダがあるか。
+    assert!(!empty.file(".paint").exists());
 }

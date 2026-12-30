@@ -1,6 +1,8 @@
 // apply が受け取る NDJSON（1 行が 1 つの JSON）を読んで、usecase の Op にする。JSON を読むのは infra の役目。
 use paint_usecase::apply::{ApplyError, NumberedOp};
 use paint_usecase::error::Error;
+// parse_shape は、"linear" か "radial" の文字を Shape にする関数。知らない名前は None。
+use paint_usecase::gradient::parse_shape;
 use paint_usecase::op::Op;
 use paint_usecase::store::ImageRef;
 use paint_usecase::{Place, Point, parse_color};
@@ -64,6 +66,8 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
     match name.as_str() {
         "checkpoint" => checkpoint_op(fields),
         "fill" => fill_op(fields),
+        // gradient の腕を足した。"文字" => 式 は、文字が合うときに式を実行する。
+        "gradient" => gradient_op(fields),
         "patch_external" => patch_external_op(fields),
         "patch_self" => patch_self_op(fields),
         "region_add" => region_add_op(fields),
@@ -93,6 +97,56 @@ fn fill_op(fields: &Fields) -> Result<Op, String> {
             .map_err(|_| format!("color は #rrggbb か #rrggbbaa の形にしてください: {color}"))?,
         region: text(fields, "region")?,
     })
+}
+
+// stroke_op と同じ形。失敗は、人が読む文（String）。
+fn gradient_op(fields: &Fields) -> Result<Op, String> {
+    // known は、知らない項目があれば Err にして、借りた fields を返す（説明済み）。ここに無い名前（image や seq など）の行は断る。
+    let fields = known(
+        fields,
+        &["type", "op", "region", "colors", "shape", "start", "end"],
+    )?;
+    // 色は文字の配列として読み、1 つずつ #rrggbb か #rrggbbaa にする（形が違えば断る）。
+    // get で取り出し、cloned で複製し、無ければ unwrap_or_default の既定値（null）にする。null は、下の from_value が断る（stroke_op と同じ）。
+    let colors = fields.get("colors").cloned().unwrap_or_default();
+    // 左の型 Vec<String> が、from_value の読み先を決める。配列でない・文字でない要素があれば Err になり、map_err で文に変えて ? で抜ける。|_| は Err の中身を使わない印。
+    let names: Vec<String> =
+        from_value(colors).map_err(|_| "colors は色の文字の配列にしてください".to_string())?;
+    // shape は省ける（省くと linear）。
+    // optional_text は、無いか null なら None、文字なら Some(文字)。unwrap_or_else(|| 値) は、None のときだけクロージャを呼んで既定の値にする。
+    let shape = optional_text(fields, "shape")?.unwrap_or_else(|| "linear".to_string());
+
+    // Ok(Op::Gradient { ... }) は、成功の値として、Op の gradient の形を返す。
+    Ok(Op::Gradient {
+        // names.iter() は文字を 1 つずつ借りて出す。.map(|name| ...) で 1 つずつ Rgba にする。
+        colors: names
+            .iter()
+            .map(|name| {
+                // parse_color は文を Rgba にする。失敗したら、色の文字を入れた文に変える（format! の {name} は、変数を埋める）。
+                parse_color(name).map_err(|_| {
+                    format!("colors は #rrggbb か #rrggbbaa の形にしてください: {name}")
+                })
+            })
+            // collect::<Result<_, _>>() は、Result の並びを、1 つの Result にまとめる。途中で Err があれば最初の Err になる（_ は、型を Rust に決めさせる）。? で Err ならここで抜け、Ok なら Vec<Rgba> になる。
+            .collect::<Result<_, _>>()?,
+        // xy は、下の関数。[x, y] の項目を点（組）にする。
+        end: xy(fields, "end")?,
+        // text は、文字の項目を取り出す（無い・文字でないなら Err）。
+        region: text(fields, "region")?,
+        // &shape は、String を &str として借りる。parse_shape は Option<Shape>。ok_or_else は、None を Err(文) にする（クロージャは None のときだけ呼ばれる）。
+        shape: parse_shape(&shape)
+            .ok_or_else(|| format!("shape は linear か radial にしてください: {shape}"))?,
+        start: xy(fields, "start")?,
+    })
+}
+
+// [x, y] の形の項目を点にして返す。
+fn xy(fields: &Fields, name: &str) -> Result<Point, String> {
+    // 無ければ null になり、from_value が断る。
+    let found = fields.get(name).cloned().unwrap_or_default();
+
+    // from_value は、作る型を戻り値の Result<Point, _> から決める。Point は (f64, f64) の組で、[x, y] の配列から読める。形が違えば Err で、人が読む文に変える。
+    from_value(found).map_err(|_| format!("{name} は [x, y] にしてください"))
 }
 
 fn patch_external_op(fields: &Fields) -> Result<Op, String> {
@@ -278,7 +332,8 @@ mod tests {
     use paint_usecase::error::Error;
     use paint_usecase::op::Op;
     use paint_usecase::store::{ImageRef, LogLine, Region};
-    use paint_usecase::{Place, Rgba};
+    // Shape を足した（gradient のテストで使う）。
+    use paint_usecase::{Place, Rgba, Shape};
 
     const RED: Rgba = [255, 0, 16, 128];
 
@@ -360,6 +415,31 @@ mod tests {
         )
     }
 
+    // gradient の行と、それと同じ意味の操作の組。
+    // stroke_pair と同じ形。(A, B) の組を返す。
+    fn gradient_pair() -> (LogLine, Op) {
+        (
+            // 1 つ目は、ログの行。image と seq は、操作には無い項目。
+            LogLine::Gradient {
+                colors: vec![RED, [0, 0, 255, 255]],
+                end: (7.0, -2.5),
+                image: image("a"),
+                region: "r1".to_string(),
+                seq: 9,
+                shape: Shape::Radial,
+                start: (0.5, 1.0),
+            },
+            // 2 つ目は、同じ意味の操作。image と seq が無い。
+            Op::Gradient {
+                colors: vec![RED, [0, 0, 255, 255]],
+                end: (7.0, -2.5),
+                region: "r1".to_string(),
+                shape: Shape::Radial,
+                start: (0.5, 1.0),
+            },
+        )
+    }
+
     // 画像を書き換える操作の組。
     fn paint_pairs() -> Vec<(LogLine, Op)> {
         let place = Place {
@@ -417,7 +497,8 @@ mod tests {
             .into_iter()
             .chain(paint_pairs())
             // chain は、並びをつなぐ。[x] は 1 つだけの配列。
-            .chain([stroke_pair()])
+            // gradient_pair を足した。[a, b] は 2 つの要素の配列で、chain に渡せる。
+            .chain([stroke_pair(), gradient_pair()])
         {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");
@@ -427,6 +508,49 @@ mod tests {
             let parsed = parse_ops(value.to_string().as_bytes()).expect("読める");
 
             assert_eq!(parsed, [NumberedOp { line: 1, op }]);
+        }
+    }
+
+    // shape を、無い・linear・radial・null の 4 とおりで書いた行を読んで、期待する Shape になるか確かめる。
+    #[test]
+    fn gradient_の_shape_は_linear_か_radial_で読み_省くと_linear() {
+        // |shape: &str| は、引数に型を付けたクロージャ。後ろに足す shape の文を受け取って、gradient の 1 行（JSON の文字）を返す。
+        let line = |shape: &str| {
+            // format! は文字を組み立てる。{{ と }} は { と } の文字そのもの。\" は文字列の中の " 。最後の {shape} は、引数の文を埋める。
+            format!(
+                "{{\"op\":\"gradient\",\"region\":\"r1\",\"colors\":[\"#ff0000\",\"#0000ff80\"],\"start\":[0,0],\"end\":[4,1.5]{shape}}}"
+            )
+        };
+        // [(a, b), ...] は組の配列。1 つ目は行の文字、2 つ目は読んだあとに期待する形。
+        let cases = [
+            // 省いた行。
+            (line(""), Shape::Linear),
+            // 書いた行。
+            (line(",\"shape\":\"linear\""), Shape::Linear),
+            (line(",\"shape\":\"radial\""), Shape::Radial),
+            // null は、省いたのと同じ。
+            (line(",\"shape\":null"), Shape::Linear),
+        ];
+
+        // for (a, b) in 配列 は、組を 2 つの変数に分けて 1 つずつ取り出す（説明済み）。
+        for (text, expected) in cases {
+            // parse_ops は、バイト列（as_bytes）から操作の並びを読む。expect(&text) は、失敗したときに行の文字を出す。
+            let parsed = parse_ops(text.as_bytes()).expect(&text);
+
+            // parsed[0] は 1 つ目の操作。.op がその中身。
+            assert_eq!(
+                parsed[0].op,
+                // 期待する操作。色は #ff0000 → [255, 0, 0, 255]、#0000ff80 → [0, 0, 255, 128]。数は小数になる（4 → 4.0）。
+                Op::Gradient {
+                    colors: vec![[255, 0, 0, 255], [0, 0, 255, 128]],
+                    end: (4.0, 1.5),
+                    region: "r1".to_string(),
+                    shape: expected,
+                    start: (0.0, 0.0),
+                },
+                // assert_eq! の 3 つ目の引数は、落ちたときに出す文。{text} は変数を埋める。
+                "{text}"
+            );
         }
     }
 
@@ -537,6 +661,28 @@ mod tests {
             r##"{"op":"stroke","widths":[2],"color":"#ff0000","feather":0}"##,
             // 項目の名前が width（widths ではない）。知らない項目として断られる。
             r##"{"op":"stroke","points":[[1,1]],"width":[2],"color":"#ff0000","feather":0}"##,
+            // gradient の誤りの行。region が無い。
+            r##"{"op":"gradient","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0]}"##,
+            // colors が無い。
+            r##"{"op":"gradient","region":"r1","start":[0,0],"end":[1,0]}"##,
+            // colors が文字（配列でない）。
+            r##"{"op":"gradient","region":"r1","colors":"#ff0000","start":[0,0],"end":[1,0]}"##,
+            // colors の中に、色でない文字がある。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","blue"],"start":[0,0],"end":[1,0]}"##,
+            // colors の中が文字でない。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000",1],"start":[0,0],"end":[1,0]}"##,
+            // start が無い。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"end":[1,0]}"##,
+            // end が 3 つの数（[x, y] でない）。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0,0]}"##,
+            // start が文字。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":"0,0","end":[1,0]}"##,
+            // shape が知らない名前。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"shape":"conic"}"##,
+            // shape が文字でない。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"shape":1}"##,
+            // 知らない項目（color）。
+            r##"{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0],"color":"#ff0000"}"##,
         ];
 
         for line in bad {

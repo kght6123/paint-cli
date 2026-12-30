@@ -21,6 +21,9 @@ use paint_usecase::Rgba;
 use paint_usecase::checkpoint::CheckpointRequest;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
+// Gradient は、gradient のユースケースへ渡す頼み方の型。Shape は、色の位置の決め方。
+// （Shape は、下の paint_usecase::{...} の行で取り込んでいる。）
+use paint_usecase::gradient::Gradient;
 // PatchSelf は、patch --from self のユースケースへ渡す頼み方の型。
 use paint_usecase::patch::PatchSelf;
 use paint_usecase::region::RegionAdd;
@@ -36,7 +39,8 @@ use paint_usecase::view::ViewRequest;
 use paint_web::guard::parse_allow_host;
 use paint_web::server::Config;
 // Place は、貼る長方形（--place を読んだ結果の型）。
-use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling};
+// { } の中に Shape を足した。paint-cli は paint-domain に直接つながらないので、usecase が再公開した名前を使う。
+use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling, Shape};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
 // ExitCode は、プログラムの終了コードを表す型。
@@ -78,6 +82,9 @@ enum Command {
         // String は、持ち主のある文字。r1 のような範囲の id。
         region: String,
     },
+    // Gradient は、範囲を、移り変わる色で塗って、新しい画像にする。--region r1 --colors "#rrggbb #rrggbb" --start x,y --end x,y [--shape linear|radial]。
+    // Gradient(GradientArgs) は、値を 1 つ持つ形。引数が多いので、struct（GradientArgs）にまとめた（Stroke と同じ）。
+    Gradient(GradientArgs),
     // Init { from: ... } のように名前つきの値を持つ。from が、--from に渡すファイルのパス。
     Init {
         // arg(long) は、--from のように「--名前」で受け取る引数にする。
@@ -185,6 +192,41 @@ struct StrokeArgs {
     // 太さも同じ。フィールド名は width で、--width になる（Widths に包む）。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_widths)]
     width: commands::Widths,
+}
+
+// gradient の引数。--colors の色の数（2〜16）と、--start と --end の確かめは、ユースケースがする（終了コード2）。-1,2 のように - で始まる座標も値として受け取る。
+// #[derive(Args)] は、struct の項目を、サブコマンドの引数として読めるようにする（StrokeArgs と同じ）。
+#[derive(Args)]
+struct GradientArgs {
+    // long は、--colors のように「--名前」で受け取る。value_parser = 関数 は、文字を自作の関数で読む（失敗は引数エラー）。commands:: は、commands モジュールの中。
+    #[arg(long, value_parser = commands::parse_colors)]
+    colors: commands::Colors,
+    // bool の引数は、付ければ true、付けなければ false（値は取らない）。
+    #[arg(long)]
+    dry_run: bool,
+    // allow_hyphen_values = true は、-1,2 のように - で始まる値も、値として受け取る。paint_usecase::Point は (f64, f64) の組。
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    end: paint_usecase::Point,
+    // Option は、付けなければ None。
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    #[arg(long)]
+    region: String,
+    // 付けなければ linear。
+    // value_enum は、列挙（ShapeArg）の形の名前から値を選ぶ。default_value_t = 値 は、付けなかったときの既定値。
+    #[arg(long, value_enum, default_value_t = ShapeArg::Linear)]
+    shape: ShapeArg,
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    start: paint_usecase::Point,
+}
+
+// gradient の --shape の値。
+// ValueEnum は、列挙の形の名前（小文字にした linear・radial）を、--shape の値として読む約束。Clone と Copy は、値のコピーを許す。
+// ShapeArg は clap 用の型。Shape（usecase の型）に直すのは、下の run_gradient。
+#[derive(Clone, Copy, ValueEnum)]
+enum ShapeArg {
+    Linear,
+    Radial,
 }
 
 // rollback の引数。戻し先のチェックポイントの id は、位置で受け取る（paint rollback cp-0001）。
@@ -320,6 +362,9 @@ fn run() -> Result<(), Failure> {
             // checkpoint と同じ形で、分岐は run_rollback に分けた。
             Command::Rollback(args) => run_rollback(args),
             // checkpoint と同じ形。分岐は run_stroke に分けた。
+            // （上のコメントは stroke の腕のもの。gradient の腕を足したとき、間に入った。）Gradient も同じ形で、分岐は run_gradient に分けた。
+            Command::Gradient(args) => run_gradient(args),
+            // stroke の腕。
             Command::Stroke(args) => run_stroke(args),
             Command::View {
                 bbox,
@@ -447,6 +492,28 @@ fn run_rollback(args: RollbackArgs) -> Result<(), Failure> {
             checkpoint: args.checkpoint,
             expected_revision: args.expected_revision,
         },
+        args.dry_run,
+    )
+}
+
+// gradient の引数を、ユースケースの頼み方（Gradient）にして呼ぶ。dry_run は、別の引数にする。
+fn run_gradient(args: GradientArgs) -> Result<(), Failure> {
+    // commands::run_gradient を呼ぶ。最後の式なので、その戻り値がそのまま返る。
+    commands::run_gradient(
+        // & で、作った頼み方を借りて渡す。args の項目は、持ち主ごと取り出して頼み方に移す（args.colors.0 は、タプル構造体の中の Vec）。
+        &Gradient {
+            colors: args.colors.0,
+            end: args.end,
+            expected_revision: args.expected_revision,
+            region: args.region,
+            // clap 用の ShapeArg を、usecase の Shape に直す。match で全部の形を書く（足し忘れるとコンパイルできない）。
+            shape: match args.shape {
+                ShapeArg::Linear => Shape::Linear,
+                ShapeArg::Radial => Shape::Radial,
+            },
+            start: args.start,
+        },
+        // dry_run は頼み方に入れず、別の引数で渡す。
         args.dry_run,
     )
 }
