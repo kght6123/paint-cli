@@ -240,7 +240,7 @@ struct CheckpointArgs {
     /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
     #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
-    /// チェックポイントの名前。省くと名前なし。例 下書き
+    /// チェックポイントの名前。100 文字まで。省くと名前なし。例 下書き
     #[arg(value_name = "名前")]
     // Option<String> は、付けなければ None。
     name: Option<String>,
