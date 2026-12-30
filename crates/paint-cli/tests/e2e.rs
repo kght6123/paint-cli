@@ -4042,6 +4042,96 @@ fn patch_external_は_place_の外を範囲の中でも変えない() {
     }
 }
 
+// 灰色 60 と 180 の境目のある PNG（20×4）を、範囲 r1 の窓（x 10〜20・y 8〜16）に、横は縮小・縦は拡大して貼る。(貼る前の画素, 貼ったあとの書き出し, 貼ったフォルダ) を返す。
+fn patch_edge_external(label: &str) -> (Vec<u8>, Vec<u8>, Workdir) {
+    let dir = Workdir::new(label);
+    let before = init_opaque_with_region(&dir, "0");
+    let edge: Vec<u8> = (0..4_u32)
+        .flat_map(|_| {
+            (0..20_u32).flat_map(|x| [if x < 10 { 60 } else { 180 }; 3].into_iter().chain([255]))
+        })
+        .collect();
+    write_png_sized(&dir.file("ext.png"), 20, 4, &edge);
+    ran(
+        &dir,
+        &[
+            "patch",
+            "--region",
+            "r1",
+            "--from",
+            "external",
+            "--path",
+            "ext.png",
+            "--place",
+            "10,8,10,8",
+        ],
+    );
+    let after = exported_pixels(&dir);
+    (before, after, dir)
+}
+
+#[test]
+// 境目を縮小・拡大して貼っても、窓の中は読んだ画素の最小〜最大（60〜180）に収まり、窓の外は変わらない。ログの行の形（キーの名前）は、これまでと同じ。
+fn patch_external_は読んだ画素の最小から最大に収め窓の外は変えない() {
+    let (before, after, dir) = patch_edge_external("patch_external_clamp");
+
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside = (10..20).contains(&x) && (8..16).contains(&y);
+            let pixel = pixel_at(&after, 40, x, y);
+            if inside {
+                assert!((60..=180).contains(&pixel[0]), "({x}, {y}): {pixel:?}");
+                assert!(pixel[..3].iter().all(|v| *v == pixel[0]), "({x}, {y})");
+            } else {
+                assert_eq!(pixel, pixel_at(&before, 40, x, y), "({x}, {y})");
+            }
+        }
+    }
+    let line = log_lines(&dir).pop().expect("ログがある");
+    let mut keys: Vec<&str> = line
+        .as_object()
+        .expect("オブジェクト")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["image", "op", "place", "region", "seq", "source", "type"]
+    );
+}
+
+#[test]
+// 前のコミットで作ったのと同じ形の ops.ndjson（blob 名だけ差し替える）を apply しても、元のログを空のフォルダでリプレイしても、同じ絵になる。--dry-run も通る。
+fn patch_external_の古い形のログは同じ入力なら新しい決まりの絵になる() {
+    let (_, after, original) = patch_edge_external("patch_external_old_log");
+    let source = logged_blob(&original, "patch_external", "source");
+    let old_ops = format!(
+        "{{\"op\":\"patch_external\",\"region\":\"r1\",\"source\":{{\"blob\":\"{source}\",\"width\":20,\"height\":4}},\"place\":[10,8,10,8]}}\n"
+    );
+    let applied = Workdir::new("patch_external_old_log_applied");
+    init_opaque_with_region(&applied, "0");
+    let blob = Path::new(".paint/blobs").join(&source);
+    fs::copy(
+        original.file(&blob.to_string_lossy()),
+        applied.file(&blob.to_string_lossy()),
+    )
+    .expect("複製できる");
+    write_ops(&applied, &old_ops);
+
+    assert_eq!(
+        ran(&applied, &["apply", "ops.ndjson", "--dry-run"])["dry_run"],
+        true
+    );
+    ran(&applied, &["apply", "ops.ndjson"]);
+    assert_eq!(exported_pixels(&applied), after);
+
+    let empty = Workdir::new("patch_external_old_log_replay");
+    fs::copy(original.file(".paint/log.ndjson"), empty.file("log.ndjson")).expect("複製できる");
+    ran(&empty, &replay_args(&relative_blobs(&original)));
+    assert_eq!(exported_pixels(&empty), after);
+}
+
 #[test]
 // ぼかし（feather 2）のある範囲でも、出力の bbox の外の画素は 8bit で 1 つも変わらず、中は貼られている。place は画像の大半をおおう（拡大）。
 // 7×5 の PNG を、36×26 に拡大して貼る。

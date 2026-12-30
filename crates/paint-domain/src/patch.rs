@@ -9,7 +9,7 @@ use crate::image::{Image, ImageError, MAX_BYTES};
 // Bounds は、画像の中の長方形（範囲の窓）。
 use crate::region::{Bounds, Mask};
 // 拡大・縮小の部品は、view と同じものを使う（Lanczos の resample と、その計画 ViewPlan・切り出し範囲 Bbox）。
-use crate::view::{Bbox, ViewError, ViewPlan, resample_window};
+use crate::view::{Bbox, ViewError, ViewPlan, resample_window_bounded};
 
 // 外部の画像の大きさ（復号したあとの画素列、幅×高さ×4）の上限。64MiB（4096×4096 画素）。これより大きい画像は、貼る前に断る。
 pub const MAX_EXTERNAL_BYTES: usize = 64 * 1024 * 1024;
@@ -152,7 +152,7 @@ pub fn patch_external(
         return Ok(image.clone());
     };
     // 拡大・縮小した外部の画像のうち、窓の分だけを作る（Lanczos に固定。view の --sampling のような選択肢は無い）。place が巨大でも、窓の分しか確保しない。map_err(PatchError::View) は、ViewError を PatchError::View に包む（形の名前を関数として渡せる）。
-    let scaled = resample_window(external, &plan, output).map_err(PatchError::View)?;
+    let scaled = resample_window_bounded(external, &plan, output).map_err(PatchError::View)?;
 
     // |x, y| ... は、位置から重ねる画素を返すクロージャ。窓の外は None を返すので、マスクが 1 でも触れない。最後の式なので、これが戻り値。
     composite(image, mask, |x, y| placed_pixel(&scaled, window, x, y)).map_err(PatchError::Image)
@@ -316,8 +316,8 @@ mod tests {
     use crate::fill::composite;
     use crate::image::Image;
     use crate::region::{Bounds, Mask, Point, region_mask};
-    // テストでは、resample を直接呼んで、結果を比べる。
-    use crate::view::{Bbox, Sampling, ViewPlan, resample};
+    // テストでは、収める拡大・縮小を直接呼んで、結果を比べる。
+    use crate::view::{Bbox, ViewPlan, resample_window_bounded};
 
     // 幅 w・高さ h の画像。画素ごとに色が違い、透明度は 4 つ（不透明・半透明・ほぼ透明・透明）の繰り返し。
     // [u8; 4] は、u8 が 4 つの配列。
@@ -553,8 +553,7 @@ mod tests {
         Image::new(width, height, pixels).expect("作れる")
     }
 
-    // 外部の画像を、place の大きさに Lanczos で拡大・縮小した画像（resample を直接呼ぶ）。
-    // resample を、place と同じ計画で直接呼ぶ。期待する値の作り方。
+    // 外部の画像を、place の大きさに Lanczos で拡大・縮小して、読んだ画素の最小〜最大に収めた画像。place と同じ計画で、出力の全体を窓にして直接呼ぶ（期待する値の作り方）。
     fn scaled(external: &Image, w: u32, h: u32) -> Image {
         let plan = ViewPlan {
             out_h: h,
@@ -568,7 +567,8 @@ mod tests {
                 y: 0,
             },
         };
-        resample(external, &plan, Sampling::Lanczos).expect("作れる")
+        let whole = Bbox { h, w, x: 0, y: 0 };
+        resample_window_bounded(external, &plan, whole).expect("作れる")
     }
 
     #[test]
@@ -601,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn 拡大と縮小は_resample_の_lanczos_と同じ画素になる() {
+    fn 拡大と縮小は収めた_lanczos_と同じ画素になる() {
         let image = opaque(20, 12);
         let mask = square(0.0, 0.0, 20.0, 12.0, 0.0, 20, 12);
         let external = external_image(5, 4, 255);
@@ -1057,5 +1057,86 @@ mod tests {
 
         // 画像はそのまま。
         assert_eq!(patched, image);
+    }
+
+    // 幅 40・高さ 8 の外部の画像。左の 20 列は、境目（x = 10）のあるくっきりした 2 色（lo と hi）。右の 20 列は、透明と白の市松で、左の画素の最小〜最大を広げるための、読まれない画素。
+    fn edged(lo: [u8; 4], hi: [u8; 4]) -> Image {
+        let mut pixels = Vec::new();
+        for y in 0..8_u32 {
+            for x in 0..40_u32 {
+                // 左の 10 列は lo、次の 10 列は hi、右は市松（透明な黒と、不透明な白）。
+                let color = match x {
+                    0..10 => lo,
+                    10..20 => hi,
+                    _ if (x + y) % 2 == 0 => [0, 0, 0, 0],
+                    _ => [255, 255, 255, 255],
+                };
+                pixels.extend_from_slice(&color);
+            }
+        }
+        Image::new(40, 8, pixels).expect("作れる")
+    }
+
+    // edged を幅 out_w に拡大・縮小して貼り、左の 2 色の画素だけを読む出力の画素について、チャンネル channel が lo と hi の間に収まるかを確かめる。読んだ画素は、中心から Lanczos の窓（片側 3 × 縮小の倍率）に 1 画素の余裕を足した列のうち、全部が左の 20 列に入るものだけ。調べた画素の数を返す。
+    fn checked_inside_range(
+        canvas: &Image,
+        lo: [u8; 4],
+        hi: [u8; 4],
+        out_w: u32,
+        channel: usize,
+    ) -> u32 {
+        let mask = square(0.0, 0.0, f64::from(out_w), 8.0, 0.0, out_w, 8);
+        let place = Place {
+            h: 8,
+            w: out_w,
+            x: 0,
+            y: 0,
+        };
+        let patched = patch_external(canvas, &mask, &edged(lo, hi), place).expect("貼れる");
+        let ratio = 40.0 / f64::from(out_w);
+        let reach = 3.0 * ratio.max(1.0);
+        let mut checked = 0;
+        for x in 0..out_w {
+            let center = (f64::from(x) + 0.5) * ratio;
+            // 読む最後の列（余裕つき）。左の 20 列より右へ出る画素は、調べない。
+            if center + reach + 1.5 >= 20.0 {
+                continue;
+            }
+            let value = pixel(&patched, x, 0)[channel];
+            let (low, high) = (lo[channel].min(hi[channel]), lo[channel].max(hi[channel]));
+            assert!(
+                (low..=high).contains(&value),
+                "{out_w} 幅 x={x} ch={channel}: {value}"
+            );
+            checked += 1;
+        }
+        checked
+    }
+
+    #[test]
+    fn 境目のある外部の画像を縮小しても拡大しても読んだ画素の色の範囲を超えない() {
+        // 暗い灰色 60 と明るい灰色 180 の境目。Lanczos は境目の両側で 60 を下回り 180 を上回る。キャンバスは不透明。
+        let canvas = opaque(80, 8);
+        let (lo, hi) = ([60, 60, 60, 255], [180, 180, 180, 255]);
+
+        // 20 幅は縮小（2 倍）、80 幅は拡大（2 倍）。赤・緑・青のどれも、60〜180 に収まる。
+        for out_w in [20, 80] {
+            for channel in 0..3 {
+                let checked = checked_inside_range(&canvas, lo, hi, out_w, channel);
+                assert!(checked >= 5, "{out_w} 幅で調べた画素が少ない: {checked}");
+            }
+        }
+    }
+
+    #[test]
+    fn 透明度に境目のある外部の画像を縮小しても拡大しても透明度が読んだ画素の範囲を超えない() {
+        // 透明度 100 と 200 の境目。透明なキャンバスに貼ると、出力の透明度がそのまま見える。
+        let canvas = Image::new(80, 8, vec![0; 80 * 8 * 4]).expect("作れる");
+        let (lo, hi) = ([128, 128, 128, 100], [128, 128, 128, 200]);
+
+        for out_w in [20, 80] {
+            let checked = checked_inside_range(&canvas, lo, hi, out_w, 3);
+            assert!(checked >= 5, "{out_w} 幅で調べた画素が少ない: {checked}");
+        }
     }
 }

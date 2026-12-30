@@ -1,7 +1,7 @@
 // paint view の計算（DESIGN §5・§6）。キャンバスの一部（bbox）を切り出して、指定の倍率で拡大・縮小した画像を作る。
 // ここは計算だけ。ファイルへの保存や JSON は paint-infra と paint-cli が受け持つ。
 
-use crate::color::{linear_table, linear_to_srgb};
+use crate::color::{clamp_to_read, linear_table, linear_to_srgb};
 use crate::image::{Image, ImageError, MAX_BYTES};
 use std::collections::BTreeMap;
 // Range は、a..b の型（始まりと終わりの手前）。
@@ -14,6 +14,9 @@ pub const MAX_SIDE_LIMIT: u32 = 8192;
 
 // Lanczos の窓の広さ（片側 3 画素）。この外の画素は混ぜない。
 const LANCZOS_REACH: f64 = 3.0;
+
+// 横に混ぜた 1 列ぶんの値の数。混ぜた値（赤・緑・青・透明度の 4 つ）、読んだ画素の最小の 4 つ、最大の 4 つの順に並べる。
+const COLUMN_VALUES: usize = 12;
 
 // 切り出す範囲。x, y は左上、w, h は幅と高さ（キャンバスの画素の単位）。
 // Copy は、代入しても元の値がそのまま使える（コピーされる）印。小さい値の型に付ける。
@@ -176,14 +179,33 @@ pub fn resample(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Imag
 // `resample` と同じ。さらに、window が空のとき（Empty）と、出力からはみ出すとき（OutsideImage）。
 pub fn resample_window(src: &Image, plan: &ViewPlan, window: Bbox) -> Result<Image, ViewError> {
     // 確かめて、窓の分の画素列を作る。? は、失敗ならその誤りで関数を終える。
-    let pixels = window_pixels(src, plan, window)?;
+    let pixels = window_pixels(src, plan, window, false)?;
 
     // 窓の大きさの画像にする。map_err は、誤りの型を ViewError に包み替える。最後の式なので戻り値。
     Image::new(window.w, window.h, pixels).map_err(ViewError::Image)
 }
 
-// 確かめてから（切り出す範囲・出力の大きさ・窓）、窓の分の画素列を作る。確かめるのは実行の文なので、let の並びとは別の関数に分ける。
-fn window_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Result<Vec<u8>, ViewError> {
+/// `resample_window` と同じ窓の分の画素を、読んだ画素の最小〜最大（R・G・B・A ごと、線形・premultiplied）に収めて作る。Lanczos は、くっきりした境目で行きすぎるので、元の絵にない濃い色や明るい色が出ない。読んだ画素は、出力の 1 画素が混ぜる、横と縦の全部の画素。`patch --from external` が使う（`view` は収めない）。
+/// # Errors
+/// `resample_window` と同じ。
+pub fn resample_window_bounded(
+    src: &Image,
+    plan: &ViewPlan,
+    window: Bbox,
+) -> Result<Image, ViewError> {
+    // 確かめて、収めた窓の分の画素列を作る。
+    let pixels = window_pixels(src, plan, window, true)?;
+
+    Image::new(window.w, window.h, pixels).map_err(ViewError::Image)
+}
+
+// 確かめてから（切り出す範囲・出力の大きさ・窓）、窓の分の画素列を作る。確かめるのは実行の文なので、let の並びとは別の関数に分ける。bounded が true なら、読んだ画素の最小〜最大に収める。
+fn window_pixels(
+    src: &Image,
+    plan: &ViewPlan,
+    window: Bbox,
+    bounded: bool,
+) -> Result<Vec<u8>, ViewError> {
     // 切り出す範囲が画像の中か。
     ensure_inside(src, plan)?;
     // 出力の大きさが作れる大きさか。
@@ -192,7 +214,7 @@ fn window_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Result<Vec<u8>, 
     ensure_window(plan, window)?;
 
     // 確かめ終えたので、画素列を作って成功として返す。
-    Ok(lanczos_pixels(src, plan, window))
+    Ok(lanczos_pixels(src, plan, window, bounded))
 }
 
 // 出力の全体を表す window。
@@ -271,7 +293,7 @@ fn lanczos(x: f64) -> f64 {
     LANCZOS_REACH * libm::sin(pi_x) * libm::sin(pi_x / LANCZOS_REACH) / (pi_x * pi_x)
 }
 
-// 横に混ぜる。table は、0〜255 の線形の値の表（lanczos_pixels が 1 回だけ作って、行ごとに使い回す）。切り出した範囲の 1 行（row 行目）から、出力の幅の分だけ、線形・premultiplied の 4 値（赤・緑・青・透明度）を作って並べる。
+// 横に混ぜる。table は、0〜255 の線形の値の表（lanczos_pixels が 1 回だけ作って、行ごとに使い回す）。切り出した範囲の 1 行（row 行目）から、出力の幅の分だけ、線形・premultiplied の 4 値（赤・緑・青・透明度）を作って並べる。続けて、混ぜた画素の最小の 4 値と最大の 4 値も並べる（1 列 COLUMN_VALUES 個）。
 fn horizontal_row(
     src: &Image,
     plan: &ViewPlan,
@@ -282,9 +304,11 @@ fn horizontal_row(
     let width = src.width() as usize;
     let start = ((plan.src.y as usize + row) * width + plan.src.x as usize) * 4;
     let line = &src.pixels()[start..];
-    let mut mixed = Vec::with_capacity(cols.len() * 4);
+    let mut mixed = Vec::with_capacity(cols.len() * COLUMN_VALUES);
     for taps in cols {
         let mut sum = [0.0_f32; 4];
+        let mut low = [f32::INFINITY; 4];
+        let mut high = [f32::NEG_INFINITY; 4];
         for &(at, weight) in taps {
             let pixel = &line[at * 4..at * 4 + 4];
             let alpha = f32::from(pixel[3]) / 255.0;
@@ -292,8 +316,19 @@ fn horizontal_row(
             sum[1] += weight * alpha * table[usize::from(pixel[1])];
             sum[2] += weight * alpha * table[usize::from(pixel[2])];
             sum[3] += weight * alpha;
+            // 混ぜる前の、この画素の線形・premultiplied の 4 値。最小と最大に入れる。
+            let value = [
+                alpha * table[usize::from(pixel[0])],
+                alpha * table[usize::from(pixel[1])],
+                alpha * table[usize::from(pixel[2])],
+                alpha,
+            ];
+            low = [0, 1, 2, 3].map(|c| low[c].min(value[c]));
+            high = [0, 1, 2, 3].map(|c| high[c].max(value[c]));
         }
         mixed.extend(sum);
+        mixed.extend(low);
+        mixed.extend(high);
     }
     mixed
 }
@@ -336,8 +371,8 @@ fn ensure_output(plan: &ViewPlan) -> Result<(), ViewError> {
 
 // Lanczos で混ぜる。出力の行ごとに、必要な元の行だけを横に混ぜ（cache に覚える）、縦に混ぜて、すぐ sRGB の 8 ビットにする。
 // 出力の行が進むと、使う元の行も先へ進むので、もう使わない行は cache から捨てる。メモリに持つのは、窓の幅の分の行（縮小で約 6 × 倍率 + 1 行）だけ。
-// window は、出力のうち作る長方形（出力の左上が原点）。全体なら (0, 0, out_w, out_h)。窓の分の行と列だけ重みを作り、窓の分だけ画素を確保する。
-fn lanczos_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Vec<u8> {
+// window は、出力のうち作る長方形（出力の左上が原点）。全体なら (0, 0, out_w, out_h)。bounded が true なら、混ぜた値を、読んだ画素の最小〜最大に収める。窓の分の行と列だけ重みを作り、窓の分だけ画素を確保する。
+fn lanczos_pixels(src: &Image, plan: &ViewPlan, window: Bbox, bounded: bool) -> Vec<u8> {
     // x..y は、x から y の手前までの範囲。窓の列の分だけ、重みを作る。
     let cols = lanczos_taps(plan.src.w, plan.out_w, window.x..window.x + window.w);
     // 窓の行の分だけ、重みを作る。
@@ -357,7 +392,7 @@ fn lanczos_pixels(src: &Image, plan: &ViewPlan, window: Bbox) -> Vec<u8> {
                 .or_insert_with(|| horizontal_row(src, plan, &cols, &table, row));
         }
         // 縦に混ぜて、窓の幅の分の 1 行を pixels に足す。
-        mix_row(&cache, taps, window.w as usize, &mut pixels);
+        mix_row(&cache, taps, window.w as usize, bounded, &mut pixels);
     }
     pixels
 }
@@ -410,26 +445,37 @@ fn sample_pixels(src: &Image, plan: &ViewPlan, sampling: Sampling) -> Result<Vec
     ensure_output(plan)?;
     Ok(match sampling {
         // Lanczos は、出力の全体を窓にして作る。
-        Sampling::Lanczos => lanczos_pixels(src, plan, full_window(plan)),
+        Sampling::Lanczos => lanczos_pixels(src, plan, full_window(plan), false),
         Sampling::Nearest => nearest_pixels(src, plan),
     })
 }
 
-// 縦に混ぜる。出力の 1 行ぶん（幅 out_w）を、cache にある横に混ぜた行から作り、sRGB の 8 ビットにして pixels に足す。
+// 縦に混ぜる。出力の 1 行ぶん（幅 out_w）を、cache にある横に混ぜた行から作り、sRGB の 8 ビットにして pixels に足す。bounded が true なら、読んだ画素（横も縦も、混ぜた全部）の最小〜最大に収めてから戻す。
 fn mix_row(
     cache: &BTreeMap<usize, Vec<f32>>,
     taps: &[(usize, f32)],
     out_w: usize,
+    bounded: bool,
     pixels: &mut Vec<u8>,
 ) {
     for col in 0..out_w {
+        let at = col * COLUMN_VALUES;
         let mut sum = [0.0_f32; 4];
+        let mut low = [f32::INFINITY; 4];
+        let mut high = [f32::NEG_INFINITY; 4];
         for &(row, weight) in taps {
-            let at = col * 4;
-            // zip は 2 つの並びを組にして順に回す。iter_mut は、書き換えながら回す。
-            for (total, value) in sum.iter_mut().zip(&cache[&row][at..at + 4]) {
+            let values = &cache[&row][at..at + COLUMN_VALUES];
+            // zip は 2 つの並びを組にして順に回す。iter_mut は、書き換えながら回す。sum は 4 つなので、混ぜた値の 4 つで止まる。
+            for (total, value) in sum.iter_mut().zip(values) {
                 *total += weight * value;
             }
+            low = [0, 1, 2, 3].map(|c| low[c].min(values[4 + c]));
+            high = [0, 1, 2, 3].map(|c| high[c].max(values[8 + c]));
+        }
+        if bounded {
+            // 収める処理は f64 で共通（clone と同じ）。f32 の値は f64 に正確に広がり、収めた値は元の f32 のどれかか間の値なので、f32 に戻しても変わらない。
+            let wide = |value: [f32; 4]| value.map(f64::from);
+            sum = clamp_to_read(wide(sum), wide(low), wide(high)).map(|value| value as f32);
         }
         pixels.extend(encode(&sum));
     }
@@ -439,7 +485,7 @@ fn mix_row(
 mod tests {
     use super::{
         Bbox, MAX_SIDE_LIMIT, Sampling, ViewError, ViewPlan, clipped_bbox, normalize, padded_bbox,
-        plan_view, resample, resample_window,
+        plan_view, resample, resample_window, resample_window_bounded,
     };
     use crate::color::{linear_to_srgb, srgb_to_linear};
     use crate::image::{Image, ImageError};
@@ -1408,5 +1454,38 @@ mod tests {
         assert_eq!(&out.pixels()[6 * 4..6 * 4 + 4], &[132, 132, 132, 255]);
         // 透明側の負の透明度は 0 に収まり、透明（色も 0）になる。
         assert_eq!(&out.pixels()[4..12], &[0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn 収める拡大は境目の行きすぎだけを抑え_view_の拡大は収めない() {
+        // 暗い灰色 60 と明るい灰色 180 の境目（4 画素ずつ）。縦は 1 画素。
+        let image = make(8, 1, |x, _| {
+            let v = if x < 4 { 60 } else { 180 };
+            [v, v, v, 255]
+        });
+        let plan = plan_view(whole(&image), 2.0, 1092).unwrap_or_else(|e| panic!("計画: {e:?}"));
+        let window = Bbox {
+            h: plan.out_h,
+            w: plan.out_w,
+            x: 0,
+            y: 0,
+        };
+
+        let free =
+            resample(&image, &plan, Sampling::Lanczos).unwrap_or_else(|e| panic!("変換: {e:?}"));
+        let bounded = resample_window_bounded(&image, &plan, window)
+            .unwrap_or_else(|e| panic!("変換: {e:?}"));
+
+        // 収めない view の拡大は、境目で 60 を下回り 180 を上回る。収めた拡大は、全部 60〜180。
+        assert!(free.pixels().chunks(4).any(|p| p[0] < 60));
+        assert!(free.pixels().chunks(4).any(|p| p[0] > 180));
+        assert!(
+            bounded
+                .pixels()
+                .chunks(4)
+                .all(|p| (60..=180).contains(&p[0]))
+        );
+        // 境目から遠い、行きすぎない画素は同じ。
+        assert_eq!(&bounded.pixels()[..4], &free.pixels()[..4]);
     }
 }

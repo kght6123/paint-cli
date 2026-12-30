@@ -58,9 +58,26 @@ pub fn linear_table() -> [f32; 256] {
     std::array::from_fn(|i| srgb_to_linear(i as u8))
 }
 
+/// 補間した線形・premultiplied の 4 値（赤・緑・青・透明度）を、読んだ画素の最小〜最大に収める（R・G・B・A ごと）。双三次や Lanczos は、くっきりした境目で行きすぎるので、元の絵にない濃い色や明るい色が出ないようにする。`clone` と `patch --from external` が使う。
+#[must_use]
+pub fn clamp_to_read(value: [f64; 4], low: [f64; 4], high: [f64; 4]) -> [f64; 4] {
+    [0, 1, 2, 3].map(|c| value[c].clamp(low[c], high[c]))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{linear_table, linear_to_srgb, srgb_to_linear, srgb_to_linear_f64};
+    use super::{clamp_to_read, linear_table, linear_to_srgb, srgb_to_linear, srgb_to_linear_f64};
+
+    #[test]
+    fn 読んだ画素の最小から最大の外の値は収まり中の値は変わらない() {
+        let low = [0.1, 0.2, 0.3, 0.4];
+        let high = [0.5, 0.6, 0.7, 0.8];
+
+        // 赤は下の外、緑は上の外、青は中、透明度は上ちょうど。
+        let clamped = clamp_to_read([0.0, 0.9, 0.5, 0.8], low, high);
+
+        assert_eq!(clamped, [0.1, 0.6, 0.5, 0.8]);
+    }
 
     #[test]
     fn 黒と白は線形でも0と1() {
