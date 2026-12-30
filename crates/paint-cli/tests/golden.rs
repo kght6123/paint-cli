@@ -900,6 +900,58 @@ mod golden {
         assert_eq!(golden_pixel("stroke_overlap", 0, 0), [0, 0, 128, 255]);
     }
 
+    // #[test] は、テストの関数の印（説明済み）。名前は日本語。見本の絵の数画素を、手計算した範囲と比べる（上の見本のテストと同じ流れ）。
+    #[test]
+    fn 斜めに並べた3色の見本は始まりの近くが最初の色で真ん中が黄色で終わりの近くが青に寄る() {
+        // 3 色は #ff2020・#ffe040・#2060ff。(6, 6) から (26, 26) へ並べるので、(8, 8) は 12.5%、(16, 16) は 52.5%、(23, 23) は 87.5% の位置。
+        // golden_pixel は、見本（expected.png）の (x, y) の画素 [R, G, B, A] を返す補助。
+        let first = golden_pixel("gradient_linear", 8, 8);
+        let middle = golden_pixel("gradient_linear", 16, 16);
+        let last = golden_pixel("gradient_linear", 23, 23);
+        // assert!(条件, 文) は、条件が false なら落ちる。&& は「かつ」。first[0] は R、[1] は G、[2] は B。範囲で確かめるのは、リニア光で混ぜて丸めるので、ぴったりの値は出ないため。{first:?} は、落ちたとき画素をデバッグの形で出す。
+        assert!(
+            first[0] >= 240 && first[1] <= 120 && first[2] <= 60,
+            "{first:?}"
+        );
+        // 真ん中は黄色（赤と緑が大きく、青が小さい）。
+        assert!(
+            middle[0] >= 230 && middle[1] >= 200 && middle[2] <= 110,
+            "{middle:?}"
+        );
+        // 終わりの近くは青に寄る（赤が小さく、青が大きい）。
+        assert!(last[0] <= 100 && last[2] >= 200, "{last:?}");
+        // ぼかしの外の隅は、入力の (40, 90, 160) のまま。
+        // assert_eq! は、配列どうしを中身で比べる。
+        assert_eq!(golden_pixel("gradient_linear", 31, 31), [40, 90, 160, 255]);
+    }
+
+    #[test]
+    fn 透明へ薄れる円形の見本は中心が白に近く半径の外は元のまま() {
+        // 色は #ffffff・#ff0080・透明な #ff0080。中心 (16, 16) から半径 11 まで。(15, 15) は中心から 0.7 画素で、ほぼ白（赤は 255）。
+        let center = golden_pixel("gradient_radial", 15, 15);
+        // == は等しいか。赤はちょうど 255、緑と青は 200 以上（ほぼ白）。
+        assert!(
+            center[0] == 255 && center[1] >= 200 && center[2] >= 200,
+            "{center:?}"
+        );
+        // 半径 11 の外は透明なので、入力のまま。入力は (x*255/31, y*255/31, 128)。
+        // 手で計算した値と、ぴったり比べる（塗られていない画素は、1 バイトも変わらない）。
+        assert_eq!(
+            golden_pixel("gradient_radial", 29, 16),
+            [238, 131, 128, 255]
+        );
+        assert_eq!(golden_pixel("gradient_radial", 16, 3), [131, 24, 128, 255]);
+        // 左上と右上の隅も、入力のまま。
+        assert_eq!(golden_pixel("gradient_radial", 31, 0), [255, 0, 128, 255]);
+        assert_eq!(golden_pixel("gradient_radial", 0, 0), [0, 0, 128, 255]);
+        // 中間の位置は、白でも桃色でも入力でもない色になる。
+        let ring = golden_pixel("gradient_radial", 20, 16);
+        // assert_ne! は、等しくないことを確かめる。
+        assert_ne!(ring, [255, 255, 255, 255]);
+        assert_ne!(ring, [255, 0, 128, 255]);
+        assert_ne!(ring, [164, 131, 128, 255]);
+    }
+
     #[test]
     fn なめらかな輪の見本は輪の中が塗った色で輪の外は元のまま() {
         // 輪は 5 つの点を順に通り、中心 (16, 16) の近くを囲む。#ff8000 は (255, 128, 0)。
