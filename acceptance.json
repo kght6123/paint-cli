@@ -17,7 +17,7 @@
     {"id": "D3", "design": "§8 Phase 2 の3", "text": "clone: 回転も反転もなければ patch --from self と同じ絵、90 度を 4 回・同じ反転を 2 回で元に戻る、範囲の外は変化 0、リプレイ一致", "passes": true},
     {"id": "D4", "design": "§8 Phase 2 の4", "text": "smudge: 一色の上では変化 0、strength が大きいほど遠くまで伸びる、筆の半径の外は変化 0、リプレイ一致", "passes": true},
     {"id": "E0", "design": "§8 Phase 3 のE0", "text": "patch --from external: 大きさを変えて貼っても、読んだ画素の最小〜最大を超える色が出ない、範囲の外は変化 0、リプレイ一致", "passes": true},
-    {"id": "E1", "design": "§8 Phase 3 のE1", "text": "stroke と smudge の --region: 濃さが全部 1 の範囲なら付けないときと同じ絵、範囲の外の線をまたいでも線の色が中へ伸びない、範囲の外は変化 0、リプレイ一致", "passes": false},
+    {"id": "E1", "design": "§8 Phase 3 のE1", "text": "stroke と smudge の --region: 濃さが全部 1 の範囲なら付けないときと同じ絵、範囲の外の線をまたいでも線の色が中へ伸びない、範囲の外は変化 0、リプレイ一致", "passes": true},
     {"id": "E2", "design": "§8 Phase 3 のE2", "text": "filter hdr: 強さを上げるほど元から離れる、肌の守りの真ん中の色（色相 50 度、L 0.85 以上、彩度 0.03〜0.06）の見本は暗くならない、縦横を入れ替えても同じ絵、1,248×1,632 の絵が pro-mbp で 5 秒以内、範囲の外は変化 0、リプレイ一致", "passes": false},
     {"id": "E3", "design": "§8 Phase 3 のE3", "text": "--match: 一定の色だけずれた絵を写すとまわりとの差が 1 段以内、差がなければ付けないときと同じ絵、範囲の外は変化 0、リプレイ一致", "passes": false},
     {"id": "E4", "design": "§8 Phase 3 のE4", "text": "--view: 同じ場所を絵の座標で書いたときと、同じ範囲と同じ絵になる、範囲の外は変化 0、リプレイ一致", "passes": true},

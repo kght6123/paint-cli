@@ -251,8 +251,11 @@ fn rollback_op(fields: &Fields) -> Result<Op, String> {
 // smudge の操作。points は [x, y] の配列、width と strength は数。
 // rollback_op や stroke_op と同じ形（説明済み）。失敗は、人が読む文（String）。
 fn smudge_op(fields: &Fields) -> Result<Op, String> {
-    // known は、知らない項目があれば Err にして、借りた fields を返す（説明済み）。許す名前は、type・op・points・width・strength。
-    let fields = known(fields, &["type", "op", "points", "width", "strength"])?;
+    // known は、知らない項目があれば Err にして、借りた fields を返す（説明済み）。許す名前は、type・op・points・width・strength・region。
+    let fields = known(
+        fields,
+        &["type", "op", "points", "width", "strength", "region"],
+    )?;
     // get は Option<&Value>。cloned で複製し、無ければ unwrap_or_default の既定値（null）にする。null は、下の from_value が断る（stroke_op と同じ）。
     let points = fields.get("points").cloned().unwrap_or_default();
 
@@ -261,6 +264,8 @@ fn smudge_op(fields: &Fields) -> Result<Op, String> {
         // from_value は、JSON の値を、左の型（Vec<Point>）に直す（説明済み）。形が違えば Err。map_err で、人が読む文にして、? で抜ける。|_| は、元のエラーの中身を使わない引数。
         points: from_value(points)
             .map_err(|_| "points は [x, y] の配列にしてください".to_string())?,
+        // region は省ける（省くと範囲を使わない）。
+        region: optional_text(fields, "region")?,
         // number は、下の関数。数の項目を取り出す（無い・数でない・null なら Err）。
         strength: number(fields, "strength")?,
         width: number(fields, "width")?,
@@ -272,7 +277,9 @@ fn stroke_op(fields: &Fields) -> Result<Op, String> {
     // known は、知らない項目があれば Err にして、借りた fields を返す。同じ名前の fields で作り直す（前の fields は使わなくなる）。
     let fields = known(
         fields,
-        &["type", "op", "points", "widths", "color", "feather"],
+        &[
+            "type", "op", "points", "widths", "color", "feather", "region",
+        ],
     )?;
     // text は、文字の項目を取り出す（無い・文字でないなら Err）。
     let color = text(fields, "color")?;
@@ -294,6 +301,8 @@ fn stroke_op(fields: &Fields) -> Result<Op, String> {
         // from_value は、作る型を左のフィールド（Vec<Point>）から決める。(f64, f64) の組は、[x, y] の配列から読める。形が違えば Err。
         points: from_value(points)
             .map_err(|_| "points は [x, y] の配列にしてください".to_string())?,
+        // region は省ける（省くと範囲を使わない）。
+        region: optional_text(fields, "region")?,
         // 太さは Vec<f64>。数でない要素や、配列でない値は Err。
         widths: from_value(widths).map_err(|_| "widths は数の配列にしてください".to_string())?,
     })
@@ -478,6 +487,7 @@ mod tests {
                 feather: 0.5,
                 image: image("a"),
                 points: vec![(0.5, 1.0), (7.0, -2.5)],
+                region: None,
                 seq: 8,
                 widths: vec![3.0, 0.0],
             },
@@ -485,6 +495,7 @@ mod tests {
                 color: RED,
                 feather: 0.5,
                 points: vec![(0.5, 1.0), (7.0, -2.5)],
+                region: None,
                 widths: vec![3.0, 0.0],
             },
         )
@@ -499,6 +510,7 @@ mod tests {
                 image: image("a"),
                 // vec![...] で点の並びを作る。(0.5, 1.0) の組が 1 点。負の値（-2.5）も、そのまま書かれることを確かめる。
                 points: vec![(0.5, 1.0), (7.0, -2.5)],
+                region: None,
                 seq: 11,
                 strength: 0.75,
                 width: 9.0,
@@ -506,6 +518,7 @@ mod tests {
             // 同じ意味の操作。ログの行にある image と seq は持たない。
             Op::Smudge {
                 points: vec![(0.5, 1.0), (7.0, -2.5)],
+                region: None,
                 strength: 0.75,
                 width: 9.0,
             },
@@ -702,6 +715,54 @@ mod tests {
 
             // parsed[0] は 1 つ目の NumberedOp。.op は操作。最後の "{line}" は、失敗したとき出す文（変数を埋める）。
             assert_eq!(parsed[0].op, expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn stroke_と_smudge_の_region_は文字で読み_省くか_null_なら範囲なし() {
+        let stroke = |region: &str| {
+            format!(
+                "{{\"op\":\"stroke\",\"points\":[[1,1],[5,1]],\"widths\":[2],\"color\":\"#ff0000\",\"feather\":0{region}}}"
+            )
+        };
+        let smudge = |region: &str| {
+            format!(
+                "{{\"op\":\"smudge\",\"points\":[[1,1],[5,1]],\"width\":5,\"strength\":0.5{region}}}"
+            )
+        };
+        let cases = [
+            ("", None),
+            (",\"region\":null", None),
+            (",\"region\":\"r1\"", Some("r1")),
+        ];
+
+        for (region, expected) in cases {
+            let (a, b) = (stroke(region), smudge(region));
+            let (a, b) = (
+                parse_ops(a.as_bytes()).expect(&a),
+                parse_ops(b.as_bytes()).expect(&b),
+            );
+
+            assert!(
+                matches!(&a[0].op, Op::Stroke { region, .. } if region.as_deref() == expected),
+                "{region}"
+            );
+            assert!(
+                matches!(&b[0].op, Op::Smudge { region, .. } if region.as_deref() == expected),
+                "{region}"
+            );
+        }
+    }
+
+    #[test]
+    fn stroke_と_smudge_の_region_が文字でなければ行番号つきの引数エラーになる() {
+        for text in [
+            r##"{"op":"stroke","points":[[1,1]],"widths":[2],"color":"#ff0000","feather":0,"region":1}"##,
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"width":5,"strength":0.5,"region":["r1"]}"##,
+        ] {
+            let error = parse_ops(text.as_bytes()).expect_err(text);
+
+            assert_eq!(error.line, Some(1), "{text}");
         }
     }
 

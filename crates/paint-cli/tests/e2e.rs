@@ -6409,8 +6409,8 @@ fn apply_の_stroke_の誤りは行番号つきの終了コード2で何も書�
         r##"{"op":"stroke","points":[[8,10],[32,10]],"widths":["4"],"color":"#ff0000","feather":0}"##,
         // 点が 3 つの数（[x, y] でない）。
         r##"{"op":"stroke","points":[[8,10,1],[32,10]],"widths":[4],"color":"#ff0000","feather":0}"##,
-        // 知らない項目（region）。
-        r##"{"op":"stroke","points":[[8,10],[32,10]],"widths":[4],"color":"#ff0000","feather":0,"region":"r1"}"##,
+        // 知らない項目（opacity）。
+        r##"{"op":"stroke","points":[[8,10],[32,10]],"widths":[4],"color":"#ff0000","feather":0,"opacity":1}"##,
         // 同じ点が続く。
         r##"{"op":"stroke","points":[[8,10],[8,10]],"widths":[4],"color":"#ff0000","feather":0}"##,
         // 太さが 0。

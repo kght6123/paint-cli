@@ -626,7 +626,7 @@ fn gradient_line(painted: &Filled, request: &Gradient) -> Value {
     })
 }
 
-/// paint smudge --points "x,y x,y ..." --width w --strength s [--dry-run] [--expected-revision N]: 線に沿って色を引きのばして、新しい画像（blob）にする。
+/// paint smudge --points "x,y x,y ..." --width w --strength s [--region r1] [--dry-run] [--expected-revision N]: 線に沿って色を引きのばして、新しい画像（blob）にする。
 /// --dry-run は、何も書かずに、bbox（線を囲む四角に筆の半径を足したもの）と触れるタイルの数だけを返す。入力の確かめと計算量の上限は本番と同じ。
 /// # Errors
 /// .paint か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、点・太さ・strength が不正・計算の量が上限を超える・筆が画像に届かない（2）、読めない・書けない（1）。
@@ -664,11 +664,11 @@ fn run_smudge_write(request: &Smudge) -> Result<(), Failure> {
     Ok(())
 }
 
-// 引きのばした結果の 1 行。fill と同じ項目（region_id は無し）に、頼んだ点・太さ・strength を足す。
+// 引きのばした結果の 1 行。fill と同じ項目に、頼んだ点・太さ・strength を足す（--region を付けたときは region_id も足す）。
 // Value は serde_json の JSON の値。json! で作って返す（stroke_line と同じ。説明済み）。
 fn smudge_line(smeared: &Filled, request: &Smudge) -> Value {
     // json!({ ... }) は、JSON を書いたとおりに作る。{ } の中に Rust の値をそのまま書ける（説明済み）。
-    json!({
+    let mut line = json!({
         "command": "smudge",
         "dry_run": false,
         // 点（(f64, f64) の組）を [x, y] の JSON の配列にして集める。point.0・point.1 は、組の 1 つ目・2 つ目（説明済み）。::<Vec<_>> は集め先の型の指定。
@@ -682,10 +682,16 @@ fn smudge_line(smeared: &Filled, request: &Smudge) -> Value {
         "bbox": bbox_json(&smeared.preview.bbox),
         "tiles": smeared.preview.tiles,
         "project_revision": smeared.project_revision,
-    })
+    });
+    // --region を付けたときだけ、範囲の id を足す（付けないときの出力は今までと同じ）。
+    if let Some(id) = &request.region {
+        line["region_id"] = json!(id);
+    }
+
+    line
 }
 
-/// paint stroke --points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ [--dry-run] [--expected-revision N]: 太さの変わるなめらかな線を引いて、新しい画像（blob）にする。
+/// paint stroke --points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ [--region r1] [--dry-run] [--expected-revision N]: 太さの変わるなめらかな線を引いて、新しい画像（blob）にする。
 /// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
 /// # Errors
 /// .paint か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、点・太さ・feather が不正・計算の量が上限を超える・線が画像に届かない（2）、読めない・書けない（1）。
@@ -722,10 +728,10 @@ fn run_stroke_write(request: &Stroke) -> Result<(), Failure> {
     Ok(())
 }
 
-// 引いた結果の 1 行。fill と同じ項目（region_id は無し）に、頼んだ点・太さ・ぼかしを足す。
+// 引いた結果の 1 行。fill と同じ項目に、頼んだ点・太さ・ぼかしを足す（--region を付けたときは region_id も足す）。
 // Value は serde_json の JSON の値。json! で作って返す。
 fn stroke_line(drawn: &Filled, request: &Stroke) -> Value {
-    json!({
+    let mut line = json!({
         // json!({ ... }) は、JSON を書いたとおりに作る。{ } の中に Rust の値をそのまま書ける。
         "command": "stroke",
         "dry_run": false,
@@ -741,7 +747,13 @@ fn stroke_line(drawn: &Filled, request: &Stroke) -> Value {
         "bbox": bbox_json(&drawn.preview.bbox),
         "tiles": drawn.preview.tiles,
         "project_revision": drawn.project_revision,
-    })
+    });
+    // --region を付けたときだけ、範囲の id を足す（付けないときの出力は今までと同じ）。
+    if let Some(id) = &request.region {
+        line["region_id"] = json!(id);
+    }
+
+    line
 }
 
 /// paint patch --region r1 --from self --offset dx,dy [--dry-run] [--expected-revision N]: 範囲の窓に、画像の中の別の場所（コピー先 + offset）の画素を重ねて、新しい画像（blob）にする。
@@ -1481,6 +1493,7 @@ mod tests {
             feather: 0.5,
             // vec![...] で Vec を作る。点は (x, y) の組。負の座標もそのまま出る。
             points: vec![(1.0, 2.5), (-3.0, 4.0)],
+            region: None,
             widths: vec![2.0, 0.0],
         };
 
@@ -1515,6 +1528,7 @@ mod tests {
         let request = Smudge {
             expected_revision: None,
             points: vec![(1.0, 2.5), (-3.0, 4.0)],
+            region: None,
             strength: 0.75,
             width: 9.0,
         };
@@ -1533,6 +1547,36 @@ mod tests {
                 "tiles": 3, "project_revision": 9
             })
         );
+    }
+
+    #[test]
+    fn stroke_と_smudge_の行は範囲を付けたときだけ_region_id_を足す() {
+        let done = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        let stroke = Stroke {
+            color: [1, 171, 255, 0],
+            expected_revision: None,
+            feather: 0.5,
+            points: vec![(1.0, 2.5), (-3.0, 4.0)],
+            region: Some("r2".to_string()),
+            widths: vec![2.0],
+        };
+        let smudge = Smudge {
+            expected_revision: None,
+            points: vec![(1.0, 2.5), (-3.0, 4.0)],
+            region: Some("r2".to_string()),
+            strength: 0.75,
+            width: 9.0,
+        };
+
+        assert_eq!(stroke_line(&done, &stroke)["region_id"], "r2");
+        assert_eq!(smudge_line(&done, &smudge)["region_id"], "r2");
     }
 
     #[test]
