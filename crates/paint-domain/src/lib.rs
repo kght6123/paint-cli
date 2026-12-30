@@ -14,6 +14,7 @@ pub mod orient;
 pub mod patch;
 pub mod pick;
 pub mod region;
+// smudge.rs も同じ。
 pub mod smudge;
 // stroke.rs も同じ。
 pub mod stroke;
