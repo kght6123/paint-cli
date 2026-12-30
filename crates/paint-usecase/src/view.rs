@@ -2,7 +2,12 @@ use crate::codec::ImageCodec;
 use crate::error::Error;
 use crate::export::{expected_len, verified_image};
 use crate::store::ProjectReader;
-use paint_domain::view::{Bbox, Sampling, ViewPlan, padded_bbox, plan_view, resample};
+use paint_domain::view::{
+    Bbox, Sampling, ViewError, ViewPlan, clipped_bbox, padded_bbox, plan_view, resample,
+};
+
+// --bbox の書き方の説明。誤りの文と警告の文に入れる。
+pub const BBOX_FORM: &str = "--bbox は x,y,幅,高さ（左上の x,左上の y,幅,高さ。右下の点ではありません）の形で書きます。例 100,50,200,150";
 
 // view の頼み方。bbox は切り出したい範囲、context_pad はその周りに足す余白、scale は倍率、max_side は出力の長い辺の上限、sampling は拡大・縮小のやり方。
 // f64 を持つので Eq は付けられない（NaN どうしは等しくないため）。PartialEq だけ付ける。
@@ -24,9 +29,18 @@ pub struct ViewInfo {
     pub request: ViewRequest,
 }
 
-// 記録した結果。id は vp-0001 のような viewport_id。
+// --bbox が絵の右か下にはみ出して、切り詰めたときの知らせ。clipped は切り詰めた後の bbox、image_width と image_height は絵の大きさ。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BboxClip {
+    pub clipped: Bbox,
+    pub image_height: u32,
+    pub image_width: u32,
+}
+
+// 記録した結果。id は vp-0001 のような viewport_id。clip は、--bbox を切り詰めたときだけ Some（--context-pad の余白だけがはみ出したときは None）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedView {
+    pub clip: Option<BboxClip>,
     pub id: String,
     pub info: ViewInfo,
 }
@@ -58,7 +72,14 @@ pub fn view(
         request.context_pad,
         reference.width,
         reference.height,
-    )?;
+    )
+    .map_err(|error| view_error(error, request.bbox, reference.width, reference.height))?;
+    let clip =
+        clipped_bbox(request.bbox, reference.width, reference.height).map(|clipped| BboxClip {
+            clipped,
+            image_height: reference.height,
+            image_width: reference.width,
+        });
     let plan = plan_view(padded, request.scale, request.max_side)?;
     let expected = expected_len(reference)?;
     let pixels = source.read_blob(&reference.blob, expected)?;
@@ -73,12 +94,24 @@ pub fn view(
     };
     let id = sink.save_view(&png, &info)?;
 
-    Ok(SavedView { id, info })
+    Ok(SavedView { clip, id, info })
+}
+
+// 頼み方の誤りを Error にする。bbox が絵に全く重ならない誤りだけは、絵の大きさと値の形を文に入れる。
+fn view_error(error: ViewError, bbox: Bbox, width: u32, height: u32) -> Error {
+    // matches! は、値が形に合うかを true か false で返す。
+    if !matches!(error, ViewError::OutsideImage) {
+        return Error::from(error);
+    }
+
+    Error::InvalidInput(format!(
+        "--bbox {bbox} は絵（幅 {width}、高さ {height}）の外です。左上の点が絵の中に入るように書いてください。{BBOX_FORM}"
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewInfo, ViewRequest, ViewSink, view};
+    use super::{BBOX_FORM, ViewInfo, ViewRequest, ViewSink, view};
     use crate::codec::ImageCodec;
     use crate::error::Error;
     use crate::store::{ImageRef, Project, ProjectReader};
@@ -244,6 +277,59 @@ mod tests {
         assert_eq!(saved.info.blob, source().project.expect("ある").image.blob);
         assert_eq!(saved.info.request, request);
         assert_eq!(sink.saved.borrow()[0].1, saved.info);
+    }
+
+    #[test]
+    fn bbox_が右か下にはみ出せば切り詰めた範囲と絵の大きさを返す() {
+        let request = ViewRequest {
+            bbox: Bbox {
+                h: 1,
+                w: 9,
+                x: 3,
+                y: 1,
+            },
+            ..request()
+        };
+
+        let saved = view(&source(), &FakeCodec, &sink(), &request).expect("できる");
+
+        let clip = saved.clip.expect("切り詰めた");
+        assert_eq!(clip.clipped.to_string(), "3,1,1,1");
+        assert_eq!((clip.image_width, clip.image_height), (4, 2));
+    }
+
+    #[test]
+    fn 余白だけがはみ出したときは切り詰めた知らせを返さない() {
+        let request = ViewRequest {
+            context_pad: 5,
+            ..request()
+        };
+
+        let saved = view(&source(), &FakeCodec, &sink(), &request).expect("できる");
+
+        assert_eq!(saved.clip, None);
+    }
+
+    #[test]
+    fn 絵に重ならない_bbox_の誤りは書いた四角と絵の大きさと値の形を含む() {
+        let request = ViewRequest {
+            bbox: Bbox {
+                h: 1,
+                w: 1,
+                x: 4,
+                y: 0,
+            },
+            ..request()
+        };
+
+        let result = view(&source(), &FakeCodec, &sink(), &request);
+
+        let Err(Error::InvalidInput(message)) = result else {
+            panic!("入力の誤りになるはず: {result:?}");
+        };
+        assert!(message.contains("4,0,1,1"), "{message}");
+        assert!(message.contains("幅 4、高さ 2"), "{message}");
+        assert!(message.contains(BBOX_FORM), "{message}");
     }
 
     #[test]

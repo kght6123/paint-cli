@@ -2,6 +2,8 @@
 // commands は、コマンドごとの組み立て（本物のファイルや PNG の部品を usecase に渡す）。
 // apply_command は、apply の組み立て（commands.rs が大きいので別にした）。
 mod apply_command;
+// bbox_warning は、view の --bbox を切り詰めたときの警告の出し方（bbox_warning.rs）。
+mod bbox_warning;
 // color_warning は、sRGB と確認できない入力画像への警告の出し方（color_warning.rs）。
 mod color_warning;
 mod commands;
@@ -56,6 +58,9 @@ use std::process::ExitCode;
 #[derive(Parser)]
 // command(...) は clap への設定。name は表示するコマンド名、version は Cargo.toml の version を --version に出す。
 #[command(name = "paint", version)]
+/// エージェント向けのレタッチ CLI。絵の一部を見て（view）、範囲を作り（region）、塗る・写す・線を引くなどの直しを重ねる
+///
+/// コマンドごとの使い方は paint <コマンド> --help で見られる。
 // struct は、いくつかの値をまとめる型。
 // （下の Cli は、引数の全体。サブコマンドを1つ必ず受け取る。付けなければ clap が引数エラー（終了コード2）にする。）
 struct Cli {
@@ -68,79 +73,142 @@ struct Cli {
 // サブコマンドの一覧。enum の形1つが、1つのコマンドに当たる。init・export・pick・view・region・fill・patch・checkpoint・rollback・apply がある。
 enum Command {
     // Apply は、NDJSON に書いた操作をまとめて実行する。
+    /// NDJSON に書いた操作をまとめて実行する（全部成功か、全部なし）
+    ///
+    /// ファイルの 1 行が 1 つの操作。ログ（log.ndjson）を --blobs 付きで渡すと、空のフォルダで絵を再生できる。
     Apply(ApplyArgs),
     // Checkpoint は、いまの状態を新しい id（cp-0001 の形）で残す。引数は CheckpointArgs にまとめる。
+    /// いまの絵に、チェックポイント（戻れる印）を付ける
+    ///
+    /// 新しい id（cp-0001 の形）を返す。rollback で、その時点の絵へ戻せる。
     Checkpoint(CheckpointArgs),
     // Clone は、範囲に、絵の別の場所を回したり裏返したりして写す。--region r1 --source x,y --dest x,y [--rotate 度] [--flip horizontal|vertical]。
     // Clone(CloneArgs) は、値を 1 つ持つ形（Gradient と同じ）。形の名前の Clone は、derive(Clone) の機能の Clone とは別のもの。
+    /// 範囲に、絵の別の場所を回したり裏返したりして写す（コピースタンプ）
+    ///
+    /// --source の点が --dest の点に重なるように写す。先に裏返し、次に回す。写す元は、この操作の前の絵。
     Clone(CloneArgs),
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
+    /// いまの絵を sRGB 8bit の PNG に書き出す
+    ///
+    /// 出力先のフォルダは先に作っておく。.paint の中には書けない。
     Export {
+        /// 書き出す PNG のパス。例 out.png
+        #[arg(value_name = "出力の PNG")]
         out: PathBuf,
     },
     // Fill は、範囲を単色で塗って、新しい画像にする。--region r1 --color '#rrggbb' か '#rrggbbaa'。
+    /// 範囲を単色で塗る
+    ///
+    /// 範囲のふちのぼかしに合わせて、色が混ざる。
     Fill {
-        #[arg(long, value_parser = commands::parse_rgba)]
+        /// 塗る色。#rrggbb（不透明）か #rrggbbaa（aa が透明度）。16 進で、大文字でも小文字でもよい。例 #ff8800
+        #[arg(long, value_name = "#rrggbb", value_parser = commands::parse_rgba)]
         // value_parser に自分の関数 parse_rgba を渡して、文字を色にする。失敗は引数エラー（終了コード2）。
         color: Rgba,
+        /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
         #[arg(long)]
         dry_run: bool,
-        #[arg(long)]
+        /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
+        #[arg(long, value_name = "版")]
         expected_revision: Option<u64>,
-        #[arg(long)]
+        /// 塗る範囲の id。region add が返す。例 r1
+        #[arg(long, value_name = "範囲の id")]
         // String は、持ち主のある文字。r1 のような範囲の id。
         region: String,
     },
     // Gradient は、範囲を、移り変わる色で塗って、新しい画像にする。--region r1 --colors "#rrggbb #rrggbb" --start x,y --end x,y [--shape linear|radial]。
     // Gradient(GradientArgs) は、値を 1 つ持つ形。引数が多いので、struct（GradientArgs）にまとめた（Stroke と同じ）。
+    /// 範囲を、移り変わる色で塗る（ぼかし塗り）
+    ///
+    /// --start から --end までに、色を等間隔で並べる。linear は向きに沿って、radial は --start を中心にして変わる。
     Gradient(GradientArgs),
     // Init { from: ... } のように名前つきの値を持つ。from が、--from に渡すファイルのパス。
+    /// PNG か JPEG の絵から、プロジェクト（.paint）を作る
+    ///
+    /// EXIF の向きを反映して、画素を確定する。sRGB と確認できない画像には警告を出す（色は変換しない）。
     Init {
+        /// もとにする画像のパス（PNG か JPEG）。例 in.png
         // arg(long) は、--from のように「--名前」で受け取る引数にする。
-        #[arg(long)]
+        #[arg(long, value_name = "画像のパス")]
         from: PathBuf,
     },
     // Patch は、範囲の窓に、ほかの画素を重ねる。引数が多いので、PatchArgs にまとめる。
+    /// 範囲に、ほかの画素を重ねる（絵の別の場所、または外の PNG）
+    ///
+    /// --from self は、絵の別の場所（--offset だけずらした所）から写す。--from external は、外の PNG（--path）を --place の四角に拡大・縮小して貼る。
     Patch(PatchArgs),
     // Pick は、画像の 1 画素の色を sRGB・線形・OKLab で返す。位置で受け取る引数 x,y（paint pick 3,4）。
+    /// 1 画素の色を、sRGB・リニア・OKLab で返す
+    ///
+    /// 座標は、絵の左上が 0,0。
     Pick {
-        #[arg(value_parser = commands::parse_point)]
+        /// 調べる画素の位置 x,y。0 以上の整数で、左上が 0,0。例 3,4
+        #[arg(value_name = "x,y", value_parser = commands::parse_point)]
         point: (u32, u32),
     },
     // Diff は、2 つのチェックポイントを比べて、結果の JSON と、見比べる画像（.paint/diffs/ に保存）を返す。読むだけ。
+    /// 2 つのチェックポイントを比べる（結果の JSON と、見比べる画像）
+    ///
+    /// 絵は変えない。画像（before・after・absdiff・bbox）は .paint/diffs/ に書き、JSON にそのパスを入れる。
     Diff {
-        #[arg(long)]
+        /// 比べる元のチェックポイントの id。例 cp-0001
+        #[arg(long, value_name = "チェックポイントの id")]
         from: String,
-        #[arg(long)]
+        /// 比べる先のチェックポイントの id。例 cp-0002
+        #[arg(long, value_name = "チェックポイントの id")]
         to: String,
     },
     // Serve は、閲覧専用の Web プレビューを 127.0.0.1 で起動する。--host は無い（127.0.0.1 固定）。
+    /// 閲覧専用の Web プレビューを起動する（127.0.0.1 だけ）
+    ///
+    /// 絵は変えない。画面は paint のバイナリに入っている。
     Serve(ServeArgs),
     // Region は範囲の操作。いまは add だけ（サブコマンドの中のサブコマンド）。
+    /// 範囲（ぼかし付きのマスク）を扱う
+    ///
+    /// いまは add だけ。範囲は塗る・写す・貼るコマンドの --region で使う。
     Region {
         // この項目の値を、サブコマンドとして読む指定。
         #[command(subcommand)]
         action: RegionAction,
     },
     // Rollback は、指定したチェックポイントの状態へ戻して、戻した状態を新しい id で残す。引数は RollbackArgs にまとめる。
+    /// 指定したチェックポイントの絵へ戻す
+    ///
+    /// 履歴は消さず、戻した状態を新しいチェックポイントの id で残す。
     Rollback(RollbackArgs),
     // Smudge は、線に沿って色を引きのばす（指先ツール）。--points "x,y x,y ..." --width w --strength s。
+    /// 線に沿って色を引きのばす（指先ツール）
+    ///
+    /// --points の順に 1 回だけなでる。塗りの中の色の段差をなじませるのに使う。
     Smudge(SmudgeArgs),
     // Stroke は、太さの変わるなめらかな線を引いて、新しい画像にする。--points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ（必須）。
     // Stroke(StrokeArgs) は、値を 1 つ持つ形（Rollback と同じ）。引数は StrokeArgs にまとめる。
+    /// 太さの変わるなめらかな線を引く
+    ///
+    /// --points の点を全部通る曲線を、--width の太さで引く。
     Stroke(StrokeArgs),
     // View は、画像の一部を切り出して拡大・縮小し、.paint/views/ に記録する。--bbox x,y,w,h と --scale は必須。
     // value_parser = 関数 は、文字を自分の関数で値にする（失敗は引数エラーになる）。default_value_t は、値で決める既定値。default_value は、文字で決める既定値（value_parser を通る）。
+    /// 絵の一部を切り出して拡大・縮小し、見る画像を作る
+    ///
+    /// 絵は変えない。画像は .paint/views/ に、vp-0001 の形の id で記録する。--bbox が絵の右か下にはみ出したら、絵の中に切り詰めて続け、標準エラーに警告を 1 行出す。
     View {
-        #[arg(long, value_parser = commands::parse_bbox)]
+        /// 切り出す四角 <x,y,幅,高さ>。左上の x,左上の y,幅,高さ（px）で、右下の点ではない。0 以上の整数。例 100,50,200,150
+        #[arg(long, value_name = "x,y,幅,高さ", value_parser = commands::parse_bbox)]
         bbox: Bbox,
-        #[arg(long, default_value_t = 0)]
+        /// bbox の 4 辺に足す余白（px）。絵の外には出ない。省くと 0
+        #[arg(long, value_name = "px", default_value_t = 0)]
         context_pad: u32,
-        #[arg(long, default_value_t = DEFAULT_MAX_SIDE)]
+        /// 出力の長い辺の上限（px）。1〜8192。省くと 1092
+        #[arg(long, value_name = "px", default_value_t = DEFAULT_MAX_SIDE)]
         max_side: u32,
-        #[arg(long, default_value = "lanczos", value_parser = commands::parse_sampling)]
+        /// 拡大・縮小のやり方。lanczos（なめらか）か nearest（画素をそのまま写す）。省くと lanczos
+        #[arg(long, value_name = "lanczos|nearest", default_value = "lanczos", value_parser = commands::parse_sampling)]
         sampling: Sampling,
-        #[arg(long)]
+        /// 倍率。0 より大きい数。長い辺が --max-side を超えるときは、収まる倍率になる。例 2
+        #[arg(long, value_name = "倍率")]
         scale: f64,
     },
 }
@@ -148,23 +216,32 @@ enum Command {
 #[derive(Args)]
 // file は名前なしの位置で受け取る（paint apply ops.ndjson）。
 struct ApplyArgs {
-    #[arg(long)]
+    /// 元のプロジェクトの blobs フォルダ。付けると、file を再生するログとして読み、必要な画像をここから（ハッシュを確かめて）写す。省くと、file は操作の列として実行する。例 元/.paint/blobs
+    #[arg(long, value_name = "blobs のフォルダ")]
     // --blobs があると、file を再生するログとして読む。
     blobs: Option<PathBuf>,
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
     #[arg(long)]
     dry_run: bool,
-    #[arg(long)]
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
+    #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
+    /// 操作を 1 行に 1 つ書いた NDJSON のパス（--blobs を付けたときは log.ndjson）。例 ops.ndjson
+    #[arg(value_name = "NDJSON のファイル")]
     file: PathBuf,
 }
 
 // checkpoint の引数。名前は、位置で受け取る（paint checkpoint 下書き。付けなくてもよい）。
 #[derive(Args)]
 struct CheckpointArgs {
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
     #[arg(long)]
     dry_run: bool,
-    #[arg(long)]
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
+    #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
+    /// チェックポイントの名前。100 文字まで。省くと名前なし。例 下書き
+    #[arg(value_name = "名前")]
     // Option<String> は、付けなければ None。
     name: Option<String>,
 }
@@ -172,12 +249,14 @@ struct CheckpointArgs {
 // serve の引数。--host は無い（127.0.0.1 固定）。--allow-host は何回でも付けられ、値は parse_allow_host で確かめる（失敗は引数エラー、終了コード2）。
 #[derive(Args)]
 struct ServeArgs {
+    /// 追加で許す Host。何回でも付けられる。省くと 127.0.0.1 と localhost だけ。例 example.test:8787
+    #[arg(long, value_name = "ホスト[:ポート]", value_parser = parse_allow_host)]
     // Vec<String> の引数は、--allow-host を何回付けてもよく、付けた値が全部入る（付けなければ空）。value_parser に自分の関数を渡して、1 つずつ確かめる。
-    #[arg(long, value_parser = parse_allow_host)]
     allow_host: Vec<String>,
+    /// 待ち受けるポート。0〜65535 で、0 なら OS が空いているポートを選ぶ。省くと 8787
     // 0 なら、OS が空いているポートを選ぶ。
     // u16 は 0〜65535 の整数。範囲の外（70000 など）は clap が引数エラー（終了コード2）にする。default_value_t は、値で決める既定値。
-    #[arg(long, default_value_t = 8787)]
+    #[arg(long, value_name = "ポート", default_value_t = 8787)]
     port: u16,
 }
 
@@ -185,23 +264,29 @@ struct ServeArgs {
 #[derive(Args)]
 // derive(Args) は、フィールドをコマンドラインの引数にする（clap）。ServeArgs と同じ形。
 struct StrokeArgs {
+    /// 線の色。#rrggbb（不透明）か #rrggbbaa（aa が透明度）。半透明でも、線が自分と重なる所は濃くならない。例 #ff8800
     // フィールド名 color が --color になる（long）。value_parser = 関数 で、#rrggbb の文を Rgba にする。
-    #[arg(long, value_parser = commands::parse_rgba)]
+    #[arg(long, value_name = "#rrggbb", value_parser = commands::parse_rgba)]
     color: Rgba,
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
     // bool は、付ければ true になる旗。dry_run は --dry-run という名前になる（_ は - に変わる）。
     #[arg(long)]
     dry_run: bool,
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
     // Option は、付けなければ None。
-    #[arg(long)]
+    #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
+    /// 線のふちのぼかし（ガウスの σ、px）。0〜1000 で、必須。ふつうの線は 0
     // allow_hyphen_values は、-1 のように - で始まる値も値として受け取る指定。feather は必須（Option ではない）。
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long, value_name = "σ", allow_hyphen_values = true)]
     feather: f64,
+    /// 線が通る点。空白で区切った x,y を 1 つ以上（絵の座標）。1 つなら丸い点になる。例 "10,10 50,40 90,10"
     // Vec を直接受けると複数回渡す引数になるので、包んだ Polygon にして、1 つの値を自分の関数で読む。
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_polygon)]
+    #[arg(long, value_name = "x,y x,y ...", allow_hyphen_values = true, value_parser = commands::parse_polygon)]
     points: commands::Polygon,
+    /// 線の太さ（直径、px）。カンマで区切って 1〜1000 個、各 0〜1000（全部 0 は不可）。線の長さを等分した位置に順に当て、間は直線でつなぐ。例 2,8,2
     // 太さも同じ。フィールド名は width で、--width になる（Widths に包む）。
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_widths)]
+    #[arg(long, value_name = "w1,w2,...", allow_hyphen_values = true, value_parser = commands::parse_widths)]
     width: commands::Widths,
 }
 
@@ -209,20 +294,25 @@ struct StrokeArgs {
 #[derive(Args)]
 // struct は、いくつかの値をまとめる型。clap が、この struct の項目を --名前 の引数として読む（StrokeArgs と同じ形）。項目は名前順に並べる。
 struct SmudgeArgs {
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
     // bool は、付ければ true になる旗。dry_run は --dry-run という名前になる（_ は - に変わる。説明済み）。
     #[arg(long)]
     dry_run: bool,
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
     // Option<u64> は、付けなければ None（説明済み）。
-    #[arg(long)]
+    #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
+    /// なでる線が通る点。空白で区切った x,y を 2 つ以上（絵の座標）。書いた順に 1 回だけなでる。例 "10,10 50,40 90,10"
     // allow_hyphen_values は、-1 のように - で始まる値も受け取る指定（説明済み）。value_parser = 関数 で、"x,y x,y" の文を Polygon にする（説明済み。Polygon は点の並びを包んだ型）。
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_polygon)]
+    #[arg(long, value_name = "x,y x,y ...", allow_hyphen_values = true, value_parser = commands::parse_polygon)]
     points: commands::Polygon,
+    /// 色を運ぶ強さ。0 より大きく 1 以下。1 なら、始まりの色を最後まで運ぶ。例 0.5
     // strength は f64（小数）。付けないと clap が断る（Option ではないので必須）。NaN などの確かめはユースケースがする。
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long, value_name = "強さ", allow_hyphen_values = true)]
     strength: f64,
+    /// 筆の直径（px）。1〜500 の 1 つの数。例 20
     // width も同じ。フィールド名が width なので --width になる。stroke の --width と違い、1 つの数。
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long, value_name = "px", allow_hyphen_values = true)]
     width: f64,
 }
 
@@ -231,30 +321,42 @@ struct SmudgeArgs {
 // #[derive(Args)]（上の行）は、struct の項目を、サブコマンドの引数として読めるようにする（説明済み）。項目は名前順に並べる。
 struct CloneArgs {
     // long は --dest の形で受け取る。allow_hyphen_values = true は、-1,2 のように - で始まる値も受け取る。value_parser = 関数 は、文字を自作の関数（parse_xy）で読む（説明済み）。
+    /// 写す先の点 x,y（絵の座標）。--source の点がここに重なる。--rotate と --flip の中心もこの点。例 120,80
     // paint_usecase::Point は、(f64, f64) の組。
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    #[arg(long, value_name = "x,y", allow_hyphen_values = true, value_parser = commands::parse_xy)]
     dest: paint_usecase::Point,
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
     // bool の引数は、付ければ true（値は取らない）。
     #[arg(long)]
     dry_run: bool,
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
     // Option は、付けなければ None（説明済み）。
-    #[arg(long)]
+    #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
+    /// 裏返す向き。horizontal（左右）か vertical（上下）。省くと裏返さない
     // 付けなければ裏返さない。
     // value_enum は、列挙（FlipArg）の形の名前から値を選ぶ。default_value_t が無く、Option なので、付けなければ None（反転しない）。
     // Option<FlipArg> は、FlipArg があるか無いか。
-    #[arg(long, value_enum)]
+    #[arg(long, value_name = "horizontal|vertical", value_enum)]
     flip: Option<FlipArg>,
+    /// 写す先の範囲の id。region add が返す。例 r1
     // String は、持ち主のある文字（範囲の id）。
-    #[arg(long)]
+    #[arg(long, value_name = "範囲の id")]
     region: String,
+    /// 回す角度（度）。画面で見て時計回りが正。-360〜360。省くと 0。例 -30
     // 画面で見て時計回りが正の度数。付けなければ 0。
     // default_value_t = 0.0 は、付けなかったときの既定値（説明済み）。-30 のような負の値も受け取る。
     // f64 は小数。
-    #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
+    #[arg(
+        long,
+        value_name = "度",
+        allow_hyphen_values = true,
+        default_value_t = 0.0
+    )]
     rotate: f64,
+    /// 写す元の点 x,y（絵の座標）。この点が --dest に重なる。例 40,30
     // dest と同じ。
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    #[arg(long, value_name = "x,y", allow_hyphen_values = true, value_parser = commands::parse_xy)]
     source: paint_usecase::Point,
 }
 
@@ -270,25 +372,32 @@ enum FlipArg {
 // #[derive(Args)] は、struct の項目を、サブコマンドの引数として読めるようにする（StrokeArgs と同じ）。
 #[derive(Args)]
 struct GradientArgs {
+    /// 並べる色。空白で区切って 2〜16 色。各色は #rrggbb か #rrggbbaa。--start から --end までに等間隔で並べる。例 "#ff0000 #0000ff"
     // long は、--colors のように「--名前」で受け取る。value_parser = 関数 は、文字を自作の関数で読む（失敗は引数エラー）。commands:: は、commands モジュールの中。
-    #[arg(long, value_parser = commands::parse_colors)]
+    #[arg(long, value_name = "#rrggbb #rrggbb ...", value_parser = commands::parse_colors)]
     colors: commands::Colors,
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
     // bool の引数は、付ければ true、付けなければ false（値は取らない）。
     #[arg(long)]
     dry_run: bool,
+    /// 色の変わり終わりの点 x,y（絵の座標）。--start と同じ点は不可。radial では、--start からここまでの距離が半径になる。例 200,150
     // allow_hyphen_values = true は、-1,2 のように - で始まる値も、値として受け取る。paint_usecase::Point は (f64, f64) の組。
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    #[arg(long, value_name = "x,y", allow_hyphen_values = true, value_parser = commands::parse_xy)]
     end: paint_usecase::Point,
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
     // Option は、付けなければ None。
-    #[arg(long)]
+    #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
-    #[arg(long)]
+    /// 塗る範囲の id。region add が返す。例 r1
+    #[arg(long, value_name = "範囲の id")]
     region: String,
+    /// 色の変わり方。linear（--start から --end への向き）か radial（--start を中心にした円）。省くと linear
     // 付けなければ linear。
     // value_enum は、列挙（ShapeArg）の形の名前から値を選ぶ。default_value_t = 値 は、付けなかったときの既定値。
-    #[arg(long, value_enum, default_value_t = ShapeArg::Linear)]
+    #[arg(long, value_name = "linear|radial", value_enum, default_value_t = ShapeArg::Linear)]
     shape: ShapeArg,
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    /// 色の変わり始めの点 x,y（絵の座標）。例 0,0
+    #[arg(long, value_name = "x,y", allow_hyphen_values = true, value_parser = commands::parse_xy)]
     start: paint_usecase::Point,
 }
 
@@ -304,11 +413,15 @@ enum ShapeArg {
 // rollback の引数。戻し先のチェックポイントの id は、位置で受け取る（paint rollback cp-0001）。
 #[derive(Args)]
 struct RollbackArgs {
+    /// 戻し先のチェックポイントの id。例 cp-0001
+    #[arg(value_name = "チェックポイントの id")]
     // 戻し先の id。付けなければ clap が引数エラー（終了コード2）にする。
     checkpoint: String,
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
     #[arg(long)]
     dry_run: bool,
-    #[arg(long)]
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
+    #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
 }
 
@@ -316,27 +429,34 @@ struct RollbackArgs {
 #[derive(Args)]
 // Patch の引数をまとめた構造体。derive(Args) は、clap が引数の一式として読む指定（Subcommand の中に、引数のまとまりを入れられる）。
 struct PatchArgs {
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
     #[arg(long)]
     // bool の引数は、付ければ true、付けなければ false（--dry-run）。
     dry_run: bool,
-    #[arg(long)]
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
+    #[arg(long, value_name = "版")]
     expected_revision: Option<u64>,
-    #[arg(long, value_enum)]
+    /// 写す元。self（絵の別の場所。--offset が要る）か external（外の PNG。--path と --place が要る）
+    #[arg(long, value_name = "self|external", value_enum)]
     // value_enum は、enum の形の名前だけを受け付ける指定。ほかの値は引数エラー（終了コード2）。
     from: PatchFrom,
+    /// --from self のときだけ。写す元の位置 = 貼る先の位置 + この差 dx,dy（px、整数。負でもよい）。例 -30,0
     // allow_hyphen_values は、-3,4 のように - で始まる値を、別の引数と見なさず値として受け取る指定。
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_offset)]
+    #[arg(long, value_name = "dx,dy", allow_hyphen_values = true, value_parser = commands::parse_offset)]
     // --from self のときだけ使う。Option は、付けなければ None。
     offset: Option<(i32, i32)>,
+    /// --from external のときだけ。貼る外の PNG のパス。例 face2.png
     // --from external のときだけ使う、外部の PNG のパス。
-    #[arg(long)]
+    #[arg(long, value_name = "PNG のパス")]
     // PathBuf は、ファイルの場所（パス）を持つ型。
     path: Option<PathBuf>,
+    /// --from external のときだけ。PNG を貼る四角 <x,y,幅,高さ>。左上の x,左上の y,幅,高さ（px）で、右下の点ではない。x,y は負でもよく、幅と高さは 1 以上の整数。PNG はこの大きさに拡大・縮小する。例 100,50,200,150
     // --from external のときだけ使う、貼る長方形 x,y,w,h。x, y は負の値もよい。
-    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_place)]
+    #[arg(long, value_name = "x,y,幅,高さ", allow_hyphen_values = true, value_parser = commands::parse_place)]
     // -5,-4,20,16 のように - で始まる値も受け取るので、allow_hyphen_values を付けた。
     place: Option<Place>,
-    #[arg(long)]
+    /// 貼る先の範囲の id。region add が返す。例 r1
+    #[arg(long, value_name = "範囲の id")]
     region: String,
 }
 
@@ -356,19 +476,27 @@ enum PatchFrom {
 // region の下の操作を並べる enum。1 つの形が 1 つのサブコマンド（Add → add）。
 enum RegionAction {
     // --polygon "x,y x,y x,y" は、空白で区切った点（3 つ以上）。allow_hyphen_values は、"-5,3 ..." のように - で始まる値を、オプションの名前と間違えず値として受け取る指定。
+    /// 多角形とぼかしから、範囲を作って記録する
+    ///
+    /// 新しい範囲の id（r1 の形）を返す。
     Add {
+        /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
         #[arg(long)]
         // bool の引数は、付ければ true、付けなければ false（--dry-run）。
         dry_run: bool,
-        #[arg(long)]
+        /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
+        #[arg(long, value_name = "版")]
         // Option は、付けなければ None。付ければ Some(値)。
         expected_revision: Option<u64>,
-        #[arg(long, allow_hyphen_values = true)]
+        /// 範囲のふちのぼかし（ガウスの σ、px）。0〜1000 で、必須。ぼかさないなら 0
+        #[arg(long, value_name = "σ", allow_hyphen_values = true)]
         // f64 は小数。-1 のような負の値も、まず値として受け取り、範囲の確かめは、ユースケースがする（終了コード2）。
         feather: f64,
-        #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_polygon)]
+        /// 範囲の多角形の頂点。空白で区切った x,y を 3 つ以上（絵の座標）。例 "10,10 90,10 50,80"
+        #[arg(long, value_name = "x,y x,y x,y ...", allow_hyphen_values = true, value_parser = commands::parse_polygon)]
         // value_parser に自分の関数を渡して、文字を Polygon にする。失敗は引数エラー（終了コード2）。
         polygon: commands::Polygon,
+        /// 付けると、点を順に全部通る、閉じたなめらかな輪を範囲にする。付けないと、点を結んだ多角形のまま
         // 付ければ、点を順に全部通る閉じた曲線を割った多角形を、範囲にする。付けなければ、点を結んだ多角形のまま。
         #[arg(long)]
         // bool は true か false。#[arg(long)] の bool は、--smooth を付けると true、付けないと false（値は取らない旗）。
@@ -665,4 +793,66 @@ fn run_serve(args: ServeArgs) -> Result<(), Failure> {
         allow_hosts: args.allow_host,
         port: args.port,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+    // CommandFactory は、Cli から clap の Command（コマンドの定義の木）を取り出す trait。
+    use clap::{Command, CommandFactory};
+
+    // 説明が空でなく、日本語を含むか（clap が自動で付ける英語の説明だけのものを見つけるため）。
+    fn has_japanese(text: &str) -> bool {
+        !text.is_ascii()
+    }
+
+    // コマンドの木を辿って、説明の無いコマンドと引数の名前を集める。help と version は clap が付けるので除く。
+    fn missing(command: &Command, path: &str, found: &mut Vec<String>) {
+        let about = command
+            .get_about()
+            .or_else(|| command.get_long_about())
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if !has_japanese(&about) {
+            found.push(format!("{path} の説明"));
+        }
+        for arg in command
+            .get_arguments()
+            .filter(|arg| !matches!(arg.get_id().as_str(), "help" | "version"))
+        {
+            let help = arg
+                .get_help()
+                .or_else(|| arg.get_long_help())
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let takes_value = arg.get_action().takes_values();
+            if !has_japanese(&help) {
+                found.push(format!("{path} の {} の説明", arg.get_id()));
+            }
+            // 値の名前を書かないと、clap が引数の名前を大文字にしたもの（CONTEXT_PAD など）を付ける。それが残っていたら、書き忘れ。
+            let derived = arg.get_id().as_str().to_uppercase();
+            let named = arg
+                .get_value_names()
+                .is_some_and(|names| names.iter().all(|name| name.as_str() != derived));
+            if takes_value && !named {
+                found.push(format!("{path} の {} の値の名前", arg.get_id()));
+            }
+        }
+        for sub in command
+            .get_subcommands()
+            .filter(|sub| sub.get_name() != "help")
+        {
+            missing(sub, &format!("{path} {}", sub.get_name()), found);
+        }
+    }
+
+    #[test]
+    fn 全部のコマンドと引数に日本語の説明と値の名前がある() {
+        let command = Cli::command();
+        let mut found = Vec::new();
+
+        missing(&command, "paint", &mut found);
+
+        assert!(found.is_empty(), "説明が無い: {found:?}");
+    }
 }

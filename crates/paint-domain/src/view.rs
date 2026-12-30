@@ -25,6 +25,13 @@ pub struct Bbox {
     pub y: u32,
 }
 
+// Display を実装すると、{} で文字にできる。bbox は、--bbox に書く形の x,y,幅,高さ にする。
+impl std::fmt::Display for Bbox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{},{},{},{}", self.x, self.y, self.w, self.h)
+    }
+}
+
 // 倍率の計算が決めた、出力の大きさと実際の倍率。src は余白を足したあとの切り出し範囲（左上が origin）。
 // scale_x, scale_y は、出力を整数 px に丸めたあとの実際の倍率（出力の幅 ÷ 切り出しの幅）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +115,21 @@ pub fn padded_bbox(bbox: Bbox, pad: u32, width: u32, height: u32) -> Result<Bbox
     let (x, w) = pad_axis(bbox.x, bbox.w, pad, width)?;
     let (y, h) = pad_axis(bbox.y, bbox.h, pad, height)?;
     Ok(Bbox { h, w, x, y })
+}
+
+/// bbox が画像の右か下にはみ出すとき、画像の中に切り詰めた bbox を返す。はみ出さなければ None。余白は足さない。
+/// bbox の左上が画像の中にあることを前提にする（`padded_bbox` が通ったあとに呼ぶ）。
+#[must_use]
+pub fn clipped_bbox(bbox: Bbox, width: u32, height: u32) -> Option<Bbox> {
+    let clipped = Bbox {
+        h: bbox.h.min(height.saturating_sub(bbox.y)),
+        w: bbox.w.min(width.saturating_sub(bbox.x)),
+        x: bbox.x,
+        y: bbox.y,
+    };
+
+    // bool の then_some は、true なら Some(値)、false なら None にする。
+    (clipped != bbox).then_some(clipped)
 }
 
 /// 切り出す範囲から、出力の大きさと実際の倍率を決める。
@@ -416,8 +438,8 @@ fn mix_row(
 #[cfg(test)]
 mod tests {
     use super::{
-        Bbox, MAX_SIDE_LIMIT, Sampling, ViewError, ViewPlan, normalize, padded_bbox, plan_view,
-        resample, resample_window,
+        Bbox, MAX_SIDE_LIMIT, Sampling, ViewError, ViewPlan, clipped_bbox, normalize, padded_bbox,
+        plan_view, resample, resample_window,
     };
     use crate::color::{linear_to_srgb, srgb_to_linear};
     use crate::image::{Image, ImageError};
@@ -543,6 +565,50 @@ mod tests {
                 y: 0
             })
         );
+    }
+
+    #[test]
+    fn 右か下にはみ出す_bbox_は切り詰めた_bbox_を返す() {
+        let bbox = Bbox {
+            h: 90,
+            w: 100,
+            x: 50,
+            y: 20,
+        };
+
+        assert_eq!(
+            clipped_bbox(bbox, 80, 100),
+            Some(Bbox {
+                h: 80,
+                w: 30,
+                x: 50,
+                y: 20
+            })
+        );
+    }
+
+    #[test]
+    fn 画像の中に収まる_bbox_は切り詰めない() {
+        let bbox = Bbox {
+            h: 5,
+            w: 30,
+            x: 50,
+            y: 5,
+        };
+
+        assert_eq!(clipped_bbox(bbox, 80, 10), None);
+    }
+
+    #[test]
+    fn bbox_は_x_y_幅_高さの形の文字になる() {
+        let bbox = Bbox {
+            h: 4,
+            w: 3,
+            x: 1,
+            y: 2,
+        };
+
+        assert_eq!(bbox.to_string(), "1,2,3,4");
     }
 
     #[test]
