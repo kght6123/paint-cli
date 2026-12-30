@@ -36,10 +36,13 @@ pub enum Op {
         offset: (i32, i32),
         region: String,
     },
+    // smooth は apply の入力だけが持つ（省くと false）。ログの行には書かない（ログには、なめらかにした後の点を polygon に書く）。
     RegionAdd {
         feather: f64,
         id: Option<String>,
         polygon: Vec<Point>,
+        // bool は true か false。RegionAdd の形が持つ値の 1 つ。
+        smooth: bool,
     },
     Rollback {
         id: Option<String>,
@@ -114,11 +117,15 @@ pub fn run_op(
             feather,
             id,
             polygon,
+            // パターンの中の名前は、取り出して変数にする。match が借りているので、smooth は &bool。
+            smooth,
         } => {
             let request = RegionAdd {
                 expected_revision: None,
                 feather: *feather,
                 polygon: polygon.clone(),
+                // feather と同じ。* で &bool から bool にする。
+                smooth: *smooth,
             };
             run_region_add(store, id.as_deref(), &request)
         }
@@ -372,6 +379,8 @@ pub(crate) mod tests {
             feather: 0.5,
             id: id.map(str::to_string),
             polygon: POLYGON.to_vec(),
+            // 新しい項目。今までのテストは smooth しない。
+            smooth: false,
         }
     }
 
@@ -423,6 +432,8 @@ pub(crate) mod tests {
             expected_revision: None,
             feather: 0.5,
             polygon: POLYGON.to_vec(),
+            // 同じ。
+            smooth: false,
         };
         let mark = CheckpointRequest {
             expected_revision: None,
@@ -502,6 +513,46 @@ pub(crate) mod tests {
         // 組どうしを比べる。画像（4×3）の全体に届く。
         assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 4, 3));
         assert_eq!(stroke_op().name(), "stroke");
+    }
+
+    #[test]
+    // smooth の操作は、コマンドの頼み方（smooth: true）と同じ結果になり、ログには割った後の点が入る。
+    fn region_add_の_smooth_の操作は_コマンドと同じ結果になる() {
+        // stored() は、テストの保存の偽物を作る補助。2 つ作り、片方は op で、片方はコマンドで動かして比べる。
+        let mut by_op = stored();
+        let mut by_command = stored();
+        // vec![...] は Vec を作る。(f64, f64) の組が 1 つの点。
+        let polygon = vec![(0.5, 0.5), (3.5, 0.5), (3.0, 2.5), (1.0, 2.5)];
+        // Op::RegionAdd { ... } は、enum の形を値として作る式。
+        let op = Op::RegionAdd {
+            feather: 0.0,
+            id: Some("r1".to_string()),
+            // clone は複製。あとでも polygon を使うので、持ち主ごと渡さず、複製を渡す。
+            polygon: polygon.clone(),
+            smooth: true,
+        };
+        // こちらは、コマンドの頼み方（構造体）。
+        let request = RegionAdd {
+            expected_revision: None,
+            feather: 0.0,
+            polygon: polygon.clone(),
+            smooth: true,
+        };
+
+        // (_, id) は、戻り値の組を分ける。最初の値は使わない（_）。&mut は書き換える借り方。
+        let (_, id) = run_op(&mut by_op, &op).expect("実行できる");
+        // 戻り値の中身は使わないので、変数に入れない。
+        region_add(&mut by_command, &request).expect("足せる");
+
+        // 保存の偽物どうしを、中身が全部同じか == で比べる。
+        assert_eq!(by_op, by_command);
+        // as_deref は、Option<String> を Option<&str> にして、Some("r1") と比べられるようにする。
+        assert_eq!(id.as_deref(), Some("r1"));
+        // 保存した範囲は、割った後の点（元の点より多い）。
+        // read_project は Result。expect で取り出し、.regions で範囲の Vec を取る。
+        let saved = by_op.read_project().expect("ある").regions;
+        // saved[0] は最初の範囲。len は点の数。
+        assert!(saved[0].polygon.len() > polygon.len());
     }
 
     #[test]

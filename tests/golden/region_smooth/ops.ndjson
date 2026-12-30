@@ -1,0 +1,2 @@
+{"op":"region_add","region":{"id":"r1","polygon":[[16,4],[27,11],[23,26],[9,25],[5,11]],"feather":0,"smooth":true}}
+{"op":"fill","region":"r1","color":"#ff8000"}

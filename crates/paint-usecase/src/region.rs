@@ -3,14 +3,19 @@ use crate::error::Error;
 // 保存の順番（blob → ログ → project.json）と、版の確かめは、record.rs の部品を使う。
 use crate::record::{ensure_expected_revision, record_with};
 use crate::store::{LogLine, Project, ProjectReader, Region, Store};
+// closed_curve_points は、点を順に全部通る閉じた曲線を、折れ線の点にする関数（paint-domain の curve.rs）。
+use paint_domain::curve::closed_curve_points;
 use paint_domain::region::{Bounds, Point, region_bounds, tile_count};
 
 // region add の頼み方。polygon は閉じた多角形の頂点（画像の座標）、feather はぼかしの σ（画素）、expected_revision は指定されたときだけ、いまの project_revision と合うか確かめる。
 // フィールドは名前順に並べる（clippy の決まり）。Vec<Point> は、借りずに持ち主ごと受け取る。
+// smooth が true なら、polygon の点を順に全部通る閉じた曲線を割った多角形を、範囲として保存する（false なら polygon そのまま）。
 pub struct RegionAdd {
     pub expected_revision: Option<u64>,
     pub feather: f64,
     pub polygon: Vec<Point>,
+    // bool は true か false。pub は外のファイルからも読める。
+    pub smooth: bool,
 }
 
 // region add の結果。bbox はぼかしの分も含む、マスクが値を持ちうる範囲。tiles はその範囲が触れるタイルの数。
@@ -40,8 +45,9 @@ pub fn region_add(
 ) -> Result<RegionAdded, Error> {
     // いまの project.json を読む。無ければ、対象なし（終了コード3）で抜ける。
     let project = store.read_project()?;
-    // 書く前に、版・多角形・ぼかし・範囲を全部確かめる。ここで失敗すれば、何も書かない。
-    let preview = plan(&project, request)?;
+    // 書く前に、版・多角形・ぼかし・範囲を全部確かめる。ここで失敗すれば、何も書かない。polygon は、保存する多角形（なめらかにしたあと）。
+    // plan は、組（Vec<Point>, RegionPreview）を返す。let (a, b) = は、組を 2 つの変数に分ける。
+    let (polygon, preview) = plan(&project, request)?;
     // 次に振る番号。増える一方の数を project.json が持っているので、rollback で範囲の一覧が戻っても、消えた範囲の id は二度と使わない。足すとあふれるなら、内部エラー（終了コード1）。
     // checked_add は、あふれたら None を返す足し算。ok_or_else は、None のときだけ Err を作る。
     let following = project
@@ -52,7 +58,8 @@ pub fn region_add(
     let region = Region {
         feather: request.feather,
         id: region_id(project.next_region),
-        polygon: request.polygon.clone(),
+        // 名前だけ書く省略（polygon: polygon と同じ）。上で分けた polygon を、持ち主ごと入れる。
+        polygon,
     };
     // 結果に入れる id と、ログの行に渡す複製。クロージャが、それぞれ持ち去って使う。
     let id = region.id.clone();
@@ -92,8 +99,9 @@ pub fn region_preview(
     // 読むだけ。
     let project = source.read_project()?;
 
-    // 最後の式が、戻り値。
-    plan(&project, request)
+    // 最後の式が、戻り値。保存する多角形は使わず、preview だけ返す。
+    // map は、Ok のときだけ中身を変える（Option の map と同じ考え）。|(_, preview)| は、組を分けて、最初を捨て（_）、preview だけ返すクロージャ。
+    plan(&project, request).map(|(_, preview)| preview)
 }
 
 // 範囲の id の形（r の後ろに番号）。apply が、指定された id と比べるのにも使う。
@@ -101,24 +109,47 @@ pub(crate) fn region_id(number: u64) -> String {
     format!("r{number}")
 }
 
-// 版を確かめてから、bbox とタイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
+// 版を確かめてから、保存する多角形と、bbox・タイルの数を出す。版の確かめは、実行の文なので、let の並びとは別の関数に分ける。
 // dry-run と本番の両方が、同じ確かめを通る。
-fn plan(project: &Project, request: &RegionAdd) -> Result<RegionPreview, Error> {
+// 戻り値の型 (Vec<Point>, RegionPreview) は、2 つの値の組（タプル）。Ok の中に入る。
+fn plan(project: &Project, request: &RegionAdd) -> Result<(Vec<Point>, RegionPreview), Error> {
     ensure_expected_revision(project, request.expected_revision)?;
-    // 宣言 → 実行 → 戻り値の順を守るため、let の並びは preview に分けた。
-    preview(project, request)
+    // 宣言 → 実行 → 戻り値の順を守るため、let の並びは shaped に分けた。
+    // 最後の式。? は付けず、Result をそのまま返す。
+    shaped(project, request)
+}
+
+// 保存する多角形を決めてから、その bbox とタイルの数を出す。
+// 引数と戻り値の型は plan と同じ。
+fn shaped(project: &Project, request: &RegionAdd) -> Result<(Vec<Point>, RegionPreview), Error> {
+    // outline は Result<Vec<Point>, Error>。? で、Err ならここで抜ける。
+    let polygon = outline(request)?;
+    // 右の preview(...) は、同じ名前の関数の呼び出し（変数 preview は、この行の後で使える）。&polygon は借りる。feather は f64 なので、そのまま渡せる。
+    let preview = preview(project, &polygon, request.feather)?;
+
+    // Ok((a, b)) は、組を Ok に入れる。外側の ( ) が Ok、内側の ( ) が組。polygon を持ち主ごと返す（上の & の借りは終わっている）。
+    Ok((polygon, preview))
+}
+
+// 保存する多角形。smooth なら、点を順に全部通る閉じた曲線を割った点（曲線の誤りは入力の誤り）。そうでなければ、頼まれた点のまま。
+fn outline(request: &RegionAdd) -> Result<Vec<Point>, Error> {
+    // smooth は bool。true のときだけ中に入る。
+    if request.smooth {
+        // return は、関数をここで抜ける。map_err は、Err の中身だけを変える。Error::from は、曲線の誤り（CurveError）を Error にする関数（From の約束。関数の名前をそのまま渡す）。
+        return closed_curve_points(&request.polygon).map_err(Error::from);
+    }
+
+    // smooth でなければ、頼まれた点の複製を返す。借りた request から持ち主ごと返すには、複製（clone）が要る。
+    Ok(request.polygon.clone())
 }
 
 // 多角形と feather を確かめて、bbox（ぼかしを含む）とタイルの数を出す。
 // bbox は、ぼかしの半径も含めて、画像の中に切った範囲。
-fn preview(project: &Project, request: &RegionAdd) -> Result<RegionPreview, Error> {
+// &[Point] は、Point の並びを借りた型（スライス）。&Vec<Point> も渡せる。
+fn preview(project: &Project, polygon: &[Point], feather: f64) -> Result<RegionPreview, Error> {
     // region_bounds は、多角形と feather が不正なら Err、画像の中に何も無ければ Ok(None)。
-    let bounds = region_bounds(
-        &request.polygon,
-        request.feather,
-        project.image.width,
-        project.image.height,
-    )?;
+    // polygon はもう借りた並びなので、& は付けない。
+    let bounds = region_bounds(polygon, feather, project.image.width, project.image.height)?;
     // let ... else は、形が合うときだけ変数を作り、合わなければ else の中で抜ける。
     let Some(bbox) = bounds else {
         return Err(Error::InvalidInput(
@@ -138,6 +169,8 @@ mod tests {
     use super::{RegionAdd, region_add, region_preview};
     use crate::error::Error;
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
+    // テストでも使うので、ここでも取り込む（mod tests の中では、親の use は見えない）。
+    use paint_domain::curve::closed_curve_points;
 
     // 保存の偽物。呼ばれた段の記録と、書かれた行と project を持つ（record.rs のテストと同じ形）。
     #[derive(Default)]
@@ -235,6 +268,24 @@ mod tests {
                 (400.0, 300.0),
                 (100.0, 300.0),
             ],
+            // 今までのテストは、smooth しない。
+            smooth: false,
+        }
+    }
+
+    // なめらかな輪にする頼み。4 つの点（画像の中）を順に通る。
+    fn smooth_request() -> RegionAdd {
+        RegionAdd {
+            feather: 0.0,
+            polygon: vec![
+                (100.0, 100.0),
+                (400.0, 150.0),
+                (350.0, 400.0),
+                (150.0, 350.0),
+            ],
+            smooth: true,
+            // 残りの項目は、request() の値から引き継ぐ。
+            ..request()
         }
     }
 
@@ -454,6 +505,139 @@ mod tests {
 
         assert_eq!(added.preview.bbox.x, 0);
         assert_eq!(added.preview.bbox.width, 50);
+    }
+
+    #[test]
+    fn smooth_を付けなければ頼んだ点がそのまま保存される() {
+        // stored は、範囲の一覧を渡して、保存の偽物を作る補助。Vec::new() は空の並び（範囲なし）。
+        let mut store = stored(Vec::new());
+
+        // &mut は書き換える借り方。expect は Err なら panic。戻り値は使わない。
+        region_add(&mut store, &request()).expect("足せる");
+
+        // request() は smooth が false。保存した点は、頼んだ 4 点のまま。
+        assert_eq!(
+            // store.project は Option<Project>。expect で取り出し、regions[0] は最初の範囲。
+            store.project.expect("書かれている").regions[0].polygon,
+            request().polygon
+        );
+    }
+
+    #[test]
+    fn smooth_を付けると曲線を割った点が保存され_書いた点を全部通る() {
+        let mut store = stored(Vec::new());
+        // asked は、頼みの値。あとで、保存した点と比べる。
+        let asked = smooth_request();
+
+        region_add(&mut store, &asked).expect("足せる");
+
+        // 取り出した Project の最初の範囲の polygon を、複製して持つ（次の 2 行）。
+        let saved = store.project.expect("書かれている").regions[0]
+            .polygon
+            .clone();
+        // 曲線を割った点は、元の 4 点より多く、元の点を全部含む。
+        assert!(saved.len() > asked.polygon.len());
+        // &asked.polygon は、並びを借りて 1 つずつ見る。point は &(f64, f64)。
+        for point in &asked.polygon {
+            // contains は、並びにその要素があるか（== で比べる）。{point:?} は、デバッグの形で値を埋める。
+            assert!(saved.contains(point), "{point:?}");
+        }
+        // 閉じた輪の点の列は、最初の点を最後に繰り返さない。
+        // first と last は、最初と最後の要素（Option<&T>）。assert_ne! は、等しくないことを確かめる。
+        assert_ne!(saved.first(), saved.last());
+        // 保存する点は、closed_curve_points の結果そのもの。
+        // Ok(saved) と、関数の戻り値（Result）を比べる。saved は持ち主ごと Ok に入れる（これが最後の使い道）。
+        assert_eq!(Ok(saved), closed_curve_points(&asked.polygon));
+    }
+
+    #[test]
+    fn smooth_のログの行は曲線を割った後の点を持ち_smooth_は書かない() {
+        let mut store = stored(Vec::new());
+
+        region_add(&mut store, &smooth_request()).expect("足せる");
+
+        // LogLine::RegionAdd は region と seq だけを持つ（smooth の項目が無い）。region の polygon が、割った後の点。
+        // regions は、範囲の Vec。
+        let saved = store.project.expect("書かれている").regions;
+        assert_eq!(
+            store.lines,
+            // [ ... ] は 1 つだけの配列。LogLine::RegionAdd { ... } は、enum の形の値。store.lines（Vec）と配列を、中身で比べる。
+            [LogLine::RegionAdd {
+                // 最初の範囲の複製。
+                region: saved[0].clone(),
+                // ログの通し番号。
+                seq: 5
+            }]
+        );
+        // 割った後の点の数は、元の 4 点より多い。
+        assert!(saved[0].polygon.len() > 4);
+    }
+
+    #[test]
+    fn smooth_の_dry_run_は割った後の点で_bbox_を出し何も書かない() {
+        // store は読むだけ（mut なし）。written は書く（mut）。
+        let store = stored(Vec::new());
+        let mut written = stored(Vec::new());
+
+        // region_preview は読むだけ。&smooth_request() は、一時の値を借りる。
+        let preview = region_preview(&store, &smooth_request()).expect("決められる");
+        let added = region_add(&mut written, &smooth_request()).expect("足せる");
+
+        // dry-run の preview と、書いた結果の preview が同じ。
+        assert_eq!(preview, added.preview);
+        // calls は、呼ばれた段の記録。空なら、何も書いていない。
+        assert!(store.calls.is_empty());
+        // project は変わらず、範囲なしのまま。Some(...) は Option に入れた値。
+        assert_eq!(store.project, Some(project_with(Vec::new())));
+    }
+
+    #[test]
+    fn smooth_の誤りは入力の誤りで何も書かない() {
+        // 点の名前を短くして、下の並びで使う。(f64, f64) の組が 1 点。
+        let a = (100.0, 100.0);
+        let b = (400.0, 150.0);
+        let c = (350.0, 400.0);
+        // (0..1001) は 0 から 1000 までの範囲。map で 1 つずつ点にし、collect で Vec にする。collect の行き先は、左の型（Vec<(f64, f64)>）で決まる。
+        let many: Vec<(f64, f64)> = (0..1001)
+            // f64::from は、整数を小数に直す。i % 7 は、7 で割った余り。
+            .map(|i| (f64::from(i), f64::from(i % 7)))
+            .collect();
+        // どの要素も Vec<(f64, f64)> なので、1 つの配列にできる。
+        let cases = [
+            // 3 点未満。
+            vec![a, b],
+            // 続けて同じ点。
+            vec![a, b, b, c],
+            // 最後が最初と同じ点（輪を閉じる書き方）。続けて同じ点として断る。
+            vec![a, b, c, a],
+            // 点が多すぎる（1,000 個まで）。
+            many,
+            // 全部が一直線（面積 0）。
+            vec![a, (200.0, 200.0), (300.0, 300.0)],
+        ];
+
+        // Vec を、持ち主ごと 1 つずつ取り出す。
+        for polygon in cases {
+            let mut store = stored(Vec::new());
+            // RegionAdd { polygon, ..smooth_request() } は、polygon だけ変えて、残りは smooth_request() から引き継ぐ。polygon は名前だけの省略。
+            let asked = RegionAdd {
+                polygon,
+                ..smooth_request()
+            };
+
+            // expect しないので、Result のまま受ける。
+            let result = region_add(&mut store, &asked);
+
+            assert!(
+                // Err の中が InvalidInput（引数エラー）の形か。
+                matches!(result, Err(Error::InvalidInput(_))),
+                // {:?} は、後ろの引数をデバッグの形で埋める。asked.polygon は、失敗した入力の点。
+                "{:?}",
+                asked.polygon
+            );
+            // 何も書いていない（calls は、呼ばれた段の記録）。
+            assert!(store.calls.is_empty());
+        }
     }
 
     #[test]
