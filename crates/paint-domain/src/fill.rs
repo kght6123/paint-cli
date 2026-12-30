@@ -11,6 +11,10 @@ use crate::region::Mask;
 // type は別名。[u8; 4] は、u8 を 4 つ並べた配列（長さが型に入っている）。
 pub type Rgba = [u8; 4];
 
+/// 線形の色（赤・緑・青。straight で、透明度は掛けない）と、透明度（0.0〜1.0）の組。
+// type は別名（Rgba と同じ）。(A, B) は、型の違う値を 1 つにした組（タプル。Point と同じ）。1 つ目は f32 が 3 つの配列、2 つ目は f64。
+pub type LinearPaint = ([f32; 3], f64);
+
 // 色の書き方の誤り。BadDigit は 16 進の数字でない文字、BadLength は桁の数が 6 でも 8 でもない、NoHash は先頭に # が無い。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 // #[derive(Clone, Copy, Debug, Eq, PartialEq)] は、複製・コピー・デバッグ表示・== の比べ方を自動で作る。中身を持たない形だけの enum なので、全部付けられる。
@@ -76,7 +80,34 @@ pub fn composite(
     // Fn は、何度呼んでも状態を変えない関数の約束。引数は (x, y)、戻り値は Option<Rgba>（Some は重ねる色、None は重ねない）。
     source: impl Fn(u32, u32) -> Option<Rgba>,
 ) -> Result<Image, ImageError> {
-    // 0〜255 の線形の値の表を 1 回だけ作り、画素ごとに引く（powf を何度も呼ばない）。
+    // 8bit の色を、線形の色と透明度（0.0〜1.0）にして、composite_linear に渡す。線形の値の表は、composite_linear が 1 回だけ作ったものを受け取る（powf を何度も呼ばない）。
+    // |x, y, table| { ... } は、3 つの引数を取るクロージャ（説明済み）。composite_linear が、画素ごとに呼ぶ。外の変数 source を借りて使える。
+    composite_linear(image, mask, |x, y, table| {
+        // Option の map は、Some のときだけクロージャで中身を変え、None はそのまま None にする（説明済み）。ここでは 8bit の色を、（線形の色, 透明度）の組にする。
+        source(x, y).map(|color| {
+            // 赤・緑・青を、table から引いた線形の値にする。usize::from(u8) は、番号に使える整数に広げる（失敗しない）。透明度は色ではなく、別に返す。
+            let paint = [
+                table[usize::from(color[0])],
+                table[usize::from(color[1])],
+                table[usize::from(color[2])],
+            ];
+            // (a, b) は組。; が無い最後の式なので、このクロージャの値（Some の中身）になる。f64::from(u8) は広げる変換で、255 で割って 0.0〜1.0 の透明度にする。
+            (paint, f64::from(color[3]) / 255.0)
+        })
+    })
+}
+
+/// `composite` と同じ重ね方で、重ねる色を線形の値で受け取る。8bit に丸める前の色（gradient の補間の結果など）を、そのまま重ねられる。
+/// # Errors
+/// 画像を作れないとき（元の画像と同じ大きさなので、ふつうは起きない）。
+pub fn composite_linear(
+    image: &Image,
+    mask: &Mask,
+    // 引数は (x, y, 線形の値の表)。戻り値の Some は、重ねる線形の色と透明度。None は重ねない。表は、0〜255 の sRGB を線形にした値で、色を線形にするときに使える。
+    // impl Fn(...) -> ... は、composite の source と同じ書き方（説明済み）。引数が 3 つになり、&[f32; 256] は、長さ 256 の配列を借りる型。戻り値の型に、別名 LinearPaint を使っている。
+    source: impl Fn(u32, u32, &[f32; 256]) -> Option<LinearPaint>,
+) -> Result<Image, ImageError> {
+    // 0〜255 の線形の値の表を 1 回だけ作り、画素ごとに引く。下の画素を線形にする blend と、source に渡す。
     let table = linear_table();
     let width = image.width();
     // to_vec() は、借りたスライスの複製（持ち主のある Vec）。mut は、あとで書き換える印。元の画像は変えない。
@@ -91,20 +122,14 @@ pub fn composite(
         for y in bounds.y..bottom {
             for x in bounds.x..right {
                 // 重ねる色が無い画素は触れない。
-                if let Some(color) = source(x, y) {
+                // Some((paint, alpha)) は、Some の中の組を、paint と alpha の 2 つの名前に分けて取り出す（if let の中でも、組を分けられる）。&table は、表を借りて渡す。
+                if let Some((paint, alpha)) = source(x, y, &table) {
                     // 重ねる強さ = マスクの値 × 色の透明度。f64 で掛けてから、as f32 で f32 に変える（合成は f32）。
-                    let weight = (mask.get(x, y) * (f64::from(color[3]) / 255.0)) as f32;
+                    let weight = (mask.get(x, y) * alpha) as f32;
                     // 強さが 0 の画素（範囲の外・ぼかしの外・色が透明）は、バイトに触れない。
                     if weight > 0.0 {
                         // 画素の先頭のバイトの番号。1 行ずつ左から右に並び、1 画素が 4 バイト。as usize は、番号に使える整数への型の変換。
                         let at = (y as usize * width as usize + x as usize) * 4;
-                        // 重ねる色の、赤・緑・青を線形にした値。usize::from(u8) は、配列の番号に使える整数に広げる（失敗しない）。透明度は、色ではなく強さとして使う。
-                        let paint = [
-                            // 配列は [a, b, c] で書き、番号は 0 から。table は、sRGB の 0〜255 を線形にした値の表。
-                            table[usize::from(color[0])],
-                            table[usize::from(color[1])],
-                            table[usize::from(color[2])],
-                        ];
                         // pixels[a..b] は、a から b の手前までのスライス。& で借りて、blend に渡す。
                         let blended = blend(&pixels[at..at + 4], paint, weight, &table);
                         // copy_from_slice は、同じ長さのスライスの中身を、まるごと書き込む。
