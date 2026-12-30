@@ -248,7 +248,10 @@ mod tests {
     use crate::error::Error;
     // stroke_op を足した。
     // gradient_op を足した。
-    use crate::op::tests::{MemoryStore, all_ops, gradient_op, region_op, stored, stroke_op};
+    // use の { } が長いので折り返してある（clone_op を足した）。
+    use crate::op::tests::{
+        MemoryStore, all_ops, clone_op, gradient_op, region_op, stored, stroke_op,
+    };
     use crate::op::{Op, run_op};
     // ProjectReader は、読む約束。トレイトのメソッド（read_project）を呼ぶには、その約束を use で取り込む。
     use crate::store::{BlobSource, ImageRef, LogLine, ProjectReader};
@@ -331,6 +334,8 @@ mod tests {
     fn logged_image(line: &LogLine) -> Option<ImageRef> {
         match line {
             LogLine::Checkpoint { image, .. }
+            // Clone の形も、image だけを取り出す。| で並べた腕は、どれでも同じ式を実行する（説明済み）。
+            | LogLine::Clone { image, .. }
             | LogLine::Fill { image, .. }
             // Gradient の形も、image だけを取り出す。| で並べた腕は、どれでも同じ式を実行する（説明済み）。
             | LogLine::Gradient { image, .. }
@@ -390,6 +395,34 @@ mod tests {
         // [] は空の配列。警告が 1 つも無い。
         assert_eq!(replayed.warnings, []);
         assert_eq!(replayed.applied.steps[1].name, "stroke");
+    }
+
+    #[test]
+    fn clone_のログを空の保存先で再生すると元と同じになる() {
+        // 範囲を足して clone を 1 つ。vec![...] は Vec を作る（説明済み）。
+        let ops = vec![region_op(Some("r1")), clone_op()];
+        // recorded は、操作を実行して、できた保存先を返す補助（gradient と同じ）。
+        let first = recorded(&ops);
+        // ops は、ここで渡す（持ち去られる）。
+        let log = read_log_of(&first, ops);
+        // 空の保存先。ここへ再生する。
+        let mut again = MemoryStore::default();
+
+        let replayed =
+            // Blobs(...) は、blob の表を包んだタプル構造体（説明済み）。clone で複製して渡す。
+            replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
+
+        // read_project は Result を返す。expect で中身を取り出し、.image でその項目を取る（説明済み）。
+        let image = first.read_project().expect("読める").image;
+        // ログの行が、元と同じ。
+        assert_eq!(again.lines, first.lines);
+        assert_eq!(again.read_project(), first.read_project());
+        // get は Option を返す。同じ名前の blob が、どちらにも同じ中身であるか。
+        assert_eq!(again.blobs.get(&image.blob), first.blobs.get(&image.blob));
+        // [] は空の配列。警告が 1 つも無い。
+        assert_eq!(replayed.warnings, []);
+        // steps[2] は 3 つ目。
+        assert_eq!(replayed.applied.steps[2].name, "clone");
     }
 
     // 範囲を足して gradient を塗り、そのログを空の保存先で再生する。
@@ -484,6 +517,8 @@ mod tests {
             .find_map(|logged| match &logged.op {
                 Op::PatchExternal { source, .. } => Some(source.blob.clone()),
                 Op::Checkpoint { .. }
+                // Clone も、貼る外部の画像を持たない。{ .. } は、中を見ない（説明済み）。
+                | Op::Clone { .. }
                 | Op::Fill { .. }
                 // gradient も、貼る外部の画像を持たない。
                 | Op::Gradient { .. }

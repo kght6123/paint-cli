@@ -184,7 +184,10 @@ mod tests {
     use crate::error::Error;
     // { } の中の名前を並べて、まとめて使えるようにする。stroke_op を足した。
     // gradient_op と region_op を足した。
-    use crate::op::tests::{MemoryStore, RED, all_ops, gradient_op, region_op, stored, stroke_op};
+    // use の { } の中身が長いので、折り返してある（clone_op を足した）。clone_op は、clone の操作を作る補助。
+    use crate::op::tests::{
+        MemoryStore, RED, all_ops, clone_op, gradient_op, region_op, stored, stroke_op,
+    };
     use crate::op::{Op, run_op};
     use crate::staging::Staging;
     use crate::store::{LogLine, Project, ProjectReader, Store};
@@ -326,6 +329,28 @@ mod tests {
         assert_eq!(together, one_by_one);
         // steps[1] は 2 番目の結果（番号は 0 から）。name は操作の名前。
         assert_eq!(applied.steps[1].name, "stroke");
+    }
+
+    #[test]
+    fn clone_もまとめて実行した結果は_1つずつ実行した結果と同じになる() {
+        // vec![...] で、操作の並び（Vec<Op>）を作る。範囲を足してから、clone を 2 回。
+        let ops = vec![region_op(Some("r1")), clone_op(), clone_op()];
+        // まとめて実行する側と、1 つずつ実行する側を、同じ状態の保存先で作る（mut は説明済み）。
+        let mut together = stored();
+        let mut one_by_one = stored();
+
+        // ops.clone() は、持ち主のある複製。あとで同じ ops を使うので、複製を渡す。
+        let applied = apply(&mut together, &request(ops.clone())).expect("実行できる");
+        // &ops は、並びを借りる。for は、借りた要素を 1 つずつ取り出す。
+        for op in &ops {
+            // 1 つずつ実行する。op は &Op（借りたまま渡せる）。
+            run_op(&mut one_by_one, op).expect("実行できる");
+        }
+
+        // 保存先どうしが同じ（説明済み）。
+        assert_eq!(together, one_by_one);
+        // steps[2] は 3 つ目（番号は 0 から）。操作の名前は "clone"。
+        assert_eq!(applied.steps[2].name, "clone");
     }
 
     // 範囲を足してから、gradient を 2 回続けて塗る。

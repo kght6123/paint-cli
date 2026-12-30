@@ -12,6 +12,8 @@ use paint_infra::views::view_json;
 use paint_usecase::checkpoint::{
     CheckpointRequest, Planned, Saved, checkpoint, checkpoint_preview,
 };
+// { } で複数の名前をまとめて使う（説明済み）。CloneRequest は clone の頼み方の型、clone_preview は dry-run、clone_region は本番、flip_name は Flip を文字にする関数。
+use paint_usecase::clone::{CloneRequest, clone_preview, clone_region, flip_name};
 use paint_usecase::codec::ImageCodec;
 // 出力先の誤りを、paint-usecase の Error（入力の誤り）にするために使う。
 use paint_usecase::diff::{DiffRequest, diff};
@@ -483,6 +485,69 @@ fn fill_line(filled: &Filled, request: &Fill) -> Value {
     })
 }
 
+/// paint clone --region r1 --source x,y --dest x,y [--rotate 度] [--flip horizontal|vertical] [--dry-run] [--expected-revision N]: 範囲に、絵の別の場所を回したり裏返したりして写して、新しい画像（blob）にする。
+/// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
+/// # Errors
+/// .paint か範囲か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、source・dest・rotate が不正か、写す元が画像と重ならない（2）、読めない・書けない（1）。
+// run_gradient と同じ作り。dry-run は読む側、本番は書く側で開く。Result<(), Failure> は、成功しても返す値は無い。
+pub fn run_clone(request: &CloneRequest, dry_run: bool) -> Result<(), Failure> {
+    // if / else の腕の式が、そのまま関数の戻り値になる（説明済み）。
+    if dry_run {
+        run_clone_preview(request)
+    } else {
+        run_clone_write(request)
+    }
+}
+
+// --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+// run_gradient_preview と同じ形（説明済み）。
+fn run_clone_preview(request: &CloneRequest) -> Result<(), Failure> {
+    // 読む側（共有ロック）で開く。? は Err ならここで抜ける。失敗は From で Failure に変わる（説明済み）。
+    let store = FsReader::open(Path::new("."))?;
+    // 読む側の store を借りて渡す。書けない（書く約束を持たない）。
+    let preview = clone_preview(&store, request)?;
+    // println! は 1 行を標準出力に出す。region_preview_line は、dry-run の結果を 1 行の JSON にする（2 つ目の引数は、command の名前）。
+    println!("{}", region_preview_line(&preview, "clone"));
+    // 成功。中身の無い値 () を Ok で返す。
+    Ok(())
+}
+
+// 写す。書くので、排他ロックを取る書く側（FsStore）で開く。
+// run_gradient_write と同じ形（説明済み）。
+fn run_clone_write(request: &CloneRequest) -> Result<(), Failure> {
+    // 書く側（排他ロック）で開く。mut は、clone_region が &mut（書き換える借り方）で使うため。
+    let mut store = FsStore::open(Path::new("."))?;
+    // 写した結果（Filled）を受け取る。
+    let done = clone_region(&mut store, request)?;
+    // 結果の 1 行（JSON）を出す。
+    println!("{}", clone_line(&done, request));
+    Ok(())
+}
+
+// 写した結果の 1 行。fill と同じ項目に、元・先・回転・反転を足す。
+// Value は serde_json の JSON の値。json! で作って返す（gradient_line と同じ）。
+fn clone_line(done: &Filled, request: &CloneRequest) -> Value {
+    // json!({ ... }) は、JSON を書いたとおりに作る（説明済み）。最後の式なので、そのまま返す。
+    json!({
+        "command": "clone",
+        "dry_run": false,
+        // 借りた request の中の文字が、そのまま JSON の文字になる（説明済み）。
+        "region_id": request.region,
+        // request.source は (f64, f64) の組。.0 と .1 を [x, y] の配列にする（説明済み）。
+        "source": [request.source.0, request.source.1],
+        "dest": [request.dest.0, request.dest.1],
+        // 小数は、JSON の数になる。
+        "rotate": request.rotate,
+        // flip_name は、Flip を "none"・"horizontal"・"vertical" の文字にする。
+        "flip": flip_name(request.flip),
+        "blob": done.blob,
+        // json! の中に、別の関数が作った JSON の値を入れられる（説明済み）。
+        "bbox": bbox_json(&done.preview.bbox),
+        "tiles": done.preview.tiles,
+        "project_revision": done.project_revision,
+    })
+}
+
 /// paint gradient --region r1 --colors "#rrggbb #rrggbb" --start x,y --end x,y [--shape linear|radial] [--dry-run] [--expected-revision N]: 範囲を、移り変わる色で塗って、新しい画像（blob）にする。
 /// --dry-run は、何も書かずに、bbox（ぼかしの分を含む）と触れるタイルの数だけを返す。
 /// # Errors
@@ -877,16 +942,20 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 #[cfg(test)]
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
+    // use super::{ ... } の { } の中身は、上の行から順に折り返してある。clone_line を足した（clone の結果の 1 行を作る関数）。
     use super::{
-        Colors, Polygon, Widths, external_input_bytes, fill_line, gradient_line, init_line,
-        max_input_bytes, parse_bbox, parse_colors, parse_offset, parse_place, parse_point,
-        parse_polygon, parse_rgba, parse_sampling, parse_widths, parse_xy, patch_external_line,
-        patch_self_line, pick_line, planned_line, region_added_line, region_preview_line,
-        rollback_line, rollback_planned_line, round6, saved_line, stroke_line,
+        Colors, Polygon, Widths, clone_line, external_input_bytes, fill_line, gradient_line,
+        init_line, max_input_bytes, parse_bbox, parse_colors, parse_offset, parse_place,
+        parse_point, parse_polygon, parse_rgba, parse_sampling, parse_widths, parse_xy,
+        patch_external_line, patch_self_line, pick_line, planned_line, region_added_line,
+        region_preview_line, rollback_line, rollback_planned_line, round6, saved_line, stroke_line,
     };
+    // Flip と CloneRequest は、テストで clone の頼み方を作るのに使う。
+    use paint_usecase::Flip;
     use paint_usecase::Picked;
     // Shape は、gradient のテストで使う（Radial の形）。
     use paint_usecase::Shape;
+    use paint_usecase::clone::CloneRequest;
     use paint_usecase::fill::{Fill, Filled};
     // テストで、gradient_line に渡す頼み方を作る。
     use paint_usecase::gradient::Gradient;
@@ -1346,6 +1415,47 @@ mod tests {
                 "command": "stroke", "dry_run": false,
                 "points": [[1.0, 2.5], [-3.0, 4.0]], "widths": [2.0, 0.0],
                 "color": "#01abff00", "feather": 0.5, "blob": "abc",
+                "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
+                "tiles": 3, "project_revision": 9
+            })
+        );
+    }
+
+    #[test]
+    // clone_line が、fill と同じ項目に、元・先・回転・反転を足した JSON を作るか。
+    fn 写した結果の行は_fill_と同じ項目に元と先と回転と反転を足す() {
+        // Filled は、結果の型。テストでは、値を手で作る（blob・プレビュー・版）。
+        let done = Filled {
+            blob: "abc".to_string(),
+            preview: RegionPreview {
+                // bounds() は、テストで使う Bounds を作る補助。
+                bbox: bounds(),
+                tiles: 3,
+            },
+            project_revision: 9,
+        };
+        // clone の頼み方を、手で作る。
+        let request = CloneRequest {
+            // 点は (x, y) の組。負の数も書ける。
+            dest: (-3.0, 4.5),
+            expected_revision: None,
+            // Flip::Vertical は、enum の形を :: で指す書き方。
+            flip: Flip::Vertical,
+            region: "r2".to_string(),
+            rotate: -90.5,
+            source: (1.0, 2.5),
+        };
+
+        // 2 つとも借りて渡す。戻り値は JSON の値。
+        let line = clone_line(&done, &request);
+
+        // line と、json! で書いた期待する JSON を比べる。
+        assert_eq!(
+            line,
+            json!({
+                "command": "clone", "dry_run": false, "region_id": "r2",
+                "source": [1.0, 2.5], "dest": [-3.0, 4.5],
+                "rotate": -90.5, "flip": "vertical", "blob": "abc",
                 "bbox": { "x": 1, "y": 2, "w": 7, "h": 5 },
                 "tiles": 3, "project_revision": 9
             })

@@ -14,7 +14,7 @@
     {"id": "B3", "design": "ハーネス §3", "text": "paint init → export のE2Eが、画素と終了コードを確かめて通る", "passes": true},
     {"id": "D1", "design": "§8 Phase 2 の1", "text": "stroke: 太さが一定でぼかし 0 の線の面積が理論の値と 1% 以内（1px より細い線も）、半透明で重なっても濃くならない、線の外は変化 0、リプレイ一致", "passes": true},
     {"id": "D2", "design": "§8 Phase 2 の2", "text": "region add --smooth と gradient: 輪が書いた点を全部通る、付けない範囲は Phase 1 と同じ、両端の色が指定どおり、全部同じ色なら fill と同じ絵、範囲の外は変化 0、リプレイ一致", "passes": true},
-    {"id": "D3", "design": "§8 Phase 2 の3", "text": "clone: 回転も反転もなければ patch --from self と同じ絵、90 度を 4 回・同じ反転を 2 回で元に戻る、範囲の外は変化 0、リプレイ一致", "passes": false},
+    {"id": "D3", "design": "§8 Phase 2 の3", "text": "clone: 回転も反転もなければ patch --from self と同じ絵、90 度を 4 回・同じ反転を 2 回で元に戻る、範囲の外は変化 0、リプレイ一致", "passes": true},
     {"id": "D4", "design": "§8 Phase 2 の4", "text": "smudge: 一色の上では変化 0、strength が大きいほど遠くまで伸びる、筆の半径の外は変化 0、リプレイ一致", "passes": false}
   ]
 }
