@@ -2386,6 +2386,72 @@ fn view_の頼み方の誤りは終了コード2で何も書かない() {
 }
 
 #[test]
+// 見本の絵は 4×3。--bbox が右か下にはみ出したら、切り詰めて成功し、標準エラーに warning を 1 行出す。標準出力と終了コードは変えない。
+fn view_は_bbox_が絵の右か下にはみ出したら切り詰めて成功し警告を出す() {
+    let dir = Workdir::new("view_bbox_clipped");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["view", "--bbox", "2,1,5,9", "--scale", "1"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(
+        line["padded_bbox"],
+        serde_json::json!({ "x": 2, "y": 1, "w": 2, "h": 2 })
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.trim_end().lines().count(), 1);
+    let warning = error_json(&output);
+    assert_eq!(warning["warning"]["kind"], "bbox_clipped");
+    let message = warning["warning"]["message"].as_str().expect("文");
+    assert!(message.contains("2,1,5,9"), "{message}");
+    assert!(message.contains("幅 4、高さ 3"), "{message}");
+    assert!(message.contains("2,1,2,2"), "{message}");
+    assert!(message.contains("右下の点ではありません"), "{message}");
+}
+
+#[test]
+// 余白（--context-pad）だけが絵からはみ出したときと、収まる --bbox のときは、警告を出さない。
+fn view_は余白だけがはみ出したときと収まるときは警告を出さない() {
+    let dir = Workdir::new("view_bbox_no_warning");
+    init_sample(&dir, &sample_pixels());
+
+    let padded = dir.paint(&[
+        "view",
+        "--bbox",
+        "2,1,2,2",
+        "--scale",
+        "1",
+        "--context-pad",
+        "9",
+    ]);
+    let inside = dir.paint(&["view", "--bbox", "0,0,4,3", "--scale", "1"]);
+
+    for output in [padded, inside] {
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+// --bbox が絵に全く重ならないエラー（終了コード 2）の文には、書いた四角・絵の大きさ・値の形が入る。
+fn view_は_bbox_が絵に重ならないエラーの文に絵の大きさと値の形を入れる() {
+    let dir = Workdir::new("view_bbox_outside");
+    init_sample(&dir, &sample_pixels());
+
+    let output = dir.paint(&["view", "--bbox", "4,0,2,2", "--scale", "1"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error = error_json(&output);
+    assert_eq!(error["error"]["kind"], "invalid_input");
+    let message = error["error"]["message"].as_str().expect("文");
+    assert!(message.contains("4,0,2,2"), "{message}");
+    assert!(message.contains("幅 4、高さ 3"), "{message}");
+    assert!(message.contains("右下の点ではありません"), "{message}");
+}
+
+#[test]
 // views がリンクなら、リンクの先（.paint の外）には何も書かず、内部エラー（1）で止まる。
 fn views_がリンクなら_view_は外に書かず終了コード1で止まる() {
     let dir = Workdir::new("view_link");

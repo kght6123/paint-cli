@@ -1,4 +1,5 @@
 // crate:: は、このクレート（paint-cli）の一番上から数えたパス。
+use crate::bbox_warning::warn_if_bbox_clipped;
 use crate::color_warning::warn_if_not_srgb;
 use crate::failure::Failure;
 // paint-cli は、本物の部品（paint-infra）を選んで usecase に渡す場所。read_file_limited は、読む前にファイルの大きさを見る。
@@ -389,6 +390,8 @@ pub fn run_view(request: &ViewRequest) -> Result<(), Failure> {
 
     // 標準出力の 1 行は、記録（vp-XXXX.json）と同じ内容。
     println!("{}", view_json(&saved.id, &saved.info));
+    // --bbox を切り詰めたときだけ、成功したあとに警告を標準エラーに出す（終了コードも標準出力も変えない）。
+    warn_if_bbox_clipped(request.bbox, saved.clip.as_ref());
     Ok(())
 }
 
