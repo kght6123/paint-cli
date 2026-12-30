@@ -42,13 +42,18 @@ fn checker(x: u32, y: u32) -> [u8; 4] {
 }
 
 // 左が青、右がオレンジへ、横だけに移り変わるグラデーション（縦には変わらない）。
+// flat と同じ形の関数（位置を受け取って [u8; 4] の色を返す。_y は使わない印）。
 fn ramp(x: u32, _y: u32) -> [u8; 4] {
+    // let は変数を作る。x * 255 / (SIZE - 1) は、x を 0〜255 に広げた値（左端 0、右端 255）。as u8 は型の変換（gradient で説明済み）。
     let red = (x * 255 / (SIZE - 1)) as u8;
+    // 4 つの値は R・G・B・A。255 - red は、u8 どうしの引き算。red は 255 以下なので、負にならない。赤が増えるぶん青が減る。最後の式が戻り値（説明済み）。
     [red, 90, 255 - red, 255]
 }
 
 // 左半分が明るい灰色、右半分が濃い青の、境目がくっきりした 2 色（x = 16 で切り替わる）。
+// ramp と同じ形の関数。
 fn halves(x: u32, _y: u32) -> [u8; 4] {
+    // if ... else は、2 つの値から選ぶ式（checker で説明済み）。x < 16 は、x が 16 より小さければ true。
     if x < 16 {
         [235, 235, 235, 255]
     } else {
@@ -155,7 +160,9 @@ fn clone_op(source: &str, dest: &str, rotate: f64, flip: &str) -> String {
 }
 
 // 色を引きのばす操作の1行。points は [[x,y],…]、width は筆の直径、strength は 0 より大きく 1 以下の数。範囲は要らない。
+// clone_op と同じ形。&str は借りた文字、f64 は小数、-> String は新しく作った文字。
 fn smudge_op(points: &str, width: f64, strength: f64) -> String {
+    // format! の {{ }} は { } の文字そのもの、\" は " 1 文字（説明済み）。{points} などは、同じ名前の引数の値を埋める。{width} は小数なので、12.0 は 12 と書かれる。
     format!("{{\"op\":\"smudge\",\"points\":{points},\"width\":{width},\"strength\":{strength}}}\n")
 }
 
@@ -261,18 +268,24 @@ fn clone_cases() -> Vec<Case> {
 }
 
 // smudge の見本。
+// clone_cases と同じ形（Case の並びを返す）。
 fn smudge_cases() -> Vec<Case> {
+    // vec![...] は Vec を作るマクロ、Case { ... } は struct の値（説明済み）。
     vec![
         Case {
             // 横の移り変わりの上を、移り変わりに直角な線（同じ色の縦の筋）を横切るように、左から右へまっすぐなでる見本。左の青を、右へ引きのばす。
             name: "smudge_gradient",
+            // input: ramp は、関数 ramp を値として渡す（呼ばない）。
             input: ramp,
+            // smudge_op(..) を呼んだ結果の String が、そのまま ops になる。範囲を足す行は要らないので、1 行だけの ops になる。
             ops: smudge_op("[[4,16],[28,16]]", 12.0, 0.9),
         },
         Case {
             // くっきりした 2 色の境目の上を、曲線（4 つの点を通る）でなでる見本。
             name: "smudge_curve",
+            // 関数 halves を値として渡す（説明済み）。
             input: halves,
+            // 点を 4 つ渡すので、曲線になる。
             ops: smudge_op("[[5,24],[13,12],[21,20],[28,8]]", 10.0, 0.8),
         },
     ]

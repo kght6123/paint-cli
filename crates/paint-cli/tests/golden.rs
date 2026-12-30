@@ -999,6 +999,7 @@ mod golden {
     #[test]
     fn 横の移り変わりを横になでた見本は線の上が左の青で引きのばされ外は元のまま() {
         // 入力は横だけに移り変わり、(x*255/31, 90, 255 - x*255/31)。線は (4, 16) から (28, 16) まで、筆の太さは 12。
+        // assert_eq! は、配列どうしを中身で比べる（説明済み）。golden_pixel は、見本の (x, y) の画素 [R, G, B, A]（説明済み）。
         // 筆の半径の外（上と下）は、入力のまま。(16, 16) の入力は (131, 90, 124)。
         assert_eq!(golden_pixel("smudge_gradient", 16, 8), [131, 90, 124, 255]);
         assert_eq!(golden_pixel("smudge_gradient", 16, 24), [131, 90, 124, 255]);
@@ -1008,8 +1009,10 @@ mod golden {
         assert_eq!(golden_pixel("smudge_gradient", 22, 16), [89, 90, 208, 255]);
         assert_eq!(golden_pixel("smudge_gradient", 29, 16), [133, 90, 167, 255]);
         // 入力と比べて、右にいくほど、元の色との差が大きくなる（赤が 131 → 238 に増える所で、見本は 57 → 133）。
+        // let は変数を作る（説明済み）。ここでは、見本の画素 [R, G, B, A] を middle と right の名前で持つ。
         let middle = golden_pixel("smudge_gradient", 16, 16);
         let right = golden_pixel("smudge_gradient", 29, 16);
+        // assert! は、条件が false なら落ちる（説明済み）。&& は「かつ」。middle[0] は R、[2] は B。< と > は大小の比べ。見本の赤が入力より小さく、青が大きいこと。
         assert!(middle[0] < 131 && right[0] < 238);
         assert!(middle[2] > 124 && right[2] > 17);
     }
@@ -1017,8 +1020,10 @@ mod golden {
     #[test]
     fn 二色の境目を曲線でなでた見本は明るい色が濃い側へ引き込まれ筆の外は元のまま() {
         // 入力は x = 16 で、左が明るい (235, 235, 235)、右が濃い (30, 70, 150) に切り替わる。線は 4 つの点 (5, 24)、(13, 12)、(21, 20)、(28, 8) を通る曲線で、筆の太さは 10。
+        // 配列 [R, G, B, A] を light と dark の名前で持つ（説明済み）。
         let light = [235, 235, 235, 255];
         let dark = [30, 70, 150, 255];
+        // assert_eq! は、左と右が等しいか確かめる（説明済み）。
         // 筆から遠い所は、入力のまま。明るい側をなでても、運ぶ色が明るい色なので、左は変わらない。
         assert_eq!(golden_pixel("smudge_curve", 2, 2), light);
         assert_eq!(golden_pixel("smudge_curve", 10, 16), light);
@@ -1028,8 +1033,10 @@ mod golden {
         assert_eq!(golden_pixel("smudge_curve", 18, 16), [200, 202, 213, 255]);
         assert_eq!(golden_pixel("smudge_curve", 21, 20), [173, 177, 198, 255]);
         // 線の終わりの近くは、運ぶ色が薄れて、濃い色との間の色になる。
+        // let end = ...; は、見本の画素を end の名前で持つ（説明済み）。
         let end = golden_pixel("smudge_curve", 28, 8);
         assert_eq!(end, [99, 113, 165, 255]);
+        // assert_ne! は、等しくないことを確かめる（説明済み）。明るい色でも濃い色でもないこと。
         assert_ne!(end, light);
         assert_ne!(end, dark);
     }
