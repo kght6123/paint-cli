@@ -13,6 +13,10 @@ use std::iter::once;
 // usize は、並びの長さや番号に使う整数の型。pub const は region.rs で説明済み。
 pub const MAX_POINTS: usize = 1000;
 
+// 1 本の曲線（閉じた輪も 1 本）を割った直線の数の合計の上限。
+// pub const と usize は MAX_POINTS と同じ。65_536 の _ は、桁を読みやすくする区切り（color.rs で説明済み）で、値は 65536。
+pub const MAX_SEGMENTS: usize = 65_536;
+
 // 曲線と折れ線のずれの上限（px）。直線の数 n の式に使う。
 // pub の無い const は、このファイルの中だけで使う（説明済み）。
 const TOLERANCE: f64 = 0.05;
@@ -27,11 +31,12 @@ pub enum CurveError {
     OutOfRange,
     TooFewPoints,
     TooManyPoints,
+    TooManySegments,
 }
 
 /// 点を全部通る、閉じない曲線を、折れ線にして返す。点が 1 つなら 1 点、2 つなら直線（2 点）。両端の向こうには、隣の点を折り返した点（2×端 − 隣）を置いて計算する。
 /// # Errors
-/// 点が無い・1,000 個を超える・有限でない・座標が大きすぎる・続けて同じ点があるとき。
+/// 点が無い・1,000 個を超える・有限でない・座標が大きすぎる・続けて同じ点があるとき、割った直線の合計が 65,536 本を超えるとき。
 // &[Point] は、Point の並びを借りる形（スライス。読むだけ）。Result<Vec<Point>, CurveError> は、成功なら点の Vec、失敗なら CurveError。
 pub fn curve_points(points: &[Point]) -> Result<Vec<Point>, CurveError> {
     // 同じ名前 points の変数を作ると、前の points は隠れて使えなくなる（シャドーイング）。checked が誤りを返したら、? でここで関数を抜ける。
@@ -50,15 +55,13 @@ pub fn curve_points(points: &[Point]) -> Result<Vec<Point>, CurveError> {
         .collect();
 
     // flatten の 1 つ目の引数は、区間の番号 i（0..last）ごとの 4 点の配列の並び。from_fn(|k| all[i + k]) は、k = 0, 1, 2, 3 の値 all[i + k] を並べた、長さ 4 の配列を作る（長さは flatten の引数の型 [Point; 4] から決まる）。クロージャは外の変数 all と i を使える。
-    Ok(flatten(
-        (0..last).map(|i| from_fn(|k| all[i + k])),
-        points[0],
-    ))
+    // flatten は Result を返すので、Ok(...) で包み直さず、そのまま最後の式（; なし）として返す。flatten が Err なら、その Err がそのまま呼び出し元へ渡る。
+    flatten((0..last).map(|i| from_fn(|k| all[i + k])), points[0])
 }
 
 /// 点を順に全部通る、閉じた曲線（輪）を、折れ線にして返す。最後の点から最初の点への区間も曲線にする。返す点の列は、最初の点を最後に繰り返さない（多角形として閉じる）。
 /// # Errors
-/// 点が 3 個未満・1,000 個を超える・有限でない・座標が大きすぎる・続けて同じ点（最後と最初も）があるとき。
+/// 点が 3 個未満・1,000 個を超える・有限でない・座標が大きすぎる・続けて同じ点（最後と最初も）があるとき、割った直線の合計が 65,536 本を超えるとき。
 pub fn closed_curve_points(points: &[Point]) -> Result<Vec<Point>, CurveError> {
     // checked で確かめる（3 点未満なら誤り）。同じ名前で隠す（説明済み）。
     let points = checked(points, 3)?;
@@ -71,7 +74,8 @@ pub fn closed_curve_points(points: &[Point]) -> Result<Vec<Point>, CurveError> {
     // (0..n) は 0 から n - 1 の範囲。map は、取り出されたときに計算する並びを作る（ここではまだ計算しない）。% n は余りで、番号が端をはみ出したら反対の端に回る（輪）。k = 0 が 1 つ前の点。n を足すのは、i = 0, k = 0 のときの 0 - 1 が usize で負になるのを避けるため。
     let quads = (0..n).map(|i| from_fn(|k| points[(i + n + k - 1) % n]));
     // mut は、あとで書き換える変数。quads は並びなので、flatten の impl Iterator の引数にそのまま渡せる。
-    let mut ring = flatten(quads, points[0]);
+    // flatten は直線の数が多すぎると Err を返す。? で、ここで関数を抜ける。
+    let mut ring = flatten(quads, points[0])?;
     // pop は、Vec の最後の 1 つを取り除く。最後の点は最初の点と同じなので捨てる（多角形として閉じる）。返ってくる Option は使わず、捨てる。
     ring.pop();
 
@@ -109,27 +113,63 @@ fn reflect(end: Point, next: Point) -> Point {
     (2.0 * end.0 - next.0, 2.0 * end.1 - next.1)
 }
 
-// 区間ごと（前後の点つき）の 4 点を、折れ線の点にして、first のあとにつなぐ。
+// 区間ごと（前後の点つき）の 4 点を、折れ線の点にして、first のあとにつなぐ。点を作る前に、全区間の直線の数を足して、上限を超えていれば断る。
 // impl Iterator<Item = [Point; 4]> は、「[Point; 4]（点 4 つの配列）を 1 つずつ出す並び」なら何でも受け取れる引数の型（Vec の iter でも、map の結果でもよい）。
-fn flatten(quads: impl Iterator<Item = [Point; 4]>, first: Point) -> Vec<Point> {
-    // flat_map(segment) は、区間ごとに segment が返す点の Vec を、1 本につなぐ（関数の名前をそのまま渡せる）。先頭に first を足して、collect で Vec にする。
-    once(first).chain(quads.flat_map(segment)).collect()
+// 引数が長いときは、1 行に 1 つずつ書いて、最後の , のあとに ) を置く（rustfmt の形）。
+// 戻り値の Result<Vec<Point>, CurveError> は、成功なら点の Vec、失敗なら CurveError（curve_points と同じ）。
+fn flatten(
+    quads: impl Iterator<Item = [Point; 4]>,
+    first: Point,
+) -> Result<Vec<Point>, CurveError> {
+    // 区間ごとに、3 次ベジェと、割る直線の数 n の組を作る。n は f64 のまま持つ（巨大な値も、あふれずに比べられる）。
+    // Vec<(A, B)> は、組（タプル）の Vec。ここは（4 点の配列, 直線の数 f64）の組の並び。型を左に書いて、最後の collect の行き先にする。
+    let curves: Vec<([Point; 4], f64)> = quads
+        // quads.map(bezier) は、関数の名前をそのまま渡す書き方（説明済み）。区間ごとの 4 点を、3 次ベジェの 4 点にする。
+        .map(bezier)
+        // クロージャが ( , ) の組を返す。beziers は配列（Copy）なので、組に入れたあとも line_count に渡せる（2 回使える）。
+        .map(|beziers| (beziers, line_count(beziers)))
+        .collect();
+    // 組の中の n だけを足す。|(_, n)| は、組を分けて受け取り、_ は使わない印。
+    // curves.iter() は借りて回す（curves はあとでも使う）。n は借りた f64（&f64）で、sum は &f64 も足せる。型は左の : f64 で決まる（stroke.rs で説明済み）。
+    let total: f64 = curves.iter().map(|(_, n)| n).sum();
+    // MAX_SEGMENTS は usize、total は f64 で、型が違うと比べられない。as f64 で、MAX_SEGMENTS を小数にしてから > で比べる（as は stroke.rs で説明済み）。
+    if total > MAX_SEGMENTS as f64 {
+        // Err(..) を return して、ここで関数を終える（説明済み）。点はまだ作っていない。
+        return Err(CurveError::TooManySegments);
+    }
+
+    // flat_map(...) は、区間ごとに segment が返す点の Vec を、1 本につなぐ。ここまで来れば、n は 65,536 以下なので、as usize で切れない。先頭に first を足して、collect で Vec にする。
+    // curves.into_iter() は、curves の持ち主を移して、組を 1 つずつ取り出す（これ以後 curves は使えない。iter() は借りるだけ）。
+    // |(beziers, n)| は、組を 2 つの変数に分けて受け取るクロージャ。n は f64 なので、as usize で整数にしてから segment に渡す。
+    // 外側の Ok(...) は、collect した Vec を、成功の値で包む。
+    Ok(once(first)
+        .chain(
+            curves
+                .into_iter()
+                .flat_map(|(beziers, n)| segment(beziers, n as usize)),
+        )
+        .collect())
 }
 
-// 4 点（p0, p1, p2, p3）の、p1 から p2 までの区間を、3 次ベジェにして n 個の直線に割る。始まりの p1 は含めず、終わりの p2 は含める。
+// 3 次ベジェ（4 点）を割る直線の数 n。f64 のまま返す（点の座標が大きいと、usize にあふれるほど大きくなるため）。
 // [Point; 4] は、Point を 4 つ並べた配列（color.rs で説明済み。長さ 4 が型に入っている）。
-fn segment(quad: [Point; 4]) -> Vec<Point> {
-    // 配列を 4 つの変数に分けて受け取る（pick.rs で説明済みの書き方）。b0〜b3 は、ベジェの 4 つの点。
-    let [b0, b1, b2, b3] = bezier(quad);
+// 引数の場所で、配列を 4 つの変数に分けて受け取る（pick.rs と bezier で説明済み）。-> f64 は戻り値の型。
+fn line_count([b0, b1, b2, b3]: [Point; 4]) -> f64 {
     // 3 つの点の曲がり具合 |a − 2m + c|。
     // |a, m, c| 式 は、3 つの点を受け取って値を返すクロージャ。変数 bend に入れて 2 回使う。引数の型は : で書く。libm::hypot(x, y) は √(x² + y²)。
     let bend =
         |a: Point, m: Point, c: Point| libm::hypot(a.0 - 2.0 * m.0 + c.0, a.1 - 2.0 * m.1 + c.1);
     // クロージャも、関数と同じ bend(...) で呼ぶ。f64 の max は、大きい方の値。
     let d = bend(b0, b1, b2).max(bend(b1, b2, b3));
-    // sqrt は平方根、ceil は切り上げ。as usize で整数にする（小数から整数への as は、小数部を捨て、負と NaN は 0 にする）。usize の max(1) で、少なくとも 1 本にする。
-    let n = (libm::ceil(libm::sqrt(0.75 * d / TOLERANCE)) as usize).max(1);
 
+    // sqrt は平方根、ceil は切り上げ。f64 の max(1.0) で、少なくとも 1 本にする（NaN は 1 になる）。
+    // 最後の式（; なし）が戻り値。ceil の結果は f64 のままで、as usize で整数に直さない（巨大な値が usize にあふれないように）。
+    libm::ceil(libm::sqrt(0.75 * d / TOLERANCE)).max(1.0)
+}
+
+// 3 次ベジェ（4 点）の、始まりの b0 から終わりの b3 までを、n 個の直線に割る。始まりの b0 は含めず、終わりの b3 は含める。
+// n: usize は、割る直線の数（整数）。引数の分け方は line_count と同じ。呼ぶ側（flatten）が、f64 の n を as usize で直して渡す。
+fn segment([b0, b1, b2, b3]: [Point; 4], n: usize) -> Vec<Point> {
     // 1..=n は、1 から n まで（n も含む）。k = 0 の始まりの点は含めない。map の k as f64 / n as f64 は、整数を小数に直してから割った割合 k / n。at が、その割合の点を返す。
     (1..=n)
         .map(|k| at([b0, b1, b2, b3], k as f64 / n as f64))
@@ -176,8 +216,9 @@ fn at([b0, b1, b2, b3]: [Point; 4], t: f64) -> Point {
 #[cfg(test)]
 mod tests {
     // use super::{...} は、1 つ上（このファイルの本体）の名前をまとめて使う（region.rs で説明済み）。
-    use super::{CurveError, MAX_POINTS, closed_curve_points, curve_points};
-    use crate::region::Point;
+    use super::{CurveError, MAX_POINTS, MAX_SEGMENTS, closed_curve_points, curve_points};
+    // { } の中の 2 つの名前をまとめて取り込む（説明済み）。MAX_COORD は座標の上限で、上限の点を作るのに使う。Point は点（x, y）の別名。
+    use crate::region::{MAX_COORD, Point};
 
     // 基準の曲線。Barry-Goldman の式（centripetal の Catmull-Rom を、線形補間だけで求める別の計算）で、4 点の真ん中の区間の割合 s（0〜1）の点を返す。
     fn reference(quad: [Point; 4], s: f64) -> Point {
@@ -480,5 +521,80 @@ mod tests {
 
         assert!(line.iter().all(|p| p.1 == 0.0));
         assert_eq!(line.len(), 3);
+    }
+
+    // 3 点（左端、真ん中、右端）の曲線。右端の x だけを動かして、割った直線の数を 1 本ずつ変える。
+    // -> [Point; 3] は、点 3 つの配列を返す型（color.rs で説明済み）。10_000_000.0 の _ は桁の区切り。本体の [ ... ] の最後の式（; なし）が、そのまま戻り値の配列。
+    fn three_points(right: f64) -> [Point; 3] {
+        [(0.0, 0.0), (10_000_000.0, 10_000_000.0), (right, 0.0)]
+    }
+
+    #[test]
+    fn 割った直線がちょうど_65536_本なら通り_65537_本なら断る() {
+        // 右端の x が 420,467,696 のとき割った直線は 65,536 本、1 大きい 420,467,697 のとき 65,537 本。
+        // &three_points(..) は、返ってきた配列を借りて渡す（curve_points の引数は &[Point]。配列は借りると並びとして渡せる）。expect("...") は、Ok なら中身、Err なら説明を出してテストを止める（説明済み）。
+        let ok = curve_points(&three_points(420_467_696.0)).expect("65,536 本は通る");
+        // expect を付けないので、over は Result のまま（Err の値を、次の assert_eq! で比べる）。
+        let over = curve_points(&three_points(420_467_697.0));
+
+        // 点は、始まりの 1 点と、直線ごとの終わりの点。
+        // assert_eq!(左, 右) は、等しくなければテストを止める（説明済み）。len() は usize なので、usize の MAX_SEGMENTS とそのまま比べられる。
+        assert_eq!(ok.len() - 1, MAX_SEGMENTS);
+        // Result どうしも assert_eq! で比べられる（CurveError に PartialEq と Debug があるため）。Err(..) は、失敗の値を書く形。
+        assert_eq!(over, Err(CurveError::TooManySegments));
+    }
+
+    #[test]
+    fn 座標が上限の点を千個行き来させても点を作る前に断る() {
+        // x は上限の正負を交互に、y は 0 から増やす（続けて同じ点にならない）。
+        // (0..MAX_POINTS) は、0 から MAX_POINTS - 1 までの範囲（usize）。map で番号 index ごとに点を作り、collect で Vec にまとめる（型は左の : Vec<Point> から決まる）。
+        // |index| { ... } は、{ } で書いたクロージャ。最後の式（x, y の組）が戻り値。
+        let points: Vec<Point> = (0..MAX_POINTS)
+            .map(|index| {
+                // let x = if 条件 { 値 } else { 値 }; は、if が値になる形（stroke.rs で説明済み）。index % 2 == 0 は、偶数のとき。-MAX_COORD は、負の数にする（前に - を付ける）。
+                let x = if index % 2 == 0 {
+                    MAX_COORD
+                } else {
+                    -MAX_COORD
+                };
+                // usize から f64 へは f64::from で直接は直せないので、u32::try_from(index) で u32 にしてから f64::from で小数にする（try_from と expect は test_jpeg.rs で説明済み。0〜999 なので必ず収まる）。
+                // ( , ) は x と y の組で、クロージャの最後の式なので、そのまま点になる。
+                (x, f64::from(u32::try_from(index).expect("収まる")))
+            })
+            .collect();
+
+        // &points は、Vec<Point> を借りて渡す（引数は &[Point]）。Err(..) と比べる形は上と同じ。
+        assert_eq!(curve_points(&points), Err(CurveError::TooManySegments));
+        assert_eq!(
+            closed_curve_points(&points),
+            Err(CurveError::TooManySegments)
+        );
+    }
+
+    #[test]
+    fn 閉じた輪も割った直線の合計で数える() {
+        // 4 点の正方形を、辺 2 億にする。輪の合計（4 区間の足し算）が 65,536 本を超える。
+        // [ ( , ), ... ] は、点（組）を 4 つ並べた配列。_ は桁の区切り（上と同じ）。
+        let square = [
+            (0.0, 0.0),
+            (200_000_000.0, 0.0),
+            (200_000_000.0, 200_000_000.0),
+            (0.0, 200_000_000.0),
+        ];
+        // 辺 1000 万なら、合計が 65,536 本に収まって通る。
+        // square と同じ形の配列。
+        let small = [
+            (0.0, 0.0),
+            (10_000_000.0, 0.0),
+            (10_000_000.0, 10_000_000.0),
+            (0.0, 10_000_000.0),
+        ];
+
+        assert_eq!(
+            closed_curve_points(&square),
+            Err(CurveError::TooManySegments)
+        );
+        // assert!(条件) は、条件が false ならテストを止める（説明済み）。&small は配列を借りて渡す。expect の結果の Vec の len() が、MAX_SEGMENTS 以下か。
+        assert!(closed_curve_points(&small).expect("通る").len() <= MAX_SEGMENTS);
     }
 }

@@ -3,7 +3,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, SystemTime};
+// Instant を足して取り込む。Instant は「ある瞬間の時刻」で、Instant::now() で作り、elapsed() で、そこからの経過時間を測れる。Duration は時間の長さ。
+use std::time::{Duration, Instant, SystemTime};
 
 // テストで使う画像の大きさ（4×3）。
 const WIDTH: u32 = 4;
@@ -9256,4 +9257,421 @@ fn 知らない_op_に変えた_smudge_のログの行は終了コード2で止�
     assert_eq!(error_json(&output)["error"]["line"], 3);
     // !empty.file(".paint").exists() は、.paint が無いこと（説明済み）。
     assert!(!empty.file(".paint").exists());
+}
+
+// ここから、曲線の直線の数・太さの個数・座標の上限の E2E。
+
+// x を ±1,000,000,000（座標の上限）に交互に振り、y を 0 から増やした、1,000 個の点（"x,y x,y ..."）。続けて同じ点にならず、点の数の上限には収まるが、曲線を割った直線は巨大になる。
+// 引数は無く、-> String で文字列（持ち主のある文字）を返す。下の式の最後（; なし）が戻り値。
+fn ping_pong_points() -> String {
+    // 0..1000_i64 は 0 から 999 までの範囲。_i64 は、数を i64（負の数も入る 64 ビットの整数）と決める書き方（region.rs の _u32 と同じ）。map で番号 index ごとに文字を作り、最後に 1 つの文字につなぐ。
+    (0..1000_i64)
+        .map(|index| {
+            // |index| { ... } は、{ } で書いたクロージャ（説明済み）。let x = if 条件 { 値 } else { 値 }; は、if が値になる形（stroke.rs で説明済み）。偶数番目は上限、奇数番目は負の上限。1_000_000_000 の _ は桁の区切り（color.rs で説明済み）。
+            let x = if index % 2 == 0 {
+                1_000_000_000
+            } else {
+                -1_000_000_000
+            };
+            // format! は文字を組み立てるマクロ。{x} と {index} は、変数の値をそのまま埋める。"x,y" の形の文字になる。クロージャの最後の式（; なし）なので、これが map の値。
+            format!("{x},{index}")
+        })
+        // collect::<Vec<_>>() は、集め先を Vec と書く（::<型> は project_json.rs で説明済み。_ は中の型を Rust に決めさせる）。ここは Vec<String>。
+        // join(" ") は、Vec<String> の要素を空白でつないで 1 つの String にする（説明済み）。
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ping_pong_points と同じ点を、JSON の配列（[[x,y],...]）の文にする。
+// -> String は、持ち主のある文字列を返す型。
+fn ping_pong_json() -> String {
+    // ping_pong_points() が返した "x,y x,y ..." を、メソッドをつなげて加工する。
+    let pairs = ping_pong_points()
+        // split(' ') は、空白 1 文字（' ' はシングルクォートで 1 文字を書く）で区切って、部分の文字（&str）を 1 つずつ出す。
+        .split(' ')
+        // 各部分 "x,y" を "[x,y]" にする。format! の中の [ ] は、ただの文字。
+        .map(|pair| format!("[{pair}]"))
+        // collect と join は上と同じ形。ここは "," でつなぐので、"[x,y],[x,y],..." になる。
+        .collect::<Vec<_>>()
+        .join(",");
+    // 最後の式。全体を [ ] で包んで、JSON の配列の文字にする。
+    format!("[{pairs}]")
+}
+
+// 引数と apply の 1 行を、本番と --dry-run の両方で動かし、全部が invalid_input（終了コード 2）で、何も書かず、すぐ（10 秒以内）止まることを確かめる。
+// dir: &Workdir は、Workdir を借りる。args: &[&str] は、文字（&str）の並びを借りる型。op: &str は、借りた文字。戻り値が無い関数（() を返す）。
+fn assert_refused_quickly(dir: &Workdir, args: &[&str], op: &str) {
+    // snapshot は、フォルダの中身（名前とバイト）を比べられる形にする補助（説明済み）。&dir.file(..) は、道を借りて渡す。あとで同じか比べる。
+    let before = snapshot(&dir.file(".paint"));
+    // Instant::now() は、いまの時刻。あとの started.elapsed() で、ここからの経過時間が分かる。
+    let started = Instant::now();
+
+    // for 変数 in [A, B] は、配列の要素を 1 つずつ取り出して繰り返す。&[][..] は、空の並び（要素が 0 個の &[&str]）、&["--dry-run"][..] は、1 個だけの並び。どちらも [..] を付けて、型を &[&str] にそろえる。1 周目は本番、2 周目は --dry-run。
+    for extra in [&[][..], &["--dry-run"][..]] {
+        // [args, extra].concat() は、2 つの並びを 1 つの Vec<&str> につなぐ（説明済み）。& で借りて、dir.paint の引数の &[&str] にする。
+        let output = dir.paint(&[args, extra].concat());
+        // status.code() は終了コード（Option<i32>。シグナルで終わると None）。Some(2) は、コードが 2。3 つ目の引数は、落ちたときに出す文（{extra:?} は Debug の形で埋める）。
+        assert_eq!(output.status.code(), Some(2), "{extra:?}");
+        // stdout は、標準出力のバイト列。is_empty() は、空なら true。何も出していないことを確かめる。
+        assert!(output.stdout.is_empty(), "{extra:?}");
+        // error_json は、標準エラーを JSON の値（Value）にする補助（説明済み）。["error"]["kind"] で、入れ子の値を取り出し、文字 "invalid_input" と比べる（Value は文字と == で比べられる）。assert_eq! の引数を、1 行に 1 つずつ書いた形。
+        assert_eq!(
+            error_json(&output)["error"]["kind"],
+            "invalid_input",
+            "{extra:?}"
+        );
+
+        // write_ops は、ops.ndjson を書く補助（説明済み）。format!("{op}\n") は、op の文の後ろに改行（\n）を足した文字。& で借りて渡す。
+        write_ops(dir, &format!("{op}\n"));
+        // &["apply", "ops.ndjson"][..] は、文字の配列を並びとして借りる（上の &["--dry-run"][..] と同じ）。それと extra を concat でつなぐ。
+        let applied = dir.paint(&[&["apply", "ops.ndjson"][..], extra].concat());
+        // 上の output と同じ確かめ。apply でも、終了コードが 2。
+        assert_eq!(applied.status.code(), Some(2), "apply {extra:?}");
+        // 上と同じ形。apply の標準エラーも、kind が invalid_input。
+        assert_eq!(
+            error_json(&applied)["error"]["kind"],
+            "invalid_input",
+            "apply {extra:?}"
+        );
+    }
+
+    // started.elapsed() は、started からの経過時間（Duration）。Duration::from_secs(10) は 10 秒。比べて、10 秒より短いか。
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // もう一度 snapshot して、最初の before と同じか。Vec どうしを assert_eq! で比べる（何も書いていない）。
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 座標が上限の点を 1,000 個行き来させる stroke は、曲線を割った直線が 65,536 本を超えるので、終了コード 2 ですぐ止まる（コマンド・--dry-run・apply）。
+fn stroke_は座標が上限の点を行き来させると直線が多すぎて終了コード2ですぐ止まる() {
+    // Workdir::new(名前) は、空の一時フォルダを作る（説明済み）。init_back は、40×20 の画像を init する補助（説明済み）。
+    let dir = Workdir::new("limit_stroke_curve");
+    init_back(&dir);
+    // format!(書式, 値) の書式の {} に、あとの引数（ping_pong_json() の文）が入る。{{ と }} は { と } の 1 文字（ops_json.rs で説明済み）。r##"..."## は、中に " や # を書ける文字列（説明済み）。
+    let op = format!(
+        r##"{{"op":"stroke","points":{},"widths":[1],"color":"#ff0000","feather":0}}"##,
+        ping_pong_json()
+    );
+
+    // 引数は 3 つ。&dir は Workdir を借りる。&[ ... ] は、文字の配列を借りて &[&str] にする（配列の要素 &ping_pong_points() は、返ってきた String を借りた形で、&str として使える）。&op は、op（String）を借りる。
+    assert_refused_quickly(
+        &dir,
+        &[
+            "stroke",
+            "--points",
+            &ping_pong_points(),
+            "--width",
+            "1",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        &op,
+    );
+}
+
+#[test]
+// smudge も同じ。
+fn smudge_は座標が上限の点を行き来させると直線が多すぎて終了コード2ですぐ止まる() {
+    let dir = Workdir::new("limit_smudge_curve");
+    // init_smudge_canvas は、smudge 用の画像を init する補助（説明済み）。op の作り方は、上の stroke と同じ形。
+    init_smudge_canvas(&dir);
+    let op = format!(
+        r##"{{"op":"smudge","points":{},"width":5,"strength":0.5}}"##,
+        ping_pong_json()
+    );
+
+    assert_refused_quickly(
+        &dir,
+        &[
+            "smudge",
+            "--points",
+            &ping_pong_points(),
+            "--width",
+            "5",
+            "--strength",
+            "0.5",
+        ],
+        &op,
+    );
+}
+
+#[test]
+// region add --smooth も同じ（閉じた輪の合計）。
+fn region_add_の_smooth_は座標が上限の点を行き来させると直線が多すぎて終了コード2ですぐ止まる() {
+    let dir = Workdir::new("limit_smooth_curve");
+    // init_wide は、幅の広い画像を init する補助（説明済み）。r#"..."# は、中に " を書ける文字列（説明済み）。{{ と }} は { と } の 1 文字なので、入れ子の JSON の { } が、そのまま文字になる。
+    init_wide(&dir);
+    let op = format!(
+        r#"{{"op":"region_add","region":{{"polygon":{},"feather":0,"smooth":true}}}}"#,
+        ping_pong_json()
+    );
+
+    assert_refused_quickly(
+        &dir,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            &ping_pong_points(),
+            "--feather",
+            "0",
+            "--smooth",
+        ],
+        &op,
+    );
+}
+
+#[test]
+// 太さ（--width、apply の widths）は 1,000 個まで。1,000 個は通り、1,001 個は終了コード 2 で、何も書かない。
+fn stroke_の太さは千個まで() {
+    let dir = Workdir::new("limit_widths");
+    init_back(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    // クロージャ。引数の型は : で書く（|count: usize|）。vec!["1"; count] は、"1" を count 個並べた Vec<&str>。join(",") でつなぐと、"1,1,1,..."。
+    let widths = |count: usize| vec!["1"; count].join(",");
+    // クロージャを変数 command に入れる（説明済み）。外の dir と widths を借りて使う。{ } のブロックで、最後の式が戻り値。count は太さの個数、extra は追加の引数（--dry-run なら入れる）。
+    let command = |count: usize, extra: &[&str]| {
+        // クロージャ widths を、関数と同じ形で呼ぶ。text は String。
+        let text = widths(count);
+        dir.paint(
+            // &text は、String を借りて &str にする（文字の配列の中に並べる）。&[ &[...][..], extra ].concat() は、固定の引数と extra をつなぐ形（assert_refused_quickly と同じ）。
+            &[
+                &[
+                    "stroke",
+                    "--points",
+                    "8,10 32,10",
+                    "--width",
+                    &text,
+                    "--color",
+                    "#ff0000",
+                    "--feather",
+                    "0",
+                ][..],
+                extra,
+            ]
+            .concat(),
+        )
+        // paint の結果から、終了コード（Option<i32>）だけを取り出して、クロージャの戻り値にする。
+        .status
+        .code()
+    };
+    // command と同じ形のクロージャ。こちらは、ops.ndjson に stroke の 1 行を書いて、apply で動かす。
+    let apply = |count: usize, extra: &[&str]| {
+        write_ops(
+            &dir,
+            &format!(
+                r##"{{"op":"stroke","points":[[8,10],[32,10]],"widths":[{}],"color":"#ff0000","feather":0}}"##,
+                // format! の {} に、widths(count) の文（"1,1,1,..."）が入る。
+                widths(count)
+            ),
+        );
+        dir.paint(&[&["apply", "ops.ndjson"][..], extra].concat())
+            .status
+            .code()
+    };
+
+    // &["--dry-run"][..] は、1 個の文字の配列を、並びとして借りた形（&[&str]）。変数 dry に入れて、何度も使う。
+    let dry = &["--dry-run"][..];
+    // command(個数, 追加の引数) は、終了コード（Option<i32>）を返す。Some(0) は成功。1000 個は通る。
+    assert_eq!(command(1000, dry), Some(0));
+    // Some(2) は、入力の誤り。1001 個は断られる。
+    assert_eq!(command(1001, dry), Some(2));
+    assert_eq!(apply(1000, dry), Some(0));
+    assert_eq!(apply(1001, dry), Some(2));
+    // &[] は、空の並び（追加の引数なし = 本番）。型は、クロージャの引数 extra: &[&str] から決まる。
+    assert_eq!(command(1001, &[]), Some(2));
+    assert_eq!(apply(1001, &[]), Some(2));
+    // 断られた 4 回では、何も書いていない（before と同じ）。
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    // 最後に、本番で 1000 個を動かすと成功（Some(0)）する。
+    assert_eq!(command(1000, &[]), Some(0));
+}
+
+#[test]
+// gradient の start・end の座標は、絶対値が 1,000,000,000（region add と同じ上限）まで。ちょうどは通り、超えると終了コード 2。
+fn gradient_の座標は上限ちょうどまで通り超えると終了コード2() {
+    let dir = Workdir::new("limit_gradient_coord");
+    // init_with_whole は、範囲 r1（画像全体）を足した画像を作る補助（説明済み）。
+    init_with_whole(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    // どちらも、終了コードだけを返す。
+    let command = |start: &str, end: &str, extra: &[&str]| {
+        // args と points は、文字の配列（[&str; 5] と [&str; 4]）。points の start と end は、クロージャの引数（&str）なので、配列の要素の型がそろう。
+        let args = ["gradient", "--region", "r1", "--colors", "#ff0000 #0000ff"];
+        let points = ["--start", start, "--end", end];
+        // &args[..] は、配列の全部を並びとして借りる（説明済み）。3 つの並びを concat で 1 つの Vec<&str> につなぎ、& で借りて dir.paint に渡す。
+        dir.paint(&[&args[..], &points[..], extra].concat())
+            .status
+            .code()
+    };
+    // format! の {start} と {end} は、変数をそのまま埋める。[{start}] で JSON の配列になる（例: [-1000000001,10]）。{{ と }} は { と } の 1 文字。
+    let apply = |start: &str, end: &str, extra: &[&str]| {
+        write_ops(
+            &dir,
+            &format!(
+                r##"{{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"shape":"linear","start":[{start}],"end":[{end}]}}"##
+            ),
+        );
+        dir.paint(&[&["apply", "ops.ndjson"][..], extra].concat())
+            .status
+            .code()
+    };
+
+    // dry は、--dry-run だけの並び（&[&str]）。作り方は、上の stroke の太さのテストと同じ。
+    let dry = &["--dry-run"][..];
+    // for extra in [dry, &[][..]] は、dry（--dry-run）と、空の並び（本番）を 1 つずつ取り出す（&[][..] は、型を dry と同じ &[&str] にそろえた空の並び）。
+    for extra in [dry, &[][..]] {
+        // ここから 4 つは、start・end の x または y が、上限 1,000,000,000 を 1 だけ超える（command は引数、apply は ops.ndjson の 1 行）。Some(2) は、入力の誤り。
+        assert_eq!(command("0.5,10", "1000000001,10", extra), Some(2));
+        assert_eq!(command("0.5,1000000001", "39.5,10", extra), Some(2));
+        assert_eq!(apply("-1000000001,10", "39.5,10", extra), Some(2));
+        assert_eq!(apply("0.5,10", "39.5,-1000000001", extra), Some(2));
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    // ちょうど上限は通る。
+    // ちょうど上限（負も）は、--dry-run なら Some(0)（成功）。
+    assert_eq!(command("-1000000000,10", "1000000000,10", dry), Some(0));
+    // apply でも、同じ。assert_eq! の引数を、1 行に 1 つずつ書いた形（長いので rustfmt が折り返す）。
+    assert_eq!(
+        apply("-1000000000,10", "1000000000,-1000000000", dry),
+        Some(0)
+    );
+    // 最後に、本番（&[]）でも通る。
+    assert_eq!(command("-1000000000,10", "1000000000,10", &[]), Some(0));
+}
+
+#[test]
+// clone の source・dest の座標も同じ。移した四角は画像に重なる差（10, 1）にしてあるので、座標の上限だけで断られる。rotate は上限の対象外。
+fn clone_の座標は上限ちょうどまで通り超えると終了コード2() {
+    let dir = Workdir::new("limit_clone_coord");
+    // init_opaque_with_region は、不透明な画像と範囲 r1 を作る補助（説明済み）。
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
+    // このクロージャは、Output（終了コード・標準出力・標準エラー）をそのまま返す。stroke の command と違い、.status.code() を付けない。
+    let command = |source: &str, dest: &str, extra: &[&str]| {
+        dir.paint(
+            &[
+                // [..] は、配列の全部を並びとして借りる（説明済み）。source と dest は、クロージャの引数の文字（&str）。
+                &[
+                    "clone", "--region", "r1", "--source", source, "--dest", dest,
+                ][..],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    // command と同じ形のクロージャで、ops.ndjson に clone の 1 行を書いて apply で動かす。Output を返す。
+    let apply = |source: &str, dest: &str, extra: &[&str]| {
+        write_ops(
+            &dir,
+            &format!(r#"{{"op":"clone","region":"r1","source":[{source}],"dest":[{dest}]}}"#),
+        );
+        dir.paint(&[&["apply", "ops.ndjson"][..], extra].concat())
+    };
+
+    let dry = &["--dry-run"][..];
+    for extra in [dry, &[][..]] {
+        // source が上限を超える。
+        // over は Output。status.code() と error_json で、続けて確かめる。
+        let over = command("1000000001,9", "999999991,8", extra);
+        assert_eq!(over.status.code(), Some(2), "{extra:?}");
+        // Value の入れ子の値を、文字と比べる（上と同じ形）。
+        assert_eq!(error_json(&over)["error"]["kind"], "invalid_input");
+        // dest が上限を超える。
+        assert_eq!(
+            // クロージャの戻り値（Output）から、そのまま .status.code() をつなぐ。
+            command("1000000000,9", "1000000001,8", extra).status.code(),
+            Some(2),
+            "{extra:?}"
+        );
+        // apply でも、負の側も断る。
+        assert_eq!(
+            // apply でも、負の側が上限を超えたら、Some(2)。
+            apply("-1000000001,9", "-1000000011,8", extra).status.code(),
+            Some(2),
+            "{extra:?}"
+        );
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    // ちょうど上限は通る。
+    assert_eq!(
+        // ちょうど上限は、--dry-run なら通る（Some(0)）。
+        command("1000000000,9", "999999990,8", dry).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        // apply でも、負の側のちょうど上限は通る。
+        apply("-999999990,9", "-1000000000,8", dry).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        // 本番（&[]）でも通る。
+        command("1000000000,9", "999999990,8", &[]).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+// ログの stroke の行の点が行き来して直線が多すぎるとき、太さが 1,001 個のとき、再生は終了コード 2 で止まり、何も残さない。
+fn ログの_stroke_の直線が多すぎるか太さが千個を超えると再生は終了コード2で止まる() {
+    // original は、元になるプロジェクト。ran(dir, 引数) は、paint を動かして成功を確かめる補助（説明済み）。ここでは、返ってくる JSON は使わない。
+    let original = Workdir::new("limit_replay_original");
+    init_back(&original);
+    ran(
+        &original,
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+    );
+    // fs::read_to_string は、ファイルの中身を String で読む（Err なら expect で止まる）。original.file(名前) は、一時フォルダの中の道（説明済み）。
+    let log = fs::read_to_string(original.file(".paint/log.ndjson")).expect("読める");
+    // log.lines() は行ごとに分ける（説明済み）。map(str::to_string) は、借りた行（&str）から String を作る関数を、名前だけ渡す書き方（Vec::len と同じ）。collect で Vec<String>（型は左）。mut は、あとで lines[2] を入れ替えるため。
+    let mut lines: Vec<String> = log.lines().map(str::to_string).collect();
+    // lines[2] は 3 行目（番号は 0 から）。serde_json::from_str は、文字を JSON の値（Value）に読む（説明済み）。型は左の : Value で決まる。&lines[2] は、その行を借りる。
+    let stroke: Value = serde_json::from_str(&lines[2]).expect("JSON");
+    // 上と同じ形。&ping_pong_json() は、返ってきた String を借りる。
+    let points: Value = serde_json::from_str(&ping_pong_json()).expect("JSON");
+    // json!(式) は、値を JSON の値（Value）にするマクロ（説明済み）。vec![1; 1001] は 1 を 1001 個並べた Vec で、JSON の配列になる。
+    let widths = serde_json::json!(vec![1; 1001]);
+    // (点, 太さ) の組。どちらか片方だけを、上限を超える値に替える。
+    // [(A, B), (C, D)] は、組の配列。stroke["widths"] は、Value から入れ子の値を借りて取り出す。clone() で複製して、持ち主のある Value にする（stroke は、あとでも使うため）。
+    let cases = [
+        (points, stroke["widths"].clone()),
+        (stroke["points"].clone(), widths),
+    ];
+
+    // 組の配列を、points と widths の 2 つの変数に分けて 1 組ずつ取り出す（持ち主ごと取り出す）。同じ名前の変数を作るので、上の points と widths は隠れる（説明済み）。
+    for (points, widths) in cases {
+        // stroke を複製して、書き換えられる（mut）変数 broken にする。
+        let mut broken = stroke.clone();
+        // Value の添字に代入して、JSON の項目を入れ替える（broken が mut だから書ける）。points は持ち主ごと渡る。
+        broken["points"] = points;
+        broken["widths"] = widths;
+        // to_string() は、JSON の値を 1 行の文字にする。Vec の 3 つ目の要素を、その文字に入れ替える（lines が mut の Vec だから書ける）。
+        lines[2] = broken.to_string();
+        // empty は、プロジェクトの無い空のフォルダ。ここへログを置いて、再生する。
+        let empty = Workdir::new("limit_replay_empty");
+        // fs::write(道, 中身) は、ファイルに書く。lines.join("\n") は、行を改行でつなぐ（Vec<String> の join。説明済み）。+ "\n" は、String のあとに &str をつなぐ（右が &str なら + が使える）。最後に改行を足す。
+        fs::write(empty.file("log.ndjson"), lines.join("\n") + "\n").expect("書ける");
+
+        // relative_blobs は、元の blobs の場所を文字にする補助、replay_args は、再生の引数 4 つの配列を作る補助（どちらも説明済み）。&replay_args(..) で、配列を借りて &[&str] にする。
+        let output = empty.paint(&replay_args(&relative_blobs(&original)));
+
+        // {broken} は、Value を文に埋める（JSON の文字になる）。落ちたときに、どの行を壊したか分かる。
+        assert_eq!(output.status.code(), Some(2), "{broken}");
+        // error.line は、行のあるエラーの、何行目か（説明済み）。Value は、整数 3 とも assert_eq! で比べられる。
+        assert_eq!(error_json(&output)["error"]["line"], 3);
+        // ! と exists() は説明済み。失敗したので、.paint ができていない。
+        assert!(!empty.file(".paint").exists());
+    }
 }

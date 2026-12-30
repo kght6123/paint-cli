@@ -9,7 +9,8 @@ use crate::store::{LogLine, ProjectReader, Store};
 // paint-domain の clone.rs から。CloneError は誤りの種類、Flip は裏返しの向き、check_clone は引数の確かめ、clone_image は写して新しい画像を作る関数。
 use paint_domain::clone::{CloneError, Flip, check_clone, clone_image};
 // Point は (f64, f64) の組（座標）。
-use paint_domain::region::Point;
+// MAX_COORD は、座標の上限の定数。エラーの文に値を埋め込むために取り込む（Point と同じ { } にまとめて書く）。
+use paint_domain::region::{MAX_COORD, Point};
 
 // clone の頼み方。source の点が dest の点に重なるように写す（rotate と flip の中心も dest）。rotate は度（−360〜360、画面で見て時計回りが正）。
 // struct は、いくつかの値をまとめる型。pub は外からも使える（Gradient と同じ形の頼み方）。
@@ -154,6 +155,12 @@ fn clone_error(error: CloneError) -> Error {
         CloneError::NotFinite => Error::InvalidInput(
             "--source と --dest と --rotate は有限の数にしてください".to_string(),
         ),
+        // OutOfRange は、座標の絶対値が上限を超えた。上限は region add と同じ。
+        // format!("... {MAX_COORD} ...") は、定数 MAX_COORD の値を文に埋め込む（error.rs で説明済み）。文が長いので、format!( のあとで改行して、文を次の行に書く（rustfmt の形）。
+        // 腕の終わりの )), は、format!( を閉じる ) と、Error::InvalidInput( を閉じる ) と、腕の区切りの , 。
+        CloneError::OutOfRange => Error::InvalidInput(format!(
+            "--source と --dest の座標は絶対値 {MAX_COORD} 以下にしてください"
+        )),
         // RotateOutOfRange は、rotate が -360〜360 の外。腕の式を { } で包んでも、同じ意味。
         CloneError::RotateOutOfRange => {
             Error::InvalidInput("--rotate は -360 以上 360 以下にしてください".to_string())
