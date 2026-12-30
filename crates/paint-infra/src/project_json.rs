@@ -28,6 +28,39 @@ pub fn log_line_json(line: &LogLine) -> Value {
             name,
             seq,
         } => checkpoint_log_json(id, image, name.as_deref(), *seq),
+        // header の行も、別の関数（header_log_json）に分ける。format は Copy の数なので、* で値を取り出す。
+        LogLine::Header {
+            app_version,
+            format,
+            input_blake3,
+        } => header_log_json(app_version, *format, input_blake3),
+        // init の行も、別の関数に分けた。*seq は、借りている値の中身を取り出す（u64 は Copy）。
+        LogLine::Init { image, seq } => init_log_json(image, *seq),
+        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。行は別の関数（region_add_log_json）に分ける。
+        LogLine::RegionAdd { region, seq } => region_add_log_json(region, *seq),
+        // rollback の行は、別の関数（rollback_log_json）に分ける。
+        LogLine::Rollback {
+            id,
+            image,
+            restored_from,
+            seq,
+        } => rollback_log_json(id, image, restored_from, *seq),
+        // 画像を塗る行は、paint_log_json に分けた（match を短く保つため）。
+        // { .. } は、中のフィールドを見ない書き方（説明済み）。| は「どれか1つに当てはまれば」で、いくつかの形を1つの腕にまとめる。
+        // line は、すでに借りている &LogLine なので、そのまま渡せる。
+        LogLine::Fill { .. }
+        | LogLine::Gradient { .. }
+        | LogLine::PatchExternal { .. }
+        | LogLine::PatchSelf { .. }
+        | LogLine::Stroke { .. } => paint_log_json(line),
+    }
+}
+
+// 画像を塗る行（fill・gradient・patch・stroke）の JSON。ほかの行は、log_line_json が作る。
+// fn の引数と戻り値の書き方は、log_line_json と同じ（&LogLine は借りた参照、Value は JSON の値）。
+fn paint_log_json(line: &LogLine) -> Value {
+    // 上の log_line_json と同じ match。これは、画像を塗る形ごとに JSON を作る。
+    match line {
         // Fill { 名前, ... } のように、名前つきの値を取り出す。名前は、そのまま変数になる（Header も同じ）。
         // fill の行も別の関数（fill_log_json）に分ける。color は借りた値（&[u8; 4]）なので、* で値を取り出して渡す。
         LogLine::Fill {
@@ -51,14 +84,6 @@ pub fn log_line_json(line: &LogLine) -> Value {
             shape,
             start,
         } => gradient_log_json(colors, *end, image, region, *seq, *shape, *start),
-        // header の行も、別の関数（header_log_json）に分ける。format は Copy の数なので、* で値を取り出す。
-        LogLine::Header {
-            app_version,
-            format,
-            input_blake3,
-        } => header_log_json(app_version, *format, input_blake3),
-        // init の行も、別の関数に分けた。*seq は、借りている値の中身を取り出す（u64 は Copy）。
-        LogLine::Init { image, seq } => init_log_json(image, *seq),
         // patch_external の行は、長いので別の関数（patch_external_json）に分ける。image・region・source は借りた値（&）のまま渡す。place と seq は Copy なので、* で値を取り出す。
         LogLine::PatchExternal {
             image,
@@ -74,15 +99,6 @@ pub fn log_line_json(line: &LogLine) -> Value {
             region,
             seq,
         } => patch_self_log_json(image, *offset, region, *seq),
-        // RegionAdd { region, seq } は、名前つきの { } で持つ形を、中の値の名前のまま取り出す。行は別の関数（region_add_log_json）に分ける。
-        LogLine::RegionAdd { region, seq } => region_add_log_json(region, *seq),
-        // rollback の行は、別の関数（rollback_log_json）に分ける。
-        LogLine::Rollback {
-            id,
-            image,
-            restored_from,
-            seq,
-        } => rollback_log_json(id, image, restored_from, *seq),
         // stroke の行も別の関数に分ける。points と widths は、元の点と太さのまま書く。
         // color・feather・seq は Copy なので * で取り出す。image・points・widths は借りたまま渡す（&Vec<Point> は &[Point] としても渡せる）。
         LogLine::Stroke {
@@ -93,6 +109,14 @@ pub fn log_line_json(line: &LogLine) -> Value {
             seq,
             widths,
         } => stroke_log_json(*color, *feather, image, points, *seq, widths),
+        // 状態の行は、log_line_json が作る。
+        // 2 つの関数は、互いを呼び合う。形で分けてあるので、呼ばれた側は必ず自分の腕で終わり、また呼び返すことはない。
+        // match は全部の形を書かないとコンパイルできないので、塗る行以外の形も、ここに並べる。
+        LogLine::Checkpoint { .. }
+        | LogLine::Header { .. }
+        | LogLine::Init { .. }
+        | LogLine::RegionAdd { .. }
+        | LogLine::Rollback { .. } => log_line_json(line),
     }
 }
 
