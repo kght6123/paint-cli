@@ -2,6 +2,7 @@
 // 重ね方は patch と同じ（fill.rs の composite_linear）。強さ = マスクの値 × 元の画素の透明度。元の位置は、重ねる前の絵から読む。
 
 // use 道::{A, B}; は、同じ場所から複数の名前を取り込む（gradient.rs で説明済み）。次の 2 行の use も同じ形。LinearPaint は、(線形の赤・緑・青, 透明度) の組の別名。composite_linear は、画素ごとに「重ねる色（あれば）」を返す関数を渡して、画像に重ねる関数（どちらも fill.rs）。Mask と Bounds は region.rs の型で、被覆率マスクと、値のある画素の範囲。
+use crate::color::clamp_to_read;
 use crate::fill::{LinearPaint, composite_linear};
 use crate::image::{Image, ImageError};
 // MAX_COORD は、region.rs の座標の上限（f64。gradient.rs でも使っている）。
@@ -248,9 +249,8 @@ fn interpolate(image: &Image, table: &[f32; 256], at: (f64, f64)) -> [f64; 4] {
         },
     );
 
-    // 和を、読んだ 16 画素の最小〜最大に収める。a = −0.5 の双三次は、くっきりした境目で行きすぎるため。
-    // sum[c].clamp(low[c], high[c]) は、sum[c] を low[c] 以上 high[c] 以下に収める（clamp は説明済み。ここは下限と上限が配列の c 番目）。; が無い最後の式なので、4 つの配列が、この関数の戻り値。
-    [0, 1, 2, 3].map(|c| sum[c].clamp(low[c], high[c]))
+    // 和を、読んだ 16 画素の最小〜最大に収める。a = −0.5 の双三次は、くっきりした境目で行きすぎるため。patch --from external の拡大・縮小と同じ決まりなので、収める処理は color.rs の clamp_to_read にまとめてある。
+    clamp_to_read(sum, low, high)
 }
 
 // 元の位置 (u, v)（画像の座標。画素の中心は x + 0.5）で重ねる色。画像の外なら None。
