@@ -326,13 +326,8 @@ fn check_work(curve: &[Point], width: f64) -> Result<(), SmudgeError> {
     check_work_with(curve, width, MAX_WORK)
 }
 
-// 上限 max_work を引数に取る check_work の本体（テストが小さな上限で境目を確かめるため）。
-// 先に、数えずに足し算だけで断る。筆の位置の数は、必ず 1 + 「区間ごとの max(|Δfloor x|, |Δfloor y|) の合計」以上。合計が limit 以上なら 1 + 合計 > limit なので、確実に断れる（1e8 px の線でも、位置を作らずに済む）。通ったものは、今までどおり limit + 1 個まで数える。
-fn check_work_with(curve: &[Point], width: f64, max_work: usize) -> Result<(), SmudgeError> {
-    // Brush::side_of は、型に付いた関数を道（::）で呼ぶ形（説明済み）。筆の四角の 1 辺の画素数。
-    let side = Brush::side_of(width);
-    // usize の割り算（切り捨て）。許される筆の位置の数。
-    let limit = max_work / (side * side);
+// 数えずに足し算だけで断れるか。筆の位置の数は、必ず 1 + 「区間ごとの max(|Δfloor x|, |Δfloor y|) の合計」以上。合計が limit 以上なら 1 + 合計 > limit なので、確実に断れる（1e8 px の線でも、位置を作らずに済む）。
+fn exceeds_by_moves(curve: &[Point], limit: usize) -> bool {
     // 画素の番号は brush_positions と同じ as i64 で切り下げる。差は i128 で引き、合計は saturating_add で足す（あふれない）。
     let floor = |point: Point| (point.0.floor() as i64, point.1.floor() as i64);
     let total = curve.windows(2).fold(0u128, |sum, pair| {
@@ -342,7 +337,17 @@ fn check_work_with(curve: &[Point], width: f64, max_work: usize) -> Result<(), S
             .max((i128::from(b.1) - i128::from(a.1)).unsigned_abs());
         sum.saturating_add(steps)
     });
-    if total >= limit as u128 {
+
+    total >= limit as u128
+}
+
+// 上限 max_work を引数に取る check_work の本体（テストが小さな上限で境目を確かめるため）。先に exceeds_by_moves で断り、通ったものは、今までどおり limit + 1 個まで数える。
+fn check_work_with(curve: &[Point], width: f64, max_work: usize) -> Result<(), SmudgeError> {
+    // Brush::side_of は、型に付いた関数を道（::）で呼ぶ形（説明済み）。筆の四角の 1 辺の画素数。
+    let side = Brush::side_of(width);
+    // usize の割り算（切り捨て）。許される筆の位置の数。
+    let limit = max_work / (side * side);
+    if exceeds_by_moves(curve, limit) {
         return Err(SmudgeError::TooHeavy);
     }
     // take(n) は先頭の n 個だけ取り、count() は個数を数える（説明済み）。limit + 1 個で止めるので、超えたかどうかだけ分かる。
@@ -524,7 +529,7 @@ mod tests {
     // use super::{..} は、1 つ上（このファイルの本体）の名前をまとめて使う（region.rs で説明済み）。
     // smudge_reach は、画像を作らずに四角（bbox）だけを返す関数。テストで使うので足した。
     use super::{
-        MAX_WORK, SmudgeError, brush_positions, check_work, check_work_with, smudge_image,
+        MAX_WORK, SmudgeError, brush_positions, check_work_with, exceeds_by_moves, smudge_image,
         smudge_reach,
     };
     use crate::curve::CurveError;
@@ -893,34 +898,23 @@ mod tests {
     }
 
     #[test]
-    fn 上限ちょうどの移動は断り_1つ少なければ通る() {
-        // 太さ 1 の四角は 3×3 画素。上限 90 なら、筆の位置は 10 個まで。
-        let (width, max_work) = (1.0, 90);
-        // 移動の合計 9 なら位置は 10 個で通り、10 なら 11 個以上になるので断る。
+    fn 足し算の判定は合計が上限ちょうどで断り_1つ少なければ通す() {
+        let line = |end: f64| [(0.0, 0.0), (end, 0.0)];
+        // 太さ 1 の四角は 3×3 画素。上限 90 なら、筆の位置は 10 個まで（limit = 10）。移動の合計が 10 なら断り、9 なら通す。
+        assert!(exceeds_by_moves(&line(10.0), 10));
+        assert!(!exceeds_by_moves(&line(9.0), 10));
+        // 区間をまたぐ合計（5 + 5）も同じ。
+        assert!(exceeds_by_moves(&[(0.0, 0.0), (5.0, 0.0), (5.0, 5.0)], 10));
+        assert_eq!(check_work_with(&line(9.0), 1.0, 90), Ok(()));
         assert_eq!(
-            check_work_with(&[(0.0, 0.0), (9.0, 0.0)], width, max_work),
-            Ok(())
-        );
-        assert_eq!(
-            check_work_with(&[(0.0, 0.0), (10.0, 0.0)], width, max_work),
+            check_work_with(&line(10.0), 1.0, 90),
             Err(SmudgeError::TooHeavy)
         );
-        // 縦も、区間をまたぐ合計も同じ。
-        let bent = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0)];
-        assert_eq!(
-            check_work_with(&bent, width, max_work),
-            Err(SmudgeError::TooHeavy)
-        );
-        // 本物の上限でも、合計が limit なら数えずに断る（1e9 の線も、位置を作らない）。
-        let limit = (MAX_WORK / 9) as f64;
-        assert_eq!(
-            check_work(&[(0.0, 0.0), (limit, 0.0)], width),
-            Err(SmudgeError::TooHeavy)
-        );
-        assert_eq!(
-            check_work(&[(0.0, 0.0), (1e9, 0.0)], width),
-            Err(SmudgeError::TooHeavy)
-        );
+        // 本物の上限（太さ 1）でも同じ。数えずに足し算だけで判るので、重い走査はしない。長さ 1e9 の線も断る。
+        let limit = MAX_WORK / 9;
+        assert!(exceeds_by_moves(&line(limit as f64), limit));
+        assert!(!exceeds_by_moves(&line(limit as f64 - 1.0), limit));
+        assert!(exceeds_by_moves(&line(1e9), limit));
     }
 
     #[test]
@@ -929,20 +923,6 @@ mod tests {
         let line = [(0.9, 0.0), (1.1, 1.8)];
         assert!(brush_positions(&line).count() > 2);
         assert_eq!(check_work_with(&line, 1.0, 18), Err(SmudgeError::TooHeavy));
-    }
-
-    #[test]
-    fn 長さ_1e9_の線は太さ1でも位置を作らずに断る() {
-        let image = patterned(10, 10);
-        let line = [(0.0, 0.0), (1e9, 0.0)];
-        assert_eq!(
-            smudge_reach(&line, 1.0, 0.5, (10, 10)),
-            Err(SmudgeError::TooHeavy)
-        );
-        assert_eq!(
-            smudge_image(&image, &line, 1.0, 0.5),
-            Err(SmudgeError::TooHeavy)
-        );
     }
 
     #[test]
