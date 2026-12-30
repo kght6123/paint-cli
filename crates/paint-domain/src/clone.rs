@@ -56,7 +56,7 @@ struct Transform {
 }
 
 /// 絵の source の点が dest の点に重なるように、絵の別の場所を回したり裏返したりして、範囲に重ねる。回転と反転の中心も、この点。先に裏返し、次に回す。
-/// `rotate_degrees` は、画面で見て時計回りが正の度数（−360〜360）。画素の中心から元の位置を逆算し、画素の中心に 1e-9 以内で重なればその色をそのまま、重ならなければ、まわり 4×4 画素の双三次（a = −0.5、リニア・premultiplied）で混ぜる。
+/// `rotate_degrees` は、画面で見て時計回りが正の度数（−360〜360）。画素の中心から元の位置を逆算し、画素の中心に 1e-9 以内で重なればその色をそのまま、重ならなければ、まわり 4×4 画素の双三次（a = −0.5、リニア・premultiplied）で混ぜ、読んだ 4×4 画素の最小〜最大（R・G・B・A ごと）に収める。
 /// 元の位置が画像の外の画素は塗らない。マスクが 0 の画素はバイトのまま。回転も反転もなく source と dest が同じなら、画像をそのまま返す。
 /// # Errors
 /// `check_clone` の誤りのとき（有限でない、rotate が範囲の外、範囲を元の側に移した四角が画像と重ならない）、画像を作れないとき。
@@ -211,7 +211,7 @@ fn premultiplied(pixel: &[u8], table: &[f32; 256]) -> [f64; 4] {
     [linear(pixel[0]), linear(pixel[1]), linear(pixel[2]), alpha]
 }
 
-// 位置 (fx, fy)（画素の中心が整数）のまわり 4×4 画素を、双三次で混ぜた、線形・premultiplied の 4 値。
+// 位置 (fx, fy)（画素の中心が整数）のまわり 4×4 画素を、双三次で混ぜた、線形・premultiplied の 4 値。結果は、読んだ 16 画素の最小〜最大（R・G・B・A ごと）に収める。
 // at: (f64, f64) は、補間する位置の x と y の組。戻り値は、f64 が 4 つの配列。
 fn interpolate(image: &Image, table: &[f32; 256], at: (f64, f64)) -> [f64; 4] {
     // let (a, b) = (..., ...); は、組を作って、すぐ 2 つの変数に分ける（region.rs で説明済み）。floor で切り下げ（説明済み）。ix と iy は、位置の左上の画素の番号（まだ f64）。
@@ -219,20 +219,30 @@ fn interpolate(image: &Image, table: &[f32; 256], at: (f64, f64)) -> [f64; 4] {
     // at.0 - ix は、小数部（0 以上 1 未満）。weights は 4 つの重みの配列。wx は横の重み、wy は縦の重み。
     let (wx, wy) = (weights(at.0 - ix), weights(at.1 - iy));
 
-    // (0..16) は 0 から 15 の範囲。fold(初めの値, |積み上げ, 要素| ...) は、要素を順に見て、積み上げた値を次へ渡す（diff.rs で説明済み）。初めの値 [0.0_f64; 4] は、0.0 を 4 つ並べた配列（[値; 個数] も、0.0_f64 のような型つきの数も説明済み）。最後に積み上がった 4 つの値が、関数の戻り値。16 画素を 1 つずつ足す。
-    (0..16).fold([0.0_f64; 4], |sum, n| {
-        // % は余り、/ は整数どうしの割り算（小数部は捨てる）。n を、列 i（0〜3）と行 j（0〜3）にする。i と j は、下で配列の番号に使うので usize になる。
-        let (i, j) = (n % 4, n / 4);
-        // as i64 は、整数を符号つきの整数にする型の変換（説明済み）。ix は f64 なので、小数部を捨てて整数になる。補間の 4×4 は、位置の 1 つ前から 2 つ後ろまでなので、- 1 で 1 つ前にずらす。i と j は usize で負になれないので、先に as i64 にしてから引く。as は + や - より先に計算される。
-        let pixel = pixel_at(image, ix as i64 + i as i64 - 1, iy as i64 + j as i64 - 1);
-        // 横の重みと縦の重みを掛けると、その画素の重みになる。
-        let weight = wx[i] * wy[j];
-        // 画素を、線形・premultiplied の 4 値にする（上の関数）。
-        let color = premultiplied(pixel, table);
+    // (0..16) は 0 から 15 の範囲。fold(初めの値, |積み上げ, 要素| ...) は、要素を順に見て、積み上げた値を次へ渡す（diff.rs で説明済み）。ここでは 16 画素を順に見て、重みつきの和と、4 値ごとの最小・最大を積み上げる。積み上げは 3 つの配列の組で、最小は +∞、最大は -∞ から始める。
+    let (sum, low, high) = (0..16).fold(
+        ([0.0_f64; 4], [f64::INFINITY; 4], [f64::NEG_INFINITY; 4]),
+        |(sum, low, high), n| {
+            // % は余り、/ は整数どうしの割り算（小数部は捨てる）。n を、列 i（0〜3）と行 j（0〜3）にする。i と j は、下で配列の番号に使うので usize になる。
+            let (i, j) = (n % 4, n / 4);
+            // as i64 は、整数を符号つきの整数にする型の変換（説明済み）。ix は f64 なので、小数部を捨てて整数になる。補間の 4×4 は、位置の 1 つ前から 2 つ後ろまでなので、- 1 で 1 つ前にずらす。i と j は usize で負になれないので、先に as i64 にしてから引く。as は + や - より先に計算される。縁からはみ出す番号は、pixel_at が縁の画素にする。最小・最大にも、その画素が入る。
+            let pixel = pixel_at(image, ix as i64 + i as i64 - 1, iy as i64 + j as i64 - 1);
+            // 横の重みと縦の重みを掛けると、その画素の重みになる。
+            let weight = wx[i] * wy[j];
+            // 画素を、線形・premultiplied の 4 値にする（上の関数）。
+            let color = premultiplied(pixel, table);
 
-        // 4 つの番号の配列に map を当て、積み上げ sum の c 番目に、weight × color の c 番目を足した、新しい配列を作る。これがクロージャの値（fold の次の積み上げ）。c は、配列の番号なので usize。
-        [0, 1, 2, 3].map(|c| sum[c] + weight * color[c])
-    })
+            // 3 つの配列の組が、クロージャの値（fold の次の積み上げ）。和、最小、最大の順。
+            (
+                [0, 1, 2, 3].map(|c| sum[c] + weight * color[c]),
+                [0, 1, 2, 3].map(|c| low[c].min(color[c])),
+                [0, 1, 2, 3].map(|c| high[c].max(color[c])),
+            )
+        },
+    );
+
+    // 和を、読んだ 16 画素の最小〜最大に収める。a = −0.5 の双三次は、くっきりした境目で行きすぎるため。
+    [0, 1, 2, 3].map(|c| sum[c].clamp(low[c], high[c]))
 }
 
 // 元の位置 (u, v)（画像の座標。画素の中心は x + 0.5）で重ねる色。画像の外なら None。
@@ -358,9 +368,11 @@ fn transform_of(source: (f64, f64), dest: (f64, f64), degrees: f64, flip: Flip) 
 #[cfg(test)]
 mod tests {
     // use super::{...} は、1 つ上（このファイルの本体）の名前を使う（説明済み）。
-    use super::{CloneError, Flip, check_clone, clone_image};
+    use super::{
+        CloneError, Flip, check_clone, clone_image, interpolate, pixel_at, premultiplied, weights,
+    };
     // ほかのファイルの名前は、crate::ファイル名::名前 で取り込む（説明済み）。linear_to_srgb と srgb_to_linear は、色の変換（color.rs）。patch_self は、整数の差だけずらして写す関数（patch.rs）で、clone の結果と比べる相手。region_mask は、多角形から範囲のマスクを作る関数（region.rs）。
-    use crate::color::{linear_to_srgb, srgb_to_linear};
+    use crate::color::{linear_table, linear_to_srgb, srgb_to_linear};
     use crate::image::Image;
     use crate::patch::patch_self;
     // MAX_COORD を足して取り込む。上限ちょうどと、上限を超える値を作るのに使う。
@@ -628,6 +640,110 @@ mod tests {
         assert_eq!(pixel(&out, 3, 1)[0], linear_to_srgb(mixed));
         // abs_diff は差の絶対値（説明済み）。許す誤差は 1。
         assert!(pixel(&out, 3, 1)[0].abs_diff(175) <= 1);
+    }
+
+    #[test]
+    fn 二色の市松を斜めに回して写しても二色の間から外れた色が出ない() {
+        // 4 画素の升目の市松模様。明るい色と濃い色の 2 色だけで、境目はくっきりしている。
+        let light = [235, 235, 235, 255];
+        let dark = [30, 70, 150, 255];
+        let image = make(16, 16, |x, y| {
+            if (x / 4 + y / 4) % 2 == 0 {
+                light
+            } else {
+                dark
+            }
+        });
+        let mask = rect(0.0, 0.0, 16.0, 16.0, 16, 16);
+
+        for angle in [30.0, 45.0, -30.0, 17.5, 123.0, 200.0] {
+            let out = run(&image, &mask, (8.0, 8.0), (8.0, 8.0), angle, Flip::None);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let got = pixel(&out, x, y);
+                    // 赤・緑・青のどれも、2 色の最小〜最大の中。透明度は 255 のまま。
+                    for channel in 0..3 {
+                        let low = light[channel].min(dark[channel]);
+                        let high = light[channel].max(dark[channel]);
+                        assert!(
+                            (low..=high).contains(&got[channel]),
+                            "{angle} 度 ({x}, {y}) {got:?}"
+                        );
+                    }
+                    assert_eq!(got[3], 255, "{angle} 度 ({x}, {y}) {got:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 半透明の画素を含む絵でも補間の結果は読んだ四かける四の最小と最大に入る() {
+        // 透明度が 255・128・1・0 の繰り返しで、色も画素ごとに違う絵。
+        let image = patterned(10, 10);
+        let table = linear_table();
+        let mut overshoots = 0;
+
+        // 縁の外にかかる位置（−0.8 や 9.5）も含めて、小数の位置を変えながら見る。
+        for ny in 0..30 {
+            for nx in 0..30 {
+                let at = (-0.8 + f64::from(nx) * 0.37, -0.8 + f64::from(ny) * 0.37);
+                let got = interpolate(&image, &table, at);
+                let (ix, iy) = (at.0.floor(), at.1.floor());
+                let (wx, wy) = (weights(at.0 - ix), weights(at.1 - iy));
+                // 読んだ 16 画素の、R・G・B・A（premultiplied）ごとの最小と最大。収めない和も出す。
+                let mut low = [f64::INFINITY; 4];
+                let mut high = [f64::NEG_INFINITY; 4];
+                let mut raw = [0.0; 4];
+                for n in 0..16 {
+                    let (i, j) = (n % 4, n / 4);
+                    let color = premultiplied(
+                        pixel_at(&image, ix as i64 + i as i64 - 1, iy as i64 + j as i64 - 1),
+                        &table,
+                    );
+                    for c in 0..4 {
+                        low[c] = low[c].min(color[c]);
+                        high[c] = high[c].max(color[c]);
+                        raw[c] += wx[i] * wy[j] * color[c];
+                    }
+                }
+                for c in 0..4 {
+                    assert!(
+                        got[c] >= low[c] && got[c] <= high[c],
+                        "{at:?} チャンネル {c}: {} が {}〜{} の外",
+                        got[c],
+                        low[c],
+                        high[c]
+                    );
+                    if raw[c] < low[c] || raw[c] > high[c] {
+                        overshoots += 1;
+                    }
+                }
+            }
+        }
+
+        // 収めない和が行きすぎる位置が、実際にあること（この試験が、収める処理を見ている印）。
+        assert!(overshoots > 0);
+    }
+
+    #[test]
+    fn 単調な移り変わりの上では収めても補間の値が変わらない() {
+        // 横に 0・50・100・150・200・250 と明るくなる、不透明な灰色。
+        let grays = [0_u8, 50, 100, 150, 200, 250];
+        let image = make(6, 3, |x, _| {
+            [grays[x as usize], grays[x as usize], grays[x as usize], 255]
+        });
+        let table = linear_table();
+
+        // 位置 (2.5, 1.0) は、画素 1〜4（50〜200）の間。重みは −1/16, 9/16, 9/16, −1/16。
+        let got = interpolate(&image, &table, (2.5, 1.0));
+        let expected = [50_u8, 100, 150, 200]
+            .iter()
+            .zip([-0.0625_f64, 0.5625, 0.5625, -0.0625])
+            .map(|(&gray, weight)| weight * f64::from(srgb_to_linear(gray)))
+            .sum::<f64>();
+
+        assert!((got[0] - expected).abs() < 1e-9, "{got:?} {expected}");
+        assert_eq!(got[3], 1.0);
     }
 
     #[test]

@@ -978,6 +978,19 @@ mod golden {
             between[0] >= 60 && between[0] <= 200 && between[2] >= 160 && between[2] <= 200,
             "{between:?}"
         );
+        // どの画素も、明るい色と濃い色の間に収まる（読んだ 4×4 画素の最小〜最大に収めるので、元にない濃い青や明るすぎる色が出ない）。for は範囲の値を 1 つずつ取り出して繰り返す（説明済み）。見本は 32×32。
+        for y in 0..32 {
+            for x in 0..32 {
+                let got = golden_pixel("clone_rotate", x, y);
+                assert!(
+                    (30..=235).contains(&got[0])
+                        && (70..=235).contains(&got[1])
+                        && (150..=235).contains(&got[2])
+                        && got[3] == 255,
+                    "({x}, {y}) {got:?}"
+                );
+            }
+        }
     }
 
     // テストの関数の印（説明済み）。
