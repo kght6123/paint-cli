@@ -132,27 +132,47 @@ pub fn run_op(
         Op::Rollback { id, restored_from } => {
             run_rollback(store, id.as_deref(), restored_from.clone())
         }
-        // Fill と同じ作り。{ } の中で、フィールドを同じ名前の変数に取り出す（借りた値なので、color などは参照）。
+        // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_stroke に分けた。
         Op::Stroke {
             color,
             feather,
             points,
             widths,
-        } => {
-            // コマンドと同じ頼み方の値を作る。expected_revision の None は、版を確かめない（apply の入口で済ませる）。
-            let request = Stroke {
-                // *color は、借りている値の中身を取り出す（Rgba は Copy）。
-                color: *color,
-                expected_revision: None,
-                feather: *feather,
-                // 借りているだけなので、clone で持ち主のある Vec にする（widths も同じ）。
-                points: points.clone(),
-                widths: widths.clone(),
-            };
-            // fill と同じ。stroke(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
-            Ok((stroke(store, &request)?.preview.bbox, None))
-        }
+        } => run_stroke(store, *color, *feather, points, widths),
     }
+}
+
+// Fill と同じ作り。コマンドと同じ頼み方の値を作る。expected_revision の None は、版を確かめない（apply の入口で済ませる）。
+// 引数は、run_op の match で取り出した値。color と feather は Copy の値、points と widths は借りた並び。
+fn run_stroke(
+    // &mut (impl A + B) は run_op と同じ。書き換える借り方で、Store と ProjectReader の両方を満たす値を受け取る。
+    store: &mut (impl Store + ProjectReader),
+    // Rgba は 4 つの数の色。Copy なので、借りずに値を受け取る（呼ぶ側で * で取り出した）。
+    color: Rgba,
+    // f64 は小数。
+    feather: f64,
+    // &[Point] は、Point の並びを借りたスライス。Vec<Point> を借りたものも、そのまま渡せる。
+    points: &[Point],
+    // widths の &[f64] も同じ。
+    widths: &[f64],
+    // 戻り値は run_op と同じ。(Bounds, Option<String>) の組を Result で包む。
+) -> Result<(Bounds, Option<String>), Error> {
+    // Stroke { 名前: 値, ... } は、構造体の値を作る。名前と変数が同じなら、`color,` のように名前だけで書ける（フィールドの省略形）。
+    let request = Stroke {
+        // 変数 color の値を、同じ名前のフィールドに入れる省略形。
+        color,
+        // None は、版を確かめない（Option の「無い」）。
+        expected_revision: None,
+        // feather も省略形。
+        feather,
+        // 借りているだけなので、to_vec で持ち主のある Vec にする（widths も同じ）。
+        points: points.to_vec(),
+        // points と同じ。借りた並びから、新しい Vec を作る。
+        widths: widths.to_vec(),
+    };
+
+    // fill と同じ。stroke(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
+    Ok((stroke(store, &request)?.preview.bbox, None))
 }
 
 // checkpoint と rollback は、次の id と、影響する範囲（画像の全体）を planned で先に求める。
