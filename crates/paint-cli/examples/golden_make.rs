@@ -27,6 +27,15 @@ fn flat(_x: u32, _y: u32) -> [u8; 4] {
     [40, 90, 160, 255]
 }
 
+// 4 画素の升目の市松模様（明るい灰色と濃い青）。
+fn checker(x: u32, y: u32) -> [u8; 4] {
+    if (x / 4 + y / 4).is_multiple_of(2) {
+        [235, 235, 235, 255]
+    } else {
+        [30, 70, 150, 255]
+    }
+}
+
 // 横に赤、縦に緑が増えるグラデーション。
 fn gradient(x: u32, y: u32) -> [u8; 4] {
     [
@@ -116,6 +125,13 @@ fn gradient_op(colors: &str, shape: &str, start: &str, end: &str) -> String {
     )
 }
 
+// r1 に、絵の別の場所を写す操作の1行。source と dest は [x,y]、rotate は度、flip は none か horizontal か vertical。
+fn clone_op(source: &str, dest: &str, rotate: f64, flip: &str) -> String {
+    format!(
+        "{{\"op\":\"clone\",\"region\":\"r1\",\"source\":{source},\"dest\":{dest},\"rotate\":{rotate},\"flip\":\"{flip}\"}}\n"
+    )
+}
+
 // 全部の見本。gradient の見本は gradient_cases に分けた（関数の長さの上限のため）。
 fn cases() -> Vec<Case> {
     // vec![...] は、値を並べて Vec（長さを変えられる並び）を作るマクロ。
@@ -184,7 +200,31 @@ fn cases() -> Vec<Case> {
     ];
 
     // into_iter() は、Vec の中身を持ち主ごと 1 つずつ取り出す並びにする。chain は、別の並びをつなぐ（gradient_cases() の Vec も、そのまま並びとして渡せる）。collect は、集めて Vec にする（集め先は、戻り値の型 Vec<Case> から決まる）。最後の式なので、; なしで返す。
-    basic.into_iter().chain(gradient_cases()).collect()
+    basic
+        .into_iter()
+        .chain(gradient_cases())
+        .chain(clone_cases())
+        .collect()
+}
+
+// clone の見本。
+fn clone_cases() -> Vec<Case> {
+    vec![
+        Case {
+            // 市松模様を、30 度（90 度の倍数でない）回して写す見本。回す中心は dest の (20,20)。元は (12,12) のまわり。
+            name: "clone_rotate",
+            input: checker,
+            ops: region(&rect(12.0, 12.0, 28.0, 28.0), 1.0)
+                + &clone_op("[12,12]", "[20,20]", 30.0, "none"),
+        },
+        Case {
+            // 縦横のグラデーションを、左右に裏返して写す見本。元と先の差が整数なので、画素がそのまま入れ替わる（ぼかし 0）。
+            name: "clone_flip",
+            input: gradient,
+            ops: region(&rect(18.0, 6.0, 30.0, 26.0), 0.0)
+                + &clone_op("[10,16]", "[24,16]", 0.0, "horizontal"),
+        },
+    ]
 }
 
 // gradient の見本。
