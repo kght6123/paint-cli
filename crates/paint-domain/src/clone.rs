@@ -335,14 +335,10 @@ mod tests {
             let dest = (4.25, 3.5);
             let source = (dest.0 + f64::from(offset.0), dest.1 + f64::from(offset.1));
             assert_eq!(run(&image, &mask, source, dest, 0.0, Flip::None), expected);
-            // 小数の足し引きで、差が少しだけずれる値でも同じ。
-            let (dest, source) = ((0.1, 0.2), (3.1 + 0.0, 2.2 + 0.0));
-            let shifted = (
-                source.0 + f64::from(offset.0 - 3),
-                source.1 + f64::from(offset.1 - 2),
-            );
-            let expected = patch_self(&image, &mask, offset).expect("貼れる");
-            assert_eq!(run(&image, &mask, shifted, dest, 0.0, Flip::None), expected);
+            // 小数の足し引きで、差が整数から 1e-16 ほどずれる値でも同じ絵になる。
+            let dest = (0.1, 0.2);
+            let source = (0.1 + f64::from(offset.0), 0.2 + f64::from(offset.1));
+            assert_eq!(run(&image, &mask, source, dest, 0.0, Flip::None), expected);
         }
     }
 
@@ -636,5 +632,67 @@ mod tests {
             check((1.0, 1.0), (1.0, 1.0), inf),
             Err(CloneError::NotFinite)
         );
+    }
+
+    #[test]
+    fn 九十度の倍数でない回転でも画素の中心に重なる画素はそのまま入る() {
+        let image = coded(8, 8);
+        let mask = rect(0.0, 0.0, 8.0, 8.0, 8, 8);
+
+        // 貼る先 (4, 4) の中心が dest なら、回転の角度によらず元の位置は source (2.5, 3.5) で、画素 (2, 3) の中心。dest が 1e-10 ずれても 1e-9 以内なので同じ。
+        for dest in [(4.5, 4.5), (4.5 + 1e-10, 4.5 - 1e-10)] {
+            let out = run(&image, &mask, (2.5, 3.5), dest, 37.0, Flip::Horizontal);
+            assert_eq!(pixel(&out, 4, 4), pixel(&image, 2, 3));
+        }
+    }
+
+    #[test]
+    fn 縁にかかる補間は外の画素を縁の画素で代用する() {
+        let grays = [0_u8, 50, 100, 150, 200, 250, 30, 90];
+        let image = make(8, 4, |x, _| {
+            [grays[x as usize], grays[x as usize], grays[x as usize], 255]
+        });
+        let mask = rect(0.0, 0.0, 8.0, 4.0, 8, 4);
+        let out = run(&image, &mask, (0.5, 0.0), (0.0, 0.0), 0.0, Flip::None);
+
+        // 貼る先の x = 0 は、元の位置 x = 1（画素 0 と 1 の真ん中）。左の外の画素は、縁の画素 0 で代用して、元の 4 画素は 0, 0, 50, 100。
+        // 重み −1/16, 9/16, 9/16, −1/16 で、線形の値は 9/16 × 0.0319 − 1/16 × 0.1274 ≒ 0.00998。sRGB で約 25。透明にはならない。
+        assert_eq!(pixel(&out, 0, 1)[3], 255);
+        assert!(
+            pixel(&out, 0, 1)[0].abs_diff(25) <= 1,
+            "{:?}",
+            pixel(&out, 0, 1)
+        );
+    }
+
+    #[test]
+    fn 不透明な白い絵の縁を補間しても半透明にならない() {
+        let image = make(6, 6, |_, _| [255, 255, 255, 255]);
+        let mask = rect(0.0, 0.0, 6.0, 6.0, 6, 6);
+        // 元の位置が画素の中心から 0.3 ずれて、4×4 が四辺の縁にかかる。
+        let out = run(&image, &mask, (0.3, 0.3), (0.0, 0.0), 0.0, Flip::None);
+
+        assert_eq!(out, image);
+    }
+
+    #[test]
+    fn 位置の値が大きくても九十度は補間せず画素がそのまま入る() {
+        // 4096 四方の画像。元の画素 (4000, 4001) だけ色が違う。
+        let mut pixels = [200_u8, 100, 50, 255].repeat(4096 * 4096);
+        let at = (4001 * 4096 + 4000) * 4;
+        pixels[at..at + 4].copy_from_slice(&[11, 22, 33, 255]);
+        let image = Image::new(4096, 4096, pixels).expect("画像を作れる");
+        let mask = rect(4000.0, 4000.0, 4004.0, 4004.0, 4096, 4096);
+        // 貼る先 (4002, 4001) の元の位置は、(4000, 4002) + 90 度で戻した (0.5, 0.5) = (4000.5, 4001.5)。
+        let out = run(
+            &image,
+            &mask,
+            (4000.0, 4002.0),
+            (4002.0, 4001.0),
+            90.0,
+            Flip::None,
+        );
+
+        assert_eq!(pixel(&out, 4002, 4001), [11, 22, 33, 255]);
     }
 }
