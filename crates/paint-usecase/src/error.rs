@@ -1,12 +1,12 @@
 // use は他のモジュールの名前を使えるようにする。std は標準ライブラリ。fmt は「文字への書き出し」の部品。
 // :: は「の中の」。std::fmt は「std の中の fmt」。use のあとは、fmt::Display のように前半を省いて書ける。
 // 曲線の誤りの型と、点の数の上限（メッセージに入れる）。
-use paint_domain::curve::{CurveError, MAX_POINTS};
+use paint_domain::curve::{CurveError, MAX_POINTS, MAX_SEGMENTS};
 use paint_domain::image::ImageError;
 // メッセージに上限の値を入れるので、定数も取り込む。
 use paint_domain::region::{MAX_COORD, MAX_FEATHER, RegionError};
 // 線の誤りの型と、太さの上限（メッセージに入れる）。
-use paint_domain::stroke::{MAX_WIDTH, StrokeError};
+use paint_domain::stroke::{MAX_WIDTH, MAX_WIDTH_COUNT, StrokeError};
 use paint_domain::view::ViewError;
 use std::fmt;
 
@@ -143,6 +143,10 @@ impl From<CurveError> for Error {
             CurveError::OutOfRange => Self::InvalidInput(format!("点は絶対値 {MAX_COORD} 以下")),
             CurveError::TooFewPoints => Self::InvalidInput("点が足りません".to_string()),
             CurveError::TooManyPoints => Self::InvalidInput(format!("点は {MAX_POINTS} 個まで")),
+            // 割った直線の数の上限。点を作る前に数えて断る。
+            CurveError::TooManySegments => Self::InvalidInput(format!(
+                "曲線を割った直線が {MAX_SEGMENTS} 本を超えます（点の間を近づけるか、点を減らしてください）"
+            )),
         }
     }
 }
@@ -163,6 +167,9 @@ impl From<StrokeError> for Error {
             // Region(inner) は、中の RegionError を inner に取り出す。Self::from(inner) は、上の From<RegionError> を呼ぶ（region と同じ文になる）。
             StrokeError::Region(inner) => Self::from(inner),
             StrokeError::TooHeavy => Self::InvalidInput("線の計算が大きすぎます".to_string()),
+            StrokeError::TooManyWidths => {
+                Self::InvalidInput(format!("--width は {MAX_WIDTH_COUNT} 個まで"))
+            }
         }
     }
 }
@@ -252,6 +259,7 @@ mod tests {
             CurveError::OutOfRange,
             CurveError::TooFewPoints,
             CurveError::TooManyPoints,
+            CurveError::TooManySegments,
         ];
         // 線の誤りも同じ。Region(...) は、中に RegionError を持つ形。
         let strokes = [
@@ -259,6 +267,7 @@ mod tests {
             StrokeError::InvalidWidth,
             StrokeError::Region(RegionError::TooLarge),
             StrokeError::TooHeavy,
+            StrokeError::TooManyWidths,
         ];
 
         // for は、配列の要素を 1 つずつ（持ち主ごと）取り出して繰り返す。

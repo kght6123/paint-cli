@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 // テストで使う画像の大きさ（4×3）。
 const WIDTH: u32 = 4;
@@ -9256,4 +9256,339 @@ fn 知らない_op_に変えた_smudge_のログの行は終了コード2で止�
     assert_eq!(error_json(&output)["error"]["line"], 3);
     // !empty.file(".paint").exists() は、.paint が無いこと（説明済み）。
     assert!(!empty.file(".paint").exists());
+}
+
+// ここから、曲線の直線の数・太さの個数・座標の上限の E2E。
+
+// x を ±1,000,000,000（座標の上限）に交互に振り、y を 0 から増やした、1,000 個の点（"x,y x,y ..."）。続けて同じ点にならず、点の数の上限には収まるが、曲線を割った直線は巨大になる。
+fn ping_pong_points() -> String {
+    (0..1000_i64)
+        .map(|index| {
+            let x = if index % 2 == 0 {
+                1_000_000_000
+            } else {
+                -1_000_000_000
+            };
+            format!("{x},{index}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ping_pong_points と同じ点を、JSON の配列（[[x,y],...]）の文にする。
+fn ping_pong_json() -> String {
+    let pairs = ping_pong_points()
+        .split(' ')
+        .map(|pair| format!("[{pair}]"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{pairs}]")
+}
+
+// 引数と apply の 1 行を、本番と --dry-run の両方で動かし、全部が invalid_input（終了コード 2）で、何も書かず、すぐ（10 秒以内）止まることを確かめる。
+fn assert_refused_quickly(dir: &Workdir, args: &[&str], op: &str) {
+    let before = snapshot(&dir.file(".paint"));
+    let started = Instant::now();
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let output = dir.paint(&[args, extra].concat());
+        assert_eq!(output.status.code(), Some(2), "{extra:?}");
+        assert!(output.stdout.is_empty(), "{extra:?}");
+        assert_eq!(
+            error_json(&output)["error"]["kind"],
+            "invalid_input",
+            "{extra:?}"
+        );
+
+        write_ops(dir, &format!("{op}\n"));
+        let applied = dir.paint(&[&["apply", "ops.ndjson"][..], extra].concat());
+        assert_eq!(applied.status.code(), Some(2), "apply {extra:?}");
+        assert_eq!(
+            error_json(&applied)["error"]["kind"],
+            "invalid_input",
+            "apply {extra:?}"
+        );
+    }
+
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// 座標が上限の点を 1,000 個行き来させる stroke は、曲線を割った直線が 65,536 本を超えるので、終了コード 2 ですぐ止まる（コマンド・--dry-run・apply）。
+fn stroke_は座標が上限の点を行き来させると直線が多すぎて終了コード2ですぐ止まる() {
+    let dir = Workdir::new("limit_stroke_curve");
+    init_back(&dir);
+    let op = format!(
+        r##"{{"op":"stroke","points":{},"widths":[1],"color":"#ff0000","feather":0}}"##,
+        ping_pong_json()
+    );
+
+    assert_refused_quickly(
+        &dir,
+        &[
+            "stroke",
+            "--points",
+            &ping_pong_points(),
+            "--width",
+            "1",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+        &op,
+    );
+}
+
+#[test]
+// smudge も同じ。
+fn smudge_は座標が上限の点を行き来させると直線が多すぎて終了コード2ですぐ止まる() {
+    let dir = Workdir::new("limit_smudge_curve");
+    init_smudge_canvas(&dir);
+    let op = format!(
+        r##"{{"op":"smudge","points":{},"width":5,"strength":0.5}}"##,
+        ping_pong_json()
+    );
+
+    assert_refused_quickly(
+        &dir,
+        &[
+            "smudge",
+            "--points",
+            &ping_pong_points(),
+            "--width",
+            "5",
+            "--strength",
+            "0.5",
+        ],
+        &op,
+    );
+}
+
+#[test]
+// region add --smooth も同じ（閉じた輪の合計）。
+fn region_add_の_smooth_は座標が上限の点を行き来させると直線が多すぎて終了コード2ですぐ止まる() {
+    let dir = Workdir::new("limit_smooth_curve");
+    init_wide(&dir);
+    let op = format!(
+        r#"{{"op":"region_add","region":{{"polygon":{},"feather":0,"smooth":true}}}}"#,
+        ping_pong_json()
+    );
+
+    assert_refused_quickly(
+        &dir,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            &ping_pong_points(),
+            "--feather",
+            "0",
+            "--smooth",
+        ],
+        &op,
+    );
+}
+
+#[test]
+// 太さ（--width、apply の widths）は 1,000 個まで。1,000 個は通り、1,001 個は終了コード 2 で、何も書かない。
+fn stroke_の太さは千個まで() {
+    let dir = Workdir::new("limit_widths");
+    init_back(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    let widths = |count: usize| vec!["1"; count].join(",");
+    let command = |count: usize, extra: &[&str]| {
+        let text = widths(count);
+        dir.paint(
+            &[
+                &[
+                    "stroke",
+                    "--points",
+                    "8,10 32,10",
+                    "--width",
+                    &text,
+                    "--color",
+                    "#ff0000",
+                    "--feather",
+                    "0",
+                ][..],
+                extra,
+            ]
+            .concat(),
+        )
+        .status
+        .code()
+    };
+    let apply = |count: usize, extra: &[&str]| {
+        write_ops(
+            &dir,
+            &format!(
+                r##"{{"op":"stroke","points":[[8,10],[32,10]],"widths":[{}],"color":"#ff0000","feather":0}}"##,
+                widths(count)
+            ),
+        );
+        dir.paint(&[&["apply", "ops.ndjson"][..], extra].concat())
+            .status
+            .code()
+    };
+
+    let dry = &["--dry-run"][..];
+    assert_eq!(command(1000, dry), Some(0));
+    assert_eq!(command(1001, dry), Some(2));
+    assert_eq!(apply(1000, dry), Some(0));
+    assert_eq!(apply(1001, dry), Some(2));
+    assert_eq!(command(1001, &[]), Some(2));
+    assert_eq!(apply(1001, &[]), Some(2));
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    assert_eq!(command(1000, &[]), Some(0));
+}
+
+#[test]
+// gradient の start・end の座標は、絶対値が 1,000,000,000（region add と同じ上限）まで。ちょうどは通り、超えると終了コード 2。
+fn gradient_の座標は上限ちょうどまで通り超えると終了コード2() {
+    let dir = Workdir::new("limit_gradient_coord");
+    init_with_whole(&dir);
+    let before = snapshot(&dir.file(".paint"));
+    // どちらも、終了コードだけを返す。
+    let command = |start: &str, end: &str, extra: &[&str]| {
+        let args = ["gradient", "--region", "r1", "--colors", "#ff0000 #0000ff"];
+        let points = ["--start", start, "--end", end];
+        dir.paint(&[&args[..], &points[..], extra].concat())
+            .status
+            .code()
+    };
+    let apply = |start: &str, end: &str, extra: &[&str]| {
+        write_ops(
+            &dir,
+            &format!(
+                r##"{{"op":"gradient","region":"r1","colors":["#ff0000","#0000ff"],"shape":"linear","start":[{start}],"end":[{end}]}}"##
+            ),
+        );
+        dir.paint(&[&["apply", "ops.ndjson"][..], extra].concat())
+            .status
+            .code()
+    };
+
+    let dry = &["--dry-run"][..];
+    for extra in [dry, &[][..]] {
+        assert_eq!(command("0.5,10", "1000000001,10", extra), Some(2));
+        assert_eq!(command("0.5,1000000001", "39.5,10", extra), Some(2));
+        assert_eq!(apply("-1000000001,10", "39.5,10", extra), Some(2));
+        assert_eq!(apply("0.5,10", "39.5,-1000000001", extra), Some(2));
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    // ちょうど上限は通る。
+    assert_eq!(command("-1000000000,10", "1000000000,10", dry), Some(0));
+    assert_eq!(
+        apply("-1000000000,10", "1000000000,-1000000000", dry),
+        Some(0)
+    );
+    assert_eq!(command("-1000000000,10", "1000000000,10", &[]), Some(0));
+}
+
+#[test]
+// clone の source・dest の座標も同じ。移した四角は画像に重なる差（10, 1）にしてあるので、座標の上限だけで断られる。rotate は上限の対象外。
+fn clone_の座標は上限ちょうどまで通り超えると終了コード2() {
+    let dir = Workdir::new("limit_clone_coord");
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
+    let command = |source: &str, dest: &str, extra: &[&str]| {
+        dir.paint(
+            &[
+                &[
+                    "clone", "--region", "r1", "--source", source, "--dest", dest,
+                ][..],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    let apply = |source: &str, dest: &str, extra: &[&str]| {
+        write_ops(
+            &dir,
+            &format!(r#"{{"op":"clone","region":"r1","source":[{source}],"dest":[{dest}]}}"#),
+        );
+        dir.paint(&[&["apply", "ops.ndjson"][..], extra].concat())
+    };
+
+    let dry = &["--dry-run"][..];
+    for extra in [dry, &[][..]] {
+        // source が上限を超える。
+        let over = command("1000000001,9", "999999991,8", extra);
+        assert_eq!(over.status.code(), Some(2), "{extra:?}");
+        assert_eq!(error_json(&over)["error"]["kind"], "invalid_input");
+        // dest が上限を超える。
+        assert_eq!(
+            command("1000000000,9", "1000000001,8", extra).status.code(),
+            Some(2),
+            "{extra:?}"
+        );
+        // apply でも、負の側も断る。
+        assert_eq!(
+            apply("-1000000001,9", "-1000000011,8", extra).status.code(),
+            Some(2),
+            "{extra:?}"
+        );
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    // ちょうど上限は通る。
+    assert_eq!(
+        command("1000000000,9", "999999990,8", dry).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        apply("-999999990,9", "-1000000000,8", dry).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        command("1000000000,9", "999999990,8", &[]).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+// ログの stroke の行の点が行き来して直線が多すぎるとき、太さが 1,001 個のとき、再生は終了コード 2 で止まり、何も残さない。
+fn ログの_stroke_の直線が多すぎるか太さが千個を超えると再生は終了コード2で止まる() {
+    let original = Workdir::new("limit_replay_original");
+    init_back(&original);
+    ran(
+        &original,
+        &[
+            "stroke",
+            "--points",
+            "8,10 32,10",
+            "--width",
+            "4",
+            "--color",
+            "#ff0000",
+            "--feather",
+            "0",
+        ],
+    );
+    let log = fs::read_to_string(original.file(".paint/log.ndjson")).expect("読める");
+    let mut lines: Vec<String> = log.lines().map(str::to_string).collect();
+    let stroke: Value = serde_json::from_str(&lines[2]).expect("JSON");
+    let points: Value = serde_json::from_str(&ping_pong_json()).expect("JSON");
+    let widths = serde_json::json!(vec![1; 1001]);
+    // (点, 太さ) の組。どちらか片方だけを、上限を超える値に替える。
+    let cases = [
+        (points, stroke["widths"].clone()),
+        (stroke["points"].clone(), widths),
+    ];
+
+    for (points, widths) in cases {
+        let mut broken = stroke.clone();
+        broken["points"] = points;
+        broken["widths"] = widths;
+        lines[2] = broken.to_string();
+        let empty = Workdir::new("limit_replay_empty");
+        fs::write(empty.file("log.ndjson"), lines.join("\n") + "\n").expect("書ける");
+
+        let output = empty.paint(&replay_args(&relative_blobs(&original)));
+
+        assert_eq!(output.status.code(), Some(2), "{broken}");
+        assert_eq!(error_json(&output)["error"]["line"], 3);
+        assert!(!empty.file(".paint").exists());
+    }
 }

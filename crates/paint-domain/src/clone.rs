@@ -4,7 +4,7 @@
 // use 道::{A, B}; は、同じ場所から複数の名前を取り込む（gradient.rs で説明済み）。次の 2 行の use も同じ形。LinearPaint は、(線形の赤・緑・青, 透明度) の組の別名。composite_linear は、画素ごとに「重ねる色（あれば）」を返す関数を渡して、画像に重ねる関数（どちらも fill.rs）。Mask と Bounds は region.rs の型で、被覆率マスクと、値のある画素の範囲。
 use crate::fill::{LinearPaint, composite_linear};
 use crate::image::{Image, ImageError};
-use crate::region::{Bounds, Mask};
+use crate::region::{Bounds, MAX_COORD, Mask};
 
 // 回転は 90 度の倍数かを見る許し幅（90 で割った値の差）。これ以内なら、sin と cos を正確な 0・1・−1 にする。
 // const は変わらない値（説明済み）。1e-12 は 10 の -12 乗（説明済み）。下の 3 つの const も同じ形で、型はどれも f64。-0.5 のように、負の数は前に - を付けて書く。
@@ -36,6 +36,8 @@ pub enum CloneError {
     NoOverlap,
     // source・dest・rotate のどれかが、NaN か無限大。
     NotFinite,
+    // source か dest の座標の絶対値が、MAX_COORD を超える。
+    OutOfRange,
     // rotate が −360〜360 の外。
     RotateOutOfRange,
 }
@@ -96,7 +98,7 @@ pub fn clone_image(
 /// 入力が正しく、範囲 window を元の側に移した四角が、大きさ size（幅, 高さ）の画像と 1 画素でも重なるかを確かめる。画像は作らない。window が None（値のある画素が無い）なら、入力だけ確かめる。
 /// 移した四角は、四隅を移して外接する長方形で見る（回すと、実際より広めに重なると答えることがある）。
 /// # Errors
-/// source・dest・rotate が有限でない（NotFinite）、rotate が −360〜360 の外（RotateOutOfRange）、重ならない（NoOverlap）。
+/// source・dest・rotate が有限でない（NotFinite）、source・dest の座標の絶対値が MAX_COORD を超える（OutOfRange）、rotate が −360〜360 の外（RotateOutOfRange）、重ならない（NoOverlap）。
 // window: Option<Bounds> は、範囲があるか（Some）無いか（None）（diff.rs で説明済み）。size: (u32, u32) は、幅と高さの組。Result<(), CloneError> の () は、中身の無い値で、成功は Ok(()) と書く（rust-guide の 97 で説明済み）。
 pub fn check_clone(
     window: Option<Bounds>,
@@ -113,6 +115,13 @@ pub fn check_clone(
     // ! は「でない」（説明済み）。有限でなければ、失敗の値 Err(..) を return して、関数をここで終える。
     if !finite {
         return Err(CloneError::NotFinite);
+    }
+    // 座標の絶対値が MAX_COORD（region add と同じ上限）を超えたら断る。rotate は対象外。
+    if [source.0, source.1, dest.0, dest.1]
+        .iter()
+        .any(|value| value.abs() > MAX_COORD)
+    {
+        return Err(CloneError::OutOfRange);
     }
     // abs() は絶対値。-360〜360 の外かを、1 回の比べで見る。
     if rotate_degrees.abs() > MAX_ROTATE {
@@ -351,7 +360,7 @@ mod tests {
     use crate::color::{linear_to_srgb, srgb_to_linear};
     use crate::image::Image;
     use crate::patch::patch_self;
-    use crate::region::{Bounds, Mask, region_mask};
+    use crate::region::{Bounds, MAX_COORD, Mask, region_mask};
 
     // 幅 w・高さ h の画像。画素 (x, y) の色は f が決める。
     // impl Fn(u32, u32) -> [u8; 4] は、「画素の位置を受け取って、4 バイトの色を返す関数」なら何でも渡せる引数の型（fill.rs で説明済み）。クロージャでも関数でもよい。
@@ -851,5 +860,34 @@ mod tests {
 
         // 4 バイトの配列を、配列の書き方（リテラル）と比べる。
         assert_eq!(pixel(&out, 4002, 4001), [11, 22, 33, 255]);
+    }
+
+    #[test]
+    fn source_と_dest_の座標が上限ちょうどなら通り上限を超えると誤りになる() {
+        let window = Some(Bounds {
+            height: 2,
+            width: 2,
+            x: 0,
+            y: 0,
+        });
+        let max = MAX_COORD;
+        let check = |source, dest| check_clone(window, (4, 4), source, dest, 0.0, Flip::None);
+
+        // 上限ちょうど（負も）は通る。元の側へ移した四角が画像に重なるよう、差は 1 にしてある。
+        assert_eq!(check((max, -max), (max - 1.0, -max + 1.0)), Ok(()));
+        assert_eq!(check((-max, max), (-max, max)), Ok(()));
+        // source と dest の x と y、それぞれが上限を超えたら、OutOfRange（移した四角は画像に重なるが、座標だけで断る）。
+        for (source, dest) in [
+            ((max + 1.0, 0.0), (max, 0.0)),
+            ((0.0, -max - 1.0), (0.0, -max)),
+            ((max, 0.0), (max + 1.0, 0.0)),
+            ((0.0, -max), (0.0, -max - 1.0)),
+        ] {
+            assert_eq!(
+                check(source, dest),
+                Err(CloneError::OutOfRange),
+                "{source:?} {dest:?}"
+            );
+        }
     }
 }

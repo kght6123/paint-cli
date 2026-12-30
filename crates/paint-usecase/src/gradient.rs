@@ -9,7 +9,7 @@ use crate::store::{LogLine, ProjectReader, Store};
 use paint_domain::fill::Rgba;
 // GradientError は paint-domain の誤りの種類。check_gradient は引数の確かめ、gradient_image は塗って新しい画像を作る関数。
 use paint_domain::gradient::{GradientError, Shape, check_gradient, gradient_image};
-use paint_domain::region::Point;
+use paint_domain::region::{MAX_COORD, Point};
 
 // gradient の頼み方。colors は start から end までに等間隔で並べる色（2〜16 色）、shape は色の位置の決め方。
 // Fill や Stroke と同じ形の、頼み方の struct。pub は外からも使える。
@@ -135,6 +135,10 @@ fn gradient_error(error: GradientError) -> Error {
         GradientError::NotFinite => {
             Error::InvalidInput("--start と --end は有限の数にしてください".to_string())
         }
+        // OutOfRange は、座標の絶対値が上限を超えた。上限は region add と同じ。
+        GradientError::OutOfRange => Error::InvalidInput(format!(
+            "--start と --end の座標は絶対値 {MAX_COORD} 以下にしてください"
+        )),
         GradientError::SamePoints => {
             Error::InvalidInput("--start と --end は違う点にしてください".to_string())
         }
