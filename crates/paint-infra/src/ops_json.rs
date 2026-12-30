@@ -251,7 +251,7 @@ fn rollback_op(fields: &Fields) -> Result<Op, String> {
 // smudge の操作。points は [x, y] の配列、width と strength は数。
 // rollback_op や stroke_op と同じ形（説明済み）。失敗は、人が読む文（String）。
 fn smudge_op(fields: &Fields) -> Result<Op, String> {
-    // known は、知らない項目があれば Err にして、借りた fields を返す（説明済み）。許す名前は、type・op・points・width・strength。
+    // known は、知らない項目があれば Err にして、借りた fields を返す（説明済み）。許す名前は、type・op・points・width・strength・region。
     let fields = known(
         fields,
         &["type", "op", "points", "width", "strength", "region"],

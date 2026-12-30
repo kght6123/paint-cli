@@ -664,7 +664,7 @@ fn run_smudge_write(request: &Smudge) -> Result<(), Failure> {
     Ok(())
 }
 
-// 引きのばした結果の 1 行。fill と同じ項目（region_id は無し）に、頼んだ点・太さ・strength を足す。
+// 引きのばした結果の 1 行。fill と同じ項目に、頼んだ点・太さ・strength を足す（--region を付けたときは region_id も足す）。
 // Value は serde_json の JSON の値。json! で作って返す（stroke_line と同じ。説明済み）。
 fn smudge_line(smeared: &Filled, request: &Smudge) -> Value {
     // json!({ ... }) は、JSON を書いたとおりに作る。{ } の中に Rust の値をそのまま書ける（説明済み）。
@@ -728,7 +728,7 @@ fn run_stroke_write(request: &Stroke) -> Result<(), Failure> {
     Ok(())
 }
 
-// 引いた結果の 1 行。fill と同じ項目（region_id は無し）に、頼んだ点・太さ・ぼかしを足す。
+// 引いた結果の 1 行。fill と同じ項目に、頼んだ点・太さ・ぼかしを足す（--region を付けたときは region_id も足す）。
 // Value は serde_json の JSON の値。json! で作って返す。
 fn stroke_line(drawn: &Filled, request: &Stroke) -> Value {
     let mut line = json!({
