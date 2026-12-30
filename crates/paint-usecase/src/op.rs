@@ -103,17 +103,8 @@ pub fn run_op(
     match op {
         // as_deref は Option<String> を Option<&str> にする（中身を借りるだけ）。clone は持ち主のある複製。
         Op::Checkpoint { id, name } => run_checkpoint(store, id.as_deref(), name.clone()),
-        // Fill はコマンドの頼み方そのもの。版の確かめは apply の入口で済ませるので None。
-        Op::Fill { color, region } => {
-            let request = Fill {
-                // *color は、借りている値（&Rgba）の中身を取り出す。
-                color: *color,
-                expected_revision: None,
-                region: region.clone(),
-            };
-            // ? は、Err ならその場で関数を抜けて返す。.preview.bbox は、返った値の中の中の値。
-            Ok((fill(store, &request)?.preview.bbox, None))
-        }
+        // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_fill に分けた（gradient と同じ形）。*color は、借りている値（&Rgba）の中身を取り出す。
+        Op::Fill { color, region } => run_fill(store, *color, region),
         // Gradient も、頼み方を作って呼ぶ部分は run_gradient に分ける。取り出した値は、match が借りているので参照。
         Op::Gradient {
             colors,
@@ -164,6 +155,22 @@ pub fn run_op(
             widths,
         } => run_stroke(store, *color, *feather, points, widths),
     }
+}
+
+// Fill はコマンドの頼み方そのもの。版の確かめは apply の入口で済ませるので、expected_revision は None。
+fn run_fill(
+    store: &mut (impl Store + ProjectReader),
+    color: Rgba,
+    region: &str,
+) -> Result<(Bounds, Option<String>), Error> {
+    let request = Fill {
+        color,
+        expected_revision: None,
+        region: region.to_string(),
+    };
+
+    // ? は、Err ならその場で関数を抜けて返す。.preview.bbox は、返った値の中の中の値。
+    Ok((fill(store, &request)?.preview.bbox, None))
 }
 
 // Fill と同じ作り。コマンドと同じ頼み方の値を作る。expected_revision の None は、版を確かめない（apply の入口で済ませる）。
