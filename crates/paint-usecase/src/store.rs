@@ -120,9 +120,13 @@ pub enum LogLine {
     },
     // smudge の操作。筆が通る元の点・太さ（筆の直径）・strength と、できた画像。曲線は、リプレイが同じ計算でもう一度作る。
     Smudge {
+        // image はできた画像の参照。
         image: ImageRef,
+        // points は元の点（Vec）。曲線にする前のまま持つ。
         points: Vec<Point>,
+        // seq は通し番号（u64。説明済み）。
         seq: u64,
+        // strength と width は小数（f64）。f64 を持つので、この enum の derive は PartialEq まで（Eq は付けない。説明済み）。
         strength: f64,
         width: f64,
     },

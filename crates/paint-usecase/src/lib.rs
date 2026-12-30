@@ -36,6 +36,7 @@ pub mod replay;
 // rollback は rollback コマンドのユースケース（チェックポイントの状態へ戻して、新しい id で残す）。
 pub mod rollback;
 // smudge は smudge コマンドのユースケース（線に沿って色を引きのばして、新しい画像にする）。
+// pub mod は、モジュール（ファイル smudge.rs）を、外にも見せる（説明済み）。名前順に並べる。
 pub mod smudge;
 mod staging;
 pub mod store;

@@ -616,8 +616,10 @@ fn gradient_line(painted: &Filled, request: &Gradient) -> Value {
 /// --dry-run は、何も書かずに、bbox（線を囲む四角に筆の半径を足したもの）と触れるタイルの数だけを返す。入力の確かめと計算量の上限は本番と同じ。
 /// # Errors
 /// .paint か blob が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、点・太さ・strength が不正・計算の量が上限を超える・筆が画像に届かない（2）、読めない・書けない（1）。
+// stroke と同じ形（説明済み）。dry_run は true / false で、dry-run なら読む側、本番なら書く側で開く。成功しても返す値は無い。
 pub fn run_smudge(request: &Smudge, dry_run: bool) -> Result<(), Failure> {
     if dry_run {
+        // if ... { } else { } は、式として値を返す。どちらの腕も Result<(), Failure> で、最後の式なので ; は付けない。
         run_smudge_preview(request)
     } else {
         run_smudge_write(request)
@@ -625,30 +627,44 @@ pub fn run_smudge(request: &Smudge, dry_run: bool) -> Result<(), Failure> {
 }
 
 // --dry-run。blob も読まず、読む側（FsReader、共有ロック）で開く。
+// request は Smudge を借りて読むだけ。
 fn run_smudge_preview(request: &Smudge) -> Result<(), Failure> {
+    // FsReader は読む側（共有ロック）。? で、Err は Failure に変わって抜ける（From。説明済み）。Path::new(".") は、いまのフォルダ。
     let store = FsReader::open(Path::new("."))?;
+    // 読む側の store を借りて渡す。書く約束を持たないので、何も書けない。
     let preview = smudge_preview(&store, request)?;
+    // println! は、1 行を標準出力に出す。{} に、2 つ目の引数が入る。region_preview_line は、bbox とタイルの数の 1 行（JSON）を作る関数。
     println!("{}", region_preview_line(&preview, "smudge"));
+    // 成功。() は中身の無い値。
     Ok(())
 }
 
 // 引きのばす。書くので、排他ロックを取る書く側（FsStore）で開く。
 fn run_smudge_write(request: &Smudge) -> Result<(), Failure> {
+    // mut は、smudge が書き換える借り方（&mut）で使うため。FsStore は書く側（排他ロック）。
     let mut store = FsStore::open(Path::new("."))?;
+    // 引きのばした結果（Filled）を受け取る。&mut store は、書き換える借り方。smeared は「引きのばしたもの」の意味の変数名。
     let smeared = smudge(&mut store, request)?;
+    // 結果の 1 行（JSON）を出す。smudge_line が作った Value を、{} で文字にして出す。
     println!("{}", smudge_line(&smeared, request));
     Ok(())
 }
 
 // 引きのばした結果の 1 行。fill と同じ項目（region_id は無し）に、頼んだ点・太さ・strength を足す。
+// Value は serde_json の JSON の値。json! で作って返す（stroke_line と同じ。説明済み）。
 fn smudge_line(smeared: &Filled, request: &Smudge) -> Value {
+    // json!({ ... }) は、JSON を書いたとおりに作る。{ } の中に Rust の値をそのまま書ける（説明済み）。
     json!({
         "command": "smudge",
         "dry_run": false,
+        // 点（(f64, f64) の組）を [x, y] の JSON の配列にして集める。point.0・point.1 は、組の 1 つ目・2 つ目（説明済み）。::<Vec<_>> は集め先の型の指定。
         "points": request.points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        // width と strength は、f64 がそのまま JSON の数になる。
         "width": request.width,
         "strength": request.strength,
+        // blob は新しい blob の名前（文字）。
         "blob": smeared.blob,
+        // bbox_json は、四角を {x, y, w, h} の JSON にする関数。json! の中に、別の関数が作った JSON の値を入れられる（説明済み）。
         "bbox": bbox_json(&smeared.preview.bbox),
         "tiles": smeared.preview.tiles,
         "project_revision": smeared.project_revision,
@@ -988,6 +1004,7 @@ fn region_added_line(added: &RegionAdded, feather: f64) -> Value {
 mod tests {
     // テストでは、組み立てた JSON を、書いたとおりの json! と比べる。
     // use super::{ ... } の { } の中身は、上の行から順に折り返してある。clone_line を足した（clone の結果の 1 行を作る関数）。
+    // smudge_line も足した（引きのばした結果の 1 行を作る関数）。
     use super::{
         Colors, Polygon, Widths, clone_line, external_input_bytes, fill_line, gradient_line,
         init_line, max_input_bytes, parse_bbox, parse_colors, parse_offset, parse_place,
@@ -1006,6 +1023,7 @@ mod tests {
     // テストで、gradient_line に渡す頼み方を作る。
     use paint_usecase::gradient::Gradient;
     // テストで、stroke_line に渡す頼み方を作るために使う。
+    // テストで、smudge_line に渡す頼み方を作るために使う。
     use paint_usecase::smudge::Smudge;
     use paint_usecase::stroke::Stroke;
     // テストで、頼み方を作る。
@@ -1470,6 +1488,7 @@ mod tests {
 
     #[test]
     fn 引きのばした結果の行は_fill_と同じ項目から範囲の_id_を除き点と太さと_strength_を足す() {
+        // 結果（Filled）を直接作る。blob は文字、preview は bbox とタイルの数。bounds() は、このテストの補助（x 1・y 2・幅 7・高さ 5 の四角）。
         let smeared = Filled {
             blob: "abc".to_string(),
             preview: RegionPreview {
@@ -1478,6 +1497,7 @@ mod tests {
             },
             project_revision: 9,
         };
+        // 頼み方（Smudge）を直接作る。点には負の値（-3.0）も入れて、そのまま JSON に書かれることを確かめる。
         let request = Smudge {
             expected_revision: None,
             points: vec![(1.0, 2.5), (-3.0, 4.0)],
@@ -1485,8 +1505,10 @@ mod tests {
             width: 9.0,
         };
 
+        // smudge_line は、結果と頼み方から、標準出力に出す 1 行（JSON の値）を作る。&smeared と &request は借りて渡す。
         let line = smudge_line(&smeared, &request);
 
+        // JSON の値どうしを比べる。右の json! は、期待する形。fill と同じ項目に、points・width・strength が足されていて、region_id は無い。
         assert_eq!(
             line,
             json!({
