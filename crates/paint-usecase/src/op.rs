@@ -80,6 +80,8 @@ pub enum Op {
     // Smudge { ... } は、値を持つ名前つきの形（Stroke と同じ）。points は筆が通る点、strength と width は小数。ログの行と違い、結果の画像（image）と通し番号は持たない。形は名前順に並べる。
     Smudge {
         points: Vec<Point>,
+        // 範囲の id。省くと None（範囲を使わない）。
+        region: Option<String>,
         strength: f64,
         width: f64,
     },
@@ -87,6 +89,7 @@ pub enum Op {
         color: Rgba,
         feather: f64,
         points: Vec<Point>,
+        region: Option<String>,
         widths: Vec<f64>,
     },
 }
@@ -155,14 +158,7 @@ pub fn run_op(
             source,
             // 外部の画像は、先に blobs から読む必要があるので、別の関数に分ける。
         } => run_patch_external(store, *place, region.clone(), source),
-        Op::PatchSelf { offset, region } => {
-            let request = PatchSelf {
-                expected_revision: None,
-                offset: *offset,
-                region: region.clone(),
-            };
-            Ok((patch_self(store, &request)?.preview.bbox, None))
-        }
+        Op::PatchSelf { offset, region } => run_patch_self(store, *offset, region),
         Op::RegionAdd {
             feather,
             id,
@@ -186,17 +182,34 @@ pub fn run_op(
         // strength と width は Copy なので、* で借りた先の値を取り出す（説明済み）。points は借りたまま渡す。run_op を短く保つために run_smudge に分けた（stroke と同じ形）。
         Op::Smudge {
             points,
+            region,
             strength,
             width,
-        } => run_smudge(store, points, *strength, *width),
+        } => run_smudge(store, points, region.as_deref(), *strength, *width),
         // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_stroke に分けた（gradient と同じ形）。
         Op::Stroke {
             color,
             feather,
             points,
+            region,
             widths,
-        } => run_stroke(store, *color, *feather, points, widths),
+        } => run_stroke(store, *color, *feather, points, region.as_deref(), widths),
     }
+}
+
+// run_op を短く保つために、patch_self の頼み方を作って呼ぶ部分を分けた（run_fill と同じ形）。
+fn run_patch_self(
+    store: &mut (impl Store + ProjectReader),
+    offset: (i32, i32),
+    region: &str,
+) -> Result<(Bounds, Option<String>), Error> {
+    let request = PatchSelf {
+        expected_revision: None,
+        offset,
+        region: region.to_string(),
+    };
+
+    Ok((patch_self(store, &request)?.preview.bbox, None))
 }
 
 // Fill はコマンドの頼み方そのもの。版の確かめは apply の入口で済ませるので、expected_revision は None。
@@ -232,6 +245,8 @@ fn run_stroke(
     feather: f64,
     // &[Point] は、Point の並びを借りたスライス。Vec<Point> を借りたものも、そのまま渡せる。
     points: &[Point],
+    // Option<&str> は、範囲の id を借りたもの（無ければ None）。
+    region: Option<&str>,
     // widths の &[f64] も同じ。
     widths: &[f64],
     // 戻り値は run_op と同じ。(Bounds, Option<String>) の組を Result で包む。
@@ -246,6 +261,7 @@ fn run_stroke(
         feather,
         // 借りているだけなので、to_vec で持ち主のある Vec にする（widths も同じ）。
         points: points.to_vec(),
+        region: region.map(str::to_string),
         // points と同じ。借りた並びから、新しい Vec を作る。
         widths: widths.to_vec(),
     };
@@ -259,6 +275,7 @@ fn run_stroke(
 fn run_smudge(
     store: &mut (impl Store + ProjectReader),
     points: &[Point],
+    region: Option<&str>,
     strength: f64,
     width: f64,
 ) -> Result<(Bounds, Option<String>), Error> {
@@ -268,6 +285,7 @@ fn run_smudge(
         expected_revision: None,
         // 借りているだけなので、to_vec で持ち主のある Vec にする（説明済み）。
         points: points.to_vec(),
+        region: region.map(str::to_string),
         // strength と width は、変数と同じ名前のフィールドに入れる省略形（説明済み）。
         strength,
         width,
@@ -580,6 +598,7 @@ pub(crate) mod tests {
             color: [255, 0, 0, 128],
             feather: 0.5,
             points: vec![(0.5, 1.5), (3.5, 1.5)],
+            region: None,
             widths: vec![2.0],
         }
     }
@@ -592,6 +611,7 @@ pub(crate) mod tests {
         Op::Smudge {
             // vec![...] で点の Vec を作る。(0.5, 1.5) の組が 1 点。画像の真ん中の行（y = 1.5）を、左（0.5）から右（3.5）へ。
             points: vec![(0.5, 1.5), (3.5, 1.5)],
+            region: None,
             strength: 0.7,
             width: 3.0,
         }
@@ -728,6 +748,7 @@ pub(crate) mod tests {
             expected_revision: None,
             feather: 0.5,
             points: vec![(0.5, 1.5), (3.5, 1.5)],
+            region: None,
             widths: vec![2.0],
         };
 
@@ -753,6 +774,7 @@ pub(crate) mod tests {
         let request = Smudge {
             expected_revision: None,
             points: vec![(0.5, 1.5), (3.5, 1.5)],
+            region: None,
             strength: 0.7,
             width: 3.0,
         };

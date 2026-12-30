@@ -124,6 +124,8 @@ pub enum LogLine {
         image: ImageRef,
         // points は元の点（Vec）。曲線にする前のまま持つ。
         points: Vec<Point>,
+        // region は --region の範囲の id。省くと None（ログには書かない）。
+        region: Option<String>,
         // seq は通し番号（u64。説明済み）。
         seq: u64,
         // strength と width は小数（f64）。f64 を持つので、この enum の derive は PartialEq まで（Eq は付けない。説明済み）。
@@ -137,6 +139,7 @@ pub enum LogLine {
         feather: f64,
         image: ImageRef,
         points: Vec<Point>,
+        region: Option<String>,
         seq: u64,
         widths: Vec<f64>,
     },

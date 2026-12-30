@@ -5,7 +5,7 @@ use crate::error::Error;
 // { } で複数の名前をまとめて使う（説明済み）。expected_len は blob のあるべき長さ（幅×高さ×4）、verified_image は blob のハッシュを確かめてから画像にする関数（export.rs）。
 use crate::export::{expected_len, verified_image};
 // Filled は結果の型（blob・bbox とタイルの数・版）、image_error は画像を作れなかったときの内部エラー（stroke と同じ）。
-use crate::fill::{Filled, image_error};
+use crate::fill::{Filled, image_error, region_density, within_region};
 // NewBlob は書く blob（名前と画素）、ensure_expected_revision は版の確かめ、record は blob → ログ → project.json の順で書く関数。
 use crate::record::{NewBlob, ensure_expected_revision, record};
 // RegionPreview は、dry-run の結果（bbox とタイルの数）の型。
@@ -26,6 +26,8 @@ pub struct Smudge {
     pub expected_revision: Option<u64>,
     // Vec<Point> は、点の並び（筆が通る点）。
     pub points: Vec<Point>,
+    // Option<String> は、--region の範囲の id。None なら範囲を使わない。
+    pub region: Option<String>,
     // strength と width は f64（64 ビットの小数）。
     pub strength: f64,
     pub width: f64,
@@ -33,7 +35,7 @@ pub struct Smudge {
 
 /// 線に沿って色を引きのばして、新しい画像（blob）にする。保存の順番は `record` のとおり（blob → ログ → project.json）。筆の半径の外の画素は、8bit で 1 つも変わらない。
 /// # Errors
-/// プロジェクトか blob が無いとき（3）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、点・太さ・strength が不正・計算の量が上限を超える・変わる所が画像に届かないとき（2）、保存に失敗したとき。
+/// プロジェクトか blob か `--region` の範囲が無いとき（3）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、点・太さ・strength が不正・計算の量が上限を超える・変わる所が画像（と範囲）に届かないとき（2）、保存に失敗したとき。
 // &mut (impl Store + ProjectReader) は、書く約束と読む約束の両方を満たす値を、書き換える借り方で受け取る（説明済み）。&Smudge は、借りて読むだけ。成功は Filled、失敗は Error。
 pub fn smudge(store: &mut (impl Store + ProjectReader), request: &Smudge) -> Result<Filled, Error> {
     // read_project で project.json を読む。? は Err ならここで抜ける（説明済み）。
@@ -47,8 +49,20 @@ pub fn smudge(store: &mut (impl Store + ProjectReader), request: &Smudge) -> Res
     // ハッシュが名前と合うかを確かめてから画像にする（違えば終了コード 5）。
     let image = verified_image(&project.image, pixels)?;
     // smudge_image は、線に沿って引きのばした新しい画像を返す。&request.points は、request の中の点を借りる。map_err は、Err の中身だけを別の型に変える。smudge_error は、下の関数。関数の名前をそのまま渡せる（説明済み）。
-    let smeared = smudge_image(&image, &request.points, request.width, request.strength)
-        .map_err(smudge_error)?;
+    // --region があれば、範囲の濃さのマスクを作る。
+    let density = request
+        .region
+        .as_deref()
+        .map(|id| region_density(&project, id))
+        .transpose()?;
+    let smeared = smudge_image(
+        &image,
+        &request.points,
+        request.width,
+        request.strength,
+        density.as_ref(),
+    )
+    .map_err(smudge_error)?;
     // 新しい blob の名前は、画素の BLAKE3。同じ画素なら同じ名前になる。
     let hash = blake3_hex(smeared.pixels());
     // project.json に書く、新しい画像の参照。ImageRef { 項目: 値, ... } で struct の値を作る。hash.clone() は、文字を複製する。
@@ -71,6 +85,7 @@ pub fn smudge(store: &mut (impl Store + ProjectReader), request: &Smudge) -> Res
         image: line_image,
         // points は Vec なので .clone() で複製する（request は借りているだけで、持ち去れない）。
         points: request.points.clone(),
+        region: request.region.clone(),
         // seq は、クロージャの引数をそのまま入れる省略形（説明済み）。
         seq,
         // strength と width は f64 で Copy なので、そのまま値で入る。
@@ -120,11 +135,13 @@ fn shape(project: &Project, request: &Smudge) -> Result<RegionPreview, Error> {
     let reach = smudge_reach(&request.points, request.width, request.strength, size)
         .map_err(smudge_error)?;
     // let Some(x) = 式 else { } は、Some のときだけ x に取り出し、None なら else の中で抜ける（説明済み）。None は、筆が画像に届かない印。
+    let reach = within_region(project, request.region.as_deref(), reach)?;
     let Some(bbox) = reach else {
         // Error::InvalidInput(文) は、入力の誤り（終了コード 2）。return Err(..) は、ここで関数を抜ける。
         return Err(Error::InvalidInput(
             // .to_string() は、書いた文字（&str）から、持ち主のある String を作る（説明済み）。
-            "筆が画像の外です（筆の半径を含めても画像に届きません）".to_string(),
+            "筆が画像（--region を付けたときは範囲）の外です（筆の半径を含めても届きません）"
+                .to_string(),
         ));
     };
 
@@ -165,6 +182,7 @@ mod tests {
     use crate::error::Error;
     use crate::init::init;
     use crate::op::tests::MemoryStore;
+    use crate::region::{RegionAdd, region_add};
     use crate::store::{ImageRef, LogLine, ProjectReader};
     use paint_domain::hash::blake3_hex;
     use paint_domain::image::Image;
@@ -206,6 +224,7 @@ mod tests {
             expected_revision: None,
             // vec![ ... ] は、Vec を作るマクロ。(10.5, 10.5) の組が 1 点。
             points: vec![(10.5, 10.5), (45.5, 10.5)],
+            region: None,
             strength: 0.9,
             width: 6.0,
         }
@@ -298,6 +317,7 @@ mod tests {
                     width: WIDTH,
                 },
                 points: vec![(10.5, 10.5), (45.5, 10.5)],
+                region: None,
                 seq: 2,
                 strength: 0.9,
                 width: 6.0,
@@ -499,5 +519,82 @@ mod tests {
                 Err(Error::InvalidInput(_))
             ));
         }
+    }
+
+    // 範囲 r1（x 14 から右、全部青）を足した保存先。
+    fn stored_with_region() -> MemoryStore {
+        let mut store = stored();
+        let add = RegionAdd {
+            expected_revision: None,
+            feather: 0.0,
+            polygon: vec![(14.0, 0.0), (60.0, 0.0), (60.0, 21.0), (14.0, 21.0)],
+            smooth: false,
+        };
+        region_add(&mut store, &add).expect("範囲を足せる");
+        store
+    }
+
+    fn in_r1() -> Smudge {
+        Smudge {
+            region: Some("r1".to_string()),
+            ..request()
+        }
+    }
+
+    #[test]
+    fn 範囲を付けると範囲の外の赤は拾わず範囲の中は変わらない() {
+        let mut plain = stored_with_region();
+        let mut scoped = stored_with_region();
+        let original = scoped.read_project().expect("ある").image.blob;
+
+        let spread = smudge(&mut plain, &request()).expect("なでられる");
+        let kept = smudge(&mut scoped, &in_r1()).expect("なでられる");
+
+        // 範囲なしは、赤が青い側（範囲の中）へ伸びる。範囲ありは、範囲の外の赤を拾わないので、絵が 1 バイトも変わらず、blob の名前（画素のハッシュ）も元と同じ。
+        assert_ne!(pixel(&plain.blobs[&spread.blob], 16, 10), BLUE);
+        assert_eq!(kept.blob, original);
+    }
+
+    #[test]
+    fn 範囲を付けたときのログの行は範囲の_id_を持ち版が進む() {
+        let mut store = stored_with_region();
+        let before = store.read_project().expect("ある").project_revision;
+
+        let done = smudge(&mut store, &in_r1()).expect("なでられる");
+
+        assert!(matches!(
+            store.lines.last(),
+            Some(LogLine::Smudge { region: Some(id), .. }) if id == "r1"
+        ));
+        assert_eq!(done.project_revision, before + 1);
+    }
+
+    #[test]
+    fn 無い範囲は対象なしで筆が範囲に重ならなければ入力の誤り() {
+        let mut store = stored_with_region();
+        let lines = store.lines.len();
+        let missing = Smudge {
+            region: Some("r9".to_string()),
+            ..request()
+        };
+        // 範囲は x 14 から右。筆は左端（x 0〜6）。
+        let apart = Smudge {
+            points: vec![(0.5, 10.5), (3.5, 10.5)],
+            ..in_r1()
+        };
+
+        assert!(matches!(
+            smudge(&mut store, &missing),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            smudge(&mut store, &apart),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            smudge_preview(&store, &apart),
+            Err(Error::InvalidInput(_))
+        ));
+        assert_eq!(store.lines.len(), lines);
     }
 }

@@ -9,7 +9,7 @@ use crate::color::{linear_table, linear_to_srgb};
 use crate::curve::{CurveError, curve_points};
 use crate::image::{Image, ImageError};
 // {Bounds, Point} は、同じ道から 2 つの名前をまとめて使う書き方（説明済み）。Bounds は、変わる画素の四角（x・y・幅・高さ）の型。
-use crate::region::{Bounds, Point};
+use crate::region::{Bounds, Mask, Point};
 // from_fn は、番号から値を作って配列にする関数（color.rs で説明済み）。std::array は標準ライブラリの配列のモジュール。
 use std::array::from_fn;
 
@@ -25,10 +25,14 @@ const FALLOFF: f64 = 0.5;
 // 計算の量の上限。筆の位置の数 × 筆の四角の画素数。
 // usize は、並びの番号や長さを表す整数。1 << 30 は 2 の 30 乗（ビットを左へ 30 個ずらす。region.rs で説明済み）。
 const MAX_WORK: usize = 1 << 30;
+// 運ぶ値の 5 つめ q がこの値以下なら、絵に置かない。
+const MIN_DENSITY: f32 = 1e-6;
 
 // 赤・緑・青・透明度の順の、線形・premultiplied の 1 画素。
 // type 名前 = 型; は、型に別の名前を付ける（ops_json.rs で説明済み）。[f32; 4] は、f32（32 ビットの小数）を 4 つ並べた配列。
 type Px = [f32; 4];
+// 運ぶ値。色（premultiplied）× m の 4 つと、m 自身（範囲の濃さ）。
+type Carry = [f32; 5];
 // 筆の位置（画素）と、前に使った筆の位置からそこまでの、曲線上の長さ d（px。飛ばした刻みの分も足す）。
 // (A, B) は、2 つの値の組（タプル）の型。((i64, i64), f64) は、「(x, y) の組」と「f64」の組。i64 は符号付きの 64 ビット整数（負の数も入る）。
 type Stop = ((i64, i64), f64);
@@ -57,6 +61,8 @@ struct Brush {
 // <'a> は、借りる長さの名前（ライフタイム。ops_json.rs で説明済み）。&'a Image は、'a の間だけ借りた Image。借りた値を持つ struct には、この名前が要る。
 struct Source<'a> {
     image: &'a Image,
+    // 範囲の濃さ m を引くマスク。無ければ、どこも 1。
+    region: Option<&'a Mask>,
     // [f32; 256] は、f32 を 256 個並べた配列（color.rs で説明済み）。0〜255 のバイトから線形の値を引く表。
     table: [f32; 256],
 }
@@ -162,6 +168,25 @@ impl Source<'_> {
         ]
     }
 
+    // 画素 (x, y) の範囲の濃さ m。範囲の外は、いちばん近い縁の画素の値。範囲が無ければ 1。
+    fn density(&self, x: i64, y: i64) -> f32 {
+        let (width, height) = self.size();
+
+        self.region.map_or(1.0, |mask| {
+            let near = |value: i64, len: i64| u32::try_from(value.clamp(0, len - 1)).unwrap_or(0);
+
+            mask.get(near(x, width), near(y, height)) as f32
+        })
+    }
+
+    // 運ぶ値にする、画素 (x, y) の色 × m と m。範囲の外の色は拾わない（m が 0 なら、全部 0）。
+    fn weighted(&self, x: i64, y: i64) -> Carry {
+        let m = self.density(x, y);
+        let [red, green, blue, alpha] = self.at(x, y);
+
+        [red * m, green * m, blue * m, alpha * m, m]
+    }
+
     // 画像の中の画素なら、画素の番号（上の行から、左から右）。
     // Option<usize> は、番号がある（Some）か、無い（None）か（説明済み）。
     fn index(&self, x: i64, y: i64) -> Option<usize> {
@@ -189,7 +214,7 @@ impl Smudger<'_> {
     // 筆を 1 つ進める。to へ、曲線上を d 進んだとして（d は、斜めの線でも刻みの分だけ伸びる）、運んでいる色を操作の前の絵へ strength^(4d/太さ) だけ残して近づけ、
     // できあがりの絵を、運んでいる色へ 1 − (1 − w)^(4d/太さ) だけ近づける。
     // &mut [Px] は、Px の並びを、書き換える形で借りる（region.rs で説明済み）。呼んだ側の並びが書き換わる。to: (i64, i64) は、組を引数で受け取る。
-    fn advance(&self, carried: &mut [Px], result: &mut [Px], to: (i64, i64), distance: f64) {
+    fn advance(&self, carried: &mut [Carry], result: &mut [Px], to: (i64, i64), distance: f64) {
         // 小数を f32 に変える。self の項目は、self.width のように読む。
         let power = (4.0 * distance / self.width) as f32;
         // libm::powf(底, 指数) は、f32 のべき乗（color.rs で説明済み）。
@@ -200,7 +225,7 @@ impl Smudger<'_> {
             // to.0 と to.1 は、組の 1 つめと 2 つめ（説明済み）。右の ( ) で組を作り、左の ( ) で分ける。
             let (x, y) = (to.0 + dx, to.1 + dy);
             // carried[index] は、並びの index 番目を読む。Px は配列で、コピーできる（Copy）ので、読んでも carried は借りたまま使える。mix は、下で定義する関数。
-            let held = mix(self.source.at(x, y), carried[index], keep);
+            let held = mix(self.source.weighted(x, y), carried[index], keep);
             // 画像の外なら None の Option。
             let reach = self.source.index(x, y);
             // 並びの index 番目へ書く（carried は &mut なので、書き換えられる）。
@@ -208,7 +233,7 @@ impl Smudger<'_> {
             // if let 形 = 値 { } は、形が合うときだけ中身を取り出して実行する（説明済み）。画像の中のときだけ、できあがりの絵を更新する。
             if let Some(pixel) = reach {
                 // 左の result[pixel] へ書き、右の result[pixel] は読む。covered は、下で定義する関数。
-                result[pixel] = mix(result[pixel], held, covered(weight, power));
+                result[pixel] = lay(result[pixel], held, covered(weight, power));
             }
         }
     }
@@ -226,23 +251,25 @@ impl Smudger<'_> {
             let (x, y) = (pixel % width, pixel / width);
             // as i64 は、usize を i64 に変える型の変換。
             let before = self.source.at(x as i64, y as i64);
-            // * は、借りた値の中身を取り出す。!= は「等しくない」。配列どうしは、4 つの値が全部同じなら等しい。
-            if *color != before {
+            // 最後に、元の色 + (できあがり − 元の色) × m にする。
+            let color = fade(before, *color, self.source.density(x as i64, y as i64));
+            // != は「等しくない」。配列どうしは、4 つの値が全部同じなら等しい。
+            if color != before {
                 // bytes[a..b] は、バイト列の一部（スライス）。.. は + より後に効く。copy_from_slice は、同じ長さの別の並びの中身を写す（color_space.rs で説明済み）。&to_bytes(..) は、返ってきた 4 バイトをその場で借りる。
-                bytes[pixel * 4..pixel * 4 + 4].copy_from_slice(&to_bytes(*color));
+                bytes[pixel * 4..pixel * 4 + 4].copy_from_slice(&to_bytes(color));
             }
         }
         bytes
     }
 
     // 始まりの位置で、筆の四角の各画素が、その下の（操作の前の絵の）色をそのまま運ぶ色にする。
-    fn pickup(&self, at: (i64, i64)) -> Vec<Px> {
+    fn pickup(&self, at: (i64, i64)) -> Vec<Carry> {
         // 0..n は、0 から n の手前までの範囲（終わりを含まない）。四角の画素の数 side × side だけ、番号を回す。
         (0..self.brush.side * self.brush.side)
             .map(|index| {
                 let (dx, dy) = self.brush.offset(index);
                 // at.0 と at.1 は、組の 1 つめと 2 つめ。最後の式が、クロージャの戻り値。
-                self.source.at(at.0 + dx, at.1 + dy)
+                self.source.weighted(at.0 + dx, at.1 + dy)
             })
             // collect の先は、戻り値の型 Vec<Px> から決まる（説明済み）。
             .collect()
@@ -411,9 +438,30 @@ fn covered(weight: f32, power: f32) -> f32 {
 
 // from から to へ、amount だけ近づけた色。from + (to − from) × amount。
 // Px は配列で、コピーして渡される（値渡し）。
-fn mix(from: Px, to: Px, amount: f32) -> Px {
+// 4 つの色も、5 つの運ぶ値も、同じ式で混ぜるので、長さ N を型の引数にしている（const N: usize は、配列の長さを受け取る書き方）。
+fn mix<const N: usize>(from: [f32; N], to: [f32; N], amount: f32) -> [f32; N] {
     // from_fn(|i| 式) は、番号 i（0〜3）から値を作って、長さ 4 の配列にする（color.rs で説明済み。長さは、戻り値の型 Px から決まる）。from[i] は、i 番目の値。4 つの値それぞれを、from から to へ amount の割合だけ近づける。
     from_fn(|i| from[i] + (to[i] - from[i]) * amount)
+}
+
+// 運ぶ値の 4 つを 5 つめの q で割った色を、amount × min(q, 1) だけ result へ置く。q が 1e-6 以下なら置かない。
+fn lay(result: Px, held: Carry, amount: f32) -> Px {
+    let q = held[4];
+
+    if q <= MIN_DENSITY {
+        return result;
+    }
+
+    mix(result, from_fn(|i| held[i] / q), amount * q.min(1.0))
+}
+
+// 元の色 + (できあがり − 元の色) × m。m が 1 以上なら、できあがりのまま（範囲が無いときと、バイトまで同じにする）。
+fn fade(before: Px, result: Px, m: f32) -> Px {
+    if m >= 1.0 {
+        return result;
+    }
+
+    mix(before, result, m)
 }
 
 // 線形・premultiplied の色を、straight alpha の sRGB 8bit にする。透明度が 0 に丸まる色は、0 のバイトにする。
@@ -499,7 +547,7 @@ pub fn smudge_reach(
 }
 
 /// 曲線に沿って筆を 1 回なでて、色を引きのばす。`points` は 2 つ以上（`curve_points` で曲線にする）。`width` は筆の直径（1〜500 px）、`strength` は 0 より大きく 1 以下。
-/// 筆の半径の外の画素は、元のバイトのまま。
+/// 筆の半径の外の画素は、元のバイトのまま。`region` はマスク（範囲の濃さ m）で、`Some` なら範囲の外の色を拾わず、できあがりを元の色から m だけ近づける。`None` は、どこも m = 1。
 /// # Errors
 /// 曲線にできないとき、`width` か `strength` が範囲の外か NaN のとき、計算の量が上限（筆の位置の数 × 筆の四角の画素数が 2^30）を超えるとき、画像を作れないとき。
 // pub fn は、外のファイルからも呼べる関数。&Image と &[Point] は、借りた値（読むだけ）。Result<Image, SmudgeError> は、成功なら新しい Image、失敗なら SmudgeError。
@@ -508,6 +556,7 @@ pub fn smudge_image(
     points: &[Point],
     width: f64,
     strength: f64,
+    region: Option<&Mask>,
 ) -> Result<Image, SmudgeError> {
     // 画像を作る前の確かめ（太さ・濃さ・曲線・計算の量）は、画像の無い smudge_reach と同じ関数。
     let curve = checked_input(points, width, strength)?;
@@ -518,6 +567,7 @@ pub fn smudge_image(
         brush,
         source: Source {
             image,
+            region,
             table: linear_table(),
         },
         strength: strength as f32,
@@ -542,7 +592,7 @@ mod tests {
     };
     use crate::curve::CurveError;
     use crate::image::Image;
-    use crate::region::Point;
+    use crate::region::{Point, coverage_mask};
 
     // const は、テストの中でも書ける。[u8; 4] は、4 バイトの配列（R・G・B・A）。BLUE も同じ形。
     const RED: [u8; 4] = [200, 30, 30, 255];
@@ -646,7 +696,7 @@ mod tests {
             // (f64, f64) の組の配列。曲線が通る点。
             let line = [(2.0, 3.0), (15.5, 20.0), (28.0, 9.0)];
             // &line は、配列を &[Point] として借りる。
-            let out = smudge_image(&image, &line, 9.0, 0.7).expect("できる");
+            let out = smudge_image(&image, &line, 9.0, 0.7, None).expect("できる");
             // assert_eq!(左, 右) は、等しくなければテストを落とす（説明済み）。Image どうしを == で比べられる。
             assert_eq!(out, image);
         }
@@ -657,8 +707,8 @@ mod tests {
         // 左の 12 列が赤、残りが青。
         let image = split(128, 41, 12, RED, BLUE);
         let line = [(10.5, 20.5), (120.5, 20.5)];
-        let weak = smudge_image(&image, &line, 9.0, 0.3).expect("できる");
-        let strong = smudge_image(&image, &line, 9.0, 0.9).expect("できる");
+        let weak = smudge_image(&image, &line, 9.0, 0.3, None).expect("できる");
+        let strong = smudge_image(&image, &line, 9.0, 0.9, None).expect("できる");
         // 赤と青の差は最大 170。その 5% 以上、元の色との差が残る最も遠い画素で比べる。
         // 小数の割り算（8.5）。
         let threshold = 170.0 / 20.0;
@@ -673,7 +723,7 @@ mod tests {
     fn strengthが1なら始まりの色を最後まで運ぶ() {
         let image = split(80, 41, 20, RED, BLUE);
         let line = [(8.5, 20.5), (70.5, 20.5)];
-        let out = smudge_image(&image, &line, 5.0, 1.0).expect("できる");
+        let out = smudge_image(&image, &line, 5.0, 1.0, None).expect("できる");
         // 配列と配列を、assert_eq! で比べる。
         assert_eq!(pixel(&out, 70, 20), RED);
         assert_eq!(pixel(&out, 45, 20), RED);
@@ -684,7 +734,7 @@ mod tests {
     fn 筆の半径の外は変化0() {
         let image = patterned(60, 40);
         let line = [(20.5, 20.5), (40.5, 20.5)];
-        let out = smudge_image(&image, &line, 6.0, 0.8).expect("できる");
+        let out = smudge_image(&image, &line, 6.0, 0.8, None).expect("できる");
         let moved = changed(&image, &out);
         // ! は「でない」。is_empty() は、空か。つまり、何か変わった画素がある。
         assert!(!moved.is_empty());
@@ -704,20 +754,22 @@ mod tests {
         let image = patterned(30, 30);
         // 2 点とも同じ画素（10, 10）の中なので、筆の位置は 1 つだけ。拾うだけで、何も塗らない。
         // &[ ... ] は、その場で作った配列を借りる（点が 2 つ）。
-        let out = smudge_image(&image, &[(10.2, 10.2), (10.4, 10.3)], 9.0, 0.5).expect("できる");
+        let out =
+            smudge_image(&image, &[(10.2, 10.2), (10.4, 10.3)], 9.0, 0.5, None).expect("できる");
         assert_eq!(out, image);
     }
 
     #[test]
     fn 画像の外に出る線でも縁の色で計算する() {
         let image = patterned(40, 10);
-        let out = smudge_image(&image, &[(-20.0, 5.0), (60.0, 5.0)], 7.0, 0.8).expect("できる");
+        let out =
+            smudge_image(&image, &[(-20.0, 5.0), (60.0, 5.0)], 7.0, 0.8, None).expect("できる");
         let moved = changed(&image, &out);
         assert!(!moved.is_empty());
         // all(条件) は、全部が条件を満たすか（説明済み）。|&(_, y)| は、借りた組から y だけ取り出す（x は使わない _）。(2..=8) は、2 から 8 まで（含む）。
         assert!(moved.iter().all(|&(_, y)| (2..=8).contains(&y)));
         // expect を付けずに、Result のまま変数に入れる。
-        let outside = smudge_image(&image, &[(-100.0, -100.0), (-50.0, -100.0)], 7.0, 0.8);
+        let outside = smudge_image(&image, &[(-100.0, -100.0), (-50.0, -100.0)], 7.0, 0.8, None);
         // ここで expect で中身を取り出して比べる。
         assert_eq!(outside.expect("できる"), image);
     }
@@ -728,7 +780,7 @@ mod tests {
         let line = [(1.0, 1.0), (15.0, 15.0)];
         // 引数の型を書いたクロージャ（stroke.rs で説明済み）。外の変数 image を借りて、smudge_image を呼ぶ。同じ呼び方を何度も使うので、変数 run にまとめた。
         let run = |points: &[(f64, f64)], width: f64, strength: f64| {
-            smudge_image(&image, points, width, strength)
+            smudge_image(&image, points, width, strength, None)
         };
         // Result どうしを assert_eq! で比べる（Ok の中の Image と、Err の中の SmudgeError が、どちらも比べられる型なので書ける）。点が 1 つなので、曲線にできない誤り。
         assert_eq!(
@@ -759,12 +811,12 @@ mod tests {
         let long = [(0.0, 5.0), (5000.0, 5.0)];
         // 形（TooHeavy）まで比べる。
         assert_eq!(
-            smudge_image(&image, &long, 500.0, 0.5),
+            smudge_image(&image, &long, 500.0, 0.5, None),
             Err(SmudgeError::TooHeavy)
         );
         let short = [(0.0, 5.0), (20.0, 5.0)];
         // 短い線なら、同じ太さでも通る。
-        assert!(smudge_image(&image, &short, 500.0, 0.5).is_ok());
+        assert!(smudge_image(&image, &short, 500.0, 0.5, None).is_ok());
     }
 
     #[test]
@@ -780,7 +832,7 @@ mod tests {
         // for line in lines は、配列の要素（Vec）を 1 つずつ取り出して回す（説明済み）。
         for line in lines {
             // smudge_image で画像を作る。&line は Vec を借りて、スライス &[Point] として渡す。expect("できる") は、Err ならテストを落とす（説明済み）。
-            let out = smudge_image(&image, &line, 7.0, 0.8).expect("できる");
+            let out = smudge_image(&image, &line, 7.0, 0.8, None).expect("できる");
             // 同じ入力で四角だけを求める。(60, 40) は画像の (幅, 高さ) の組。1 つめの expect が Result を開き、2 つめの expect が Option を開く（Option の expect は、None なら文を出して落ちる）。
             let reach = smudge_reach(&line, 7.0, 0.8, (60, 40))
                 .expect("できる")
@@ -958,8 +1010,53 @@ mod tests {
         let line = [(1.0, 0.0), (below, 0.0), (5.0, 5.0)];
         // 全部不透明の絵。透明度は、どの画素でも 255 のまま。
         let image = split(20, 20, 10, RED, BLUE);
-        let out = smudge_image(&image, &line, 5.0, 0.8).expect("できる");
+        let out = smudge_image(&image, &line, 5.0, 0.8, None).expect("できる");
 
         assert!(out.pixels().chunks(4).all(|px| px[3] == 255));
+    }
+
+    #[test]
+    fn 全部1の範囲なら範囲なしと同じ絵になる() {
+        let image = patterned(40, 30);
+        let line = [(3.0, 8.0), (14.0, 20.0), (30.0, 10.0), (37.0, 22.0)];
+        let whole = [(-5.0, -5.0), (45.0, -5.0), (45.0, 35.0), (-5.0, 35.0)];
+        let mask = coverage_mask(&whole, 40, 30).expect("作れる");
+
+        let plain = smudge_image(&image, &line, 9.0, 0.7, None).expect("できる");
+        let scoped = smudge_image(&image, &line, 9.0, 0.7, Some(&mask)).expect("できる");
+
+        assert_eq!(plain, scoped);
+        assert!(!changed(&image, &plain).is_empty());
+    }
+
+    #[test]
+    fn 範囲の外の色は拾わず中の色が変わらない() {
+        // 左 10 列が赤、右が青。範囲は x 14 から右（全部青）。線は赤から青をまたいで、範囲の中まで通る。
+        let image = split(30, 20, 10, RED, BLUE);
+        let line = [(2.0, 10.0), (28.0, 10.0)];
+        let right = [(14.0, 0.0), (30.0, 0.0), (30.0, 20.0), (14.0, 20.0)];
+        let mask = coverage_mask(&right, 30, 20).expect("作れる");
+
+        let plain = smudge_image(&image, &line, 8.0, 0.9, None).expect("できる");
+        let scoped = smudge_image(&image, &line, 8.0, 0.9, Some(&mask)).expect("できる");
+
+        // 範囲なしなら、赤が青い側へ伸びる。範囲ありなら、赤は範囲の中へ伸びず、絵は 1 画素も変わらない。
+        assert!(changed(&image, &plain).iter().any(|(x, _)| *x >= 14));
+        assert_eq!(changed(&image, &scoped), Vec::new());
+    }
+
+    #[test]
+    fn 範囲の外の画素は変わらず中は運んだ色で変わる() {
+        // 左 20 列が赤、右が青。範囲は x 8 から 28。中で赤と青の境目をなでる。
+        let image = split(36, 20, 20, RED, BLUE);
+        let line = [(10.0, 10.0), (26.0, 10.0)];
+        let inner = [(8.0, 0.0), (28.0, 0.0), (28.0, 20.0), (8.0, 20.0)];
+        let mask = coverage_mask(&inner, 36, 20).expect("作れる");
+
+        let out = smudge_image(&image, &line, 8.0, 0.9, Some(&mask)).expect("できる");
+
+        let moved = changed(&image, &out);
+        assert!(!moved.is_empty());
+        assert!(moved.iter().all(|(x, _)| (8..28).contains(x)));
     }
 }

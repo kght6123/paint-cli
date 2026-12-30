@@ -2,7 +2,7 @@ use crate::error::Error;
 // blob の長さを数える関数と、ハッシュを確かめて画像にする関数（fill と同じ部品）。
 use crate::export::{expected_len, verified_image};
 // 結果の型は fill と同じ（blob・bbox とタイルの数・版）。
-use crate::fill::{Filled, image_error};
+use crate::fill::{Filled, image_error, region_density, within_region};
 // record は blob → ログ → project.json の順に書く部品。ensure_expected_revision は版の確かめ。NewBlob は新しく書く blob。
 use crate::record::{NewBlob, ensure_expected_revision, record};
 // dry-run の結果（bbox とタイルの数）の型。
@@ -27,18 +27,19 @@ pub struct Stroke {
     pub expected_revision: Option<u64>,
     pub feather: f64,
     pub points: Vec<Point>,
+    pub region: Option<String>,
     pub widths: Vec<f64>,
 }
 
 /// 線を引いて、新しい画像（blob）にする。保存の順番は `record` のとおり（blob → ログ → project.json）。線とぼかしの外の画素は、8bit で 1 つも変わらない。
 /// # Errors
-/// プロジェクトか blob が無いとき（3）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、点・太さ・feather が不正・計算の量が上限を超える・変わる所が画像に届かないとき（2）、保存に失敗したとき。
+/// プロジェクトか blob か `--region` の範囲が無いとき（3）、`expected_revision` が違うとき（4）、blob の中身がハッシュと違うとき（5）、点・太さ・feather が不正・計算の量が上限を超える・変わる所が画像（と範囲）に届かないとき（2）、保存に失敗したとき。
 // fill と同じ受け取り方。&mut は書き換える借り方、impl A + B は 2 つの約束を両方満たす型、&Stroke は借りて読むだけ。
 pub fn stroke(store: &mut (impl Store + ProjectReader), request: &Stroke) -> Result<Filled, Error> {
     // ? は、Err ならここで関数を抜けて Err を返す。成功なら中の値。
     let project = store.read_project()?;
     // 組（タプル）を 2 つの変数に分ける。mask は線の被覆率、preview は bbox とタイルの数。版の確かめも plan の中でする。
-    let (mask, preview) = plan(&project, request)?;
+    let (line, preview) = plan(&project, request)?;
     // blob のあるべき長さ（幅×高さ×4）。
     let expected = expected_len(&project.image)?;
     // 長さが違うファイルは、読む側が断る。
@@ -46,6 +47,7 @@ pub fn stroke(store: &mut (impl Store + ProjectReader), request: &Stroke) -> Res
     // BLAKE3 が名前と合うか確かめてから画像にする（違えば終了コード5）。
     let image = verified_image(&project.image, pixels)?;
     // マスクの強さで色を重ねる。map_err は Err の中身だけ変える。関数の名前（image_error）をそのまま渡せる。
+    let mask = scoped(&project, request, line)?;
     let painted = fill_image(&image, &mask, request.color).map_err(image_error)?;
     // 新しい blob の名前は、画素の BLAKE3。
     let hash = blake3_hex(painted.pixels());
@@ -71,6 +73,7 @@ pub fn stroke(store: &mut (impl Store + ProjectReader), request: &Stroke) -> Res
         image: line_image,
         // request は借りているので、clone で持ち主のある Vec にする（widths も同じ）。
         points: request.points.clone(),
+        region: request.region.clone(),
         seq,
         widths: request.widths.clone(),
     })?;
@@ -121,10 +124,12 @@ fn shape(project: &Project, request: &Stroke) -> Result<(Mask, RegionPreview), E
         project.image.height,
     )?;
     // let Some(x) = 式 else { } は、Some のときだけ x に取り出し、None なら else の中で抜ける。値のある画素が無ければ None。
-    let Some(bbox) = mask.bounds() else {
-        // 線が画像に届かない。return は、ここで関数を抜けて値を返す。
+    let reach = within_region(project, request.region.as_deref(), mask.bounds())?;
+    let Some(bbox) = reach else {
+        // 線が画像に届かない（--region を付けたときは、範囲との重なりが無い）。return は、ここで関数を抜けて値を返す。
         return Err(Error::InvalidInput(
-            "線が画像の外です（ぼかしの分を含めても画像に届きません）".to_string(),
+            "線が画像（--region を付けたときは範囲）の外です（ぼかしの分を含めても届きません）"
+                .to_string(),
         ));
     };
 
@@ -138,12 +143,21 @@ fn shape(project: &Project, request: &Stroke) -> Result<(Mask, RegionPreview), E
     ))
 }
 
+// 線の被覆率に、範囲の濃さを掛ける。--region を付けなければ、そのまま。
+fn scoped(project: &Project, request: &Stroke, line: Mask) -> Result<Mask, Error> {
+    let Some(id) = &request.region else {
+        return Ok(line);
+    };
+
+    Ok(line.product(&region_density(project, id)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Stroke, stroke, stroke_preview};
     use crate::error::Error;
     // テストの偽物が満たす約束と、保存する形。
-    use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
+    use crate::store::{ImageRef, LogLine, Project, ProjectReader, Region, Store};
     use paint_domain::hash::blake3_hex;
     // Cell は、借りたままでも中身を入れ替えられる入れ物（RefCell より軽く、Copy の値用）。blob を読んだ回数を数える。
     use std::cell::Cell;
@@ -256,6 +270,7 @@ mod tests {
             feather: 0.0,
             // vec![...] で Vec を作る。(x, y) の組が 2 つ。
             points: vec![(8.0, 10.0), (32.0, 10.0)],
+            region: None,
             widths: vec![4.0],
         }
     }
@@ -321,6 +336,7 @@ mod tests {
                     width: WIDTH,
                 },
                 points: vec![(8.0, 10.0), (32.0, 10.0)],
+                region: None,
                 seq: 3,
                 widths: vec![4.0],
             }]
@@ -535,5 +551,90 @@ mod tests {
         assert_ne!(pixel(&a, 20, 11), pixel(&a, 20, 10));
         // 元の色のままでもない。
         assert_ne!(pixel(&a, 20, 11), BACK);
+    }
+
+    // 範囲 r1（x 10〜20、y 5〜15 の四角、ぼかしなし）を持つ保存先。
+    fn stored_with_region() -> FakeStore {
+        let mut store = stored();
+        if let Some(project) = store.project.as_mut() {
+            project.regions.push(Region {
+                feather: 0.0,
+                id: "r1".to_string(),
+                polygon: vec![(10.0, 5.0), (20.0, 5.0), (20.0, 15.0), (10.0, 15.0)],
+            });
+        }
+        store
+    }
+
+    fn in_r1() -> Stroke {
+        Stroke {
+            region: Some("r1".to_string()),
+            ..red()
+        }
+    }
+
+    #[test]
+    fn 範囲を付けると範囲の中だけ線が引かれ外は元のバイトのまま() {
+        let mut store = stored_with_region();
+
+        stroke(&mut store, &in_r1()).expect("引ける");
+
+        let (_, pixels) = store.put.first().expect("blob が書かれた").clone();
+        assert_eq!(pixel(&pixels, 15, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(&pixels, 10, 10), [255, 0, 0, 255]);
+        for (x, y) in [(9, 10), (20, 10), (25, 10), (15, 4), (15, 15)] {
+            assert_eq!(pixel(&pixels, x, y), BACK, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn 範囲を付けたときのログの行は範囲の_id_を持つ() {
+        let mut store = stored_with_region();
+
+        stroke(&mut store, &in_r1()).expect("引ける");
+
+        assert!(matches!(
+            store.lines.last(),
+            Some(LogLine::Stroke { region: Some(id), .. }) if id == "r1"
+        ));
+    }
+
+    #[test]
+    fn 範囲を付けたときの_bbox_は線と範囲の重なりでプレビューも本番も同じ() {
+        let mut store = stored_with_region();
+
+        let preview = stroke_preview(&store, &in_r1()).expect("返る");
+        let drawn = stroke(&mut store, &in_r1()).expect("引ける");
+
+        // 線は x 5〜、範囲は x 10〜20、y 5〜15。重なりは x 10 から幅 10、y 8 から高さ 5（線は y 8〜12 と縁の 1 画素）。
+        assert_eq!((preview.bbox.x, preview.bbox.width), (10, 10));
+        assert_eq!(preview, drawn.preview);
+    }
+
+    #[test]
+    fn 無い範囲は対象なしで何も書かず線が範囲に重ならなければ入力の誤り() {
+        let mut store = stored_with_region();
+        let missing = Stroke {
+            region: Some("r9".to_string()),
+            ..red()
+        };
+        let apart = Stroke {
+            points: vec![(2.0, 18.0), (36.0, 18.0)],
+            ..in_r1()
+        };
+
+        assert!(matches!(
+            stroke(&mut store, &missing),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            stroke(&mut store, &apart),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            stroke_preview(&store, &apart),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(store.calls.is_empty());
     }
 }

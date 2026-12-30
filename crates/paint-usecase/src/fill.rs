@@ -11,7 +11,7 @@ use paint_domain::hash::blake3_hex;
 // Image は画像の型、ImageError は画像を作れなかったときの誤り。
 use paint_domain::image::{Image, ImageError};
 // Mask は被覆率のマスク。
-use paint_domain::region::{Mask, region_bounds, region_mask, tile_count};
+use paint_domain::region::{Bounds, Mask, region_bounds, region_mask, tile_count};
 // once は、値を 1 つだけ返す並び（chain でつなぐ）。
 use std::iter::once;
 
@@ -190,6 +190,33 @@ pub(crate) fn preview_in_project(
 
     // 範囲の bbox とタイルの数を返す。最後の式なので戻り値。
     preview_of(project, &region)
+}
+
+// stroke・smudge の --region 用。変わりうる四角 reach を、範囲の四角（ぼかしを含む）との重なりにする。範囲が無ければ「対象なし」（終了コード3）。範囲を付けなければ reach のまま。
+pub(crate) fn within_region(
+    project: &Project,
+    region: Option<&str>,
+    reach: Option<Bounds>,
+) -> Result<Option<Bounds>, Error> {
+    let Some(id) = region else {
+        return Ok(reach);
+    };
+    let window = preview_of(project, &lookup(project, id)?)?.bbox;
+
+    Ok(reach.and_then(|bounds| bounds.overlap(window)))
+}
+
+// stroke・smudge の --region 用。範囲の濃さ（被覆率×ぼかし）のマスク。範囲が無ければ「対象なし」（終了コード3）。
+pub(crate) fn region_density(project: &Project, id: &str) -> Result<Mask, Error> {
+    let region = lookup(project, id)?;
+
+    region_mask(
+        &region.polygon,
+        region.feather,
+        project.image.width,
+        project.image.height,
+    )
+    .map_err(|error| stored_error(&region, &format!("{error:?}")))
 }
 
 // 画像を作れなかったときの内部エラー（元の画像と同じ大きさなので、ふつうは起きない）。

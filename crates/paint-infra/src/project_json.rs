@@ -48,6 +48,32 @@ pub fn log_line_json(line: &LogLine) -> Value {
             restored_from,
             seq,
         } => rollback_log_json(id, image, restored_from, *seq),
+        // smudge の行も別の関数に分ける。points は元の点のまま書く。
+        LogLine::Smudge {
+            image,
+            points,
+            region,
+            seq,
+            strength,
+            width,
+        } => with_region(
+            smudge_log_json(image, points, *seq, *strength, *width),
+            region.as_deref(),
+        ),
+        // stroke の行も別の関数に分ける。points と widths は、元の点と太さのまま書く。
+        // color・feather・seq は Copy なので * で取り出す。image・points・widths は借りたまま渡す（&Vec<Point> は &[Point] としても渡せる）。
+        LogLine::Stroke {
+            color,
+            feather,
+            image,
+            points,
+            region,
+            seq,
+            widths,
+        } => with_region(
+            stroke_log_json(*color, *feather, image, points, *seq, widths),
+            region.as_deref(),
+        ),
         // 画像を塗る行は、paint_log_json に分けた（match を短く保つため）。
         // { .. } は、中のフィールドを見ない書き方（説明済み）。| は「どれか1つに当てはまれば」で、いくつかの形を1つの腕にまとめる。
         // line は、すでに借りている &LogLine なので、そのまま渡せる。
@@ -55,10 +81,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
         | LogLine::Fill { .. }
         | LogLine::Gradient { .. }
         | LogLine::PatchExternal { .. }
-        | LogLine::PatchSelf { .. }
-        // Smudge の行も、paint_log_json で書く（| でまとめた腕。説明済み）。
-        | LogLine::Smudge { .. }
-        | LogLine::Stroke { .. } => paint_log_json(line),
+        | LogLine::PatchSelf { .. } => paint_log_json(line),
     }
 }
 
@@ -117,24 +140,6 @@ fn paint_log_json(line: &LogLine) -> Value {
             region,
             seq,
         } => patch_self_log_json(image, *offset, region, *seq),
-        // smudge の行も別の関数に分ける。points は元の点のまま書く。
-        LogLine::Smudge {
-            image,
-            points,
-            seq,
-            strength,
-            width,
-        } => smudge_log_json(image, points, *seq, *strength, *width),
-        // stroke の行も別の関数に分ける。points と widths は、元の点と太さのまま書く。
-        // color・feather・seq は Copy なので * で取り出す。image・points・widths は借りたまま渡す（&Vec<Point> は &[Point] としても渡せる）。
-        LogLine::Stroke {
-            color,
-            feather,
-            image,
-            points,
-            seq,
-            widths,
-        } => stroke_log_json(*color, *feather, image, points, *seq, widths),
         // 状態の行は、log_line_json が作る。
         // 2 つの関数は、互いを呼び合う。形で分けてあるので、呼ばれた側は必ず自分の腕で終わり、また呼び返すことはない。
         // match は全部の形を書かないとコンパイルできないので、塗る行以外の形も、ここに並べる。
@@ -142,7 +147,9 @@ fn paint_log_json(line: &LogLine) -> Value {
         | LogLine::Header { .. }
         | LogLine::Init { .. }
         | LogLine::RegionAdd { .. }
-        | LogLine::Rollback { .. } => log_line_json(line),
+        | LogLine::Rollback { .. }
+        | LogLine::Smudge { .. }
+        | LogLine::Stroke { .. } => log_line_json(line),
     }
 }
 
@@ -584,6 +591,15 @@ fn stroke_log_json(
         "feather": feather,
         "image": image_json(image),
     })
+}
+
+// stroke・smudge の行に、範囲の id を足す。省いたとき（None）は、何も足さない（古い paint が読める、今までと同じ行）。
+fn with_region(mut line: Value, region: Option<&str>) -> Value {
+    if let Some(id) = region {
+        line["region"] = json!(id);
+    }
+
+    line
 }
 
 // smudge の行。points は [x, y] の配列の配列、width は筆の直径、strength は運ぶ色の残りやすさ。
@@ -1187,6 +1203,7 @@ mod tests {
             feather: 1.5,
             image: image(),
             points: vec![(0.5, -2.0), (7.0, 3.25)],
+            region: None,
             seq: 6,
             widths: vec![4.0, 0.5],
         };
@@ -1211,6 +1228,7 @@ mod tests {
             image: image(),
             // 点に負の値や小数が入っても、そのまま書かれる。
             points: vec![(0.5, -2.0), (7.0, 3.25)],
+            region: None,
             seq: 6,
             strength: 0.75,
             width: 9.0,
@@ -1229,6 +1247,30 @@ mod tests {
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );
+    }
+
+    #[test]
+    fn stroke_と_smudge_の行は範囲を付けたときだけ_region_を書く() {
+        let stroke = LogLine::Stroke {
+            color: [255, 0, 171, 128],
+            feather: 1.5,
+            image: image(),
+            points: vec![(0.5, -2.0), (7.0, 3.25)],
+            region: Some("r1".to_string()),
+            seq: 6,
+            widths: vec![4.0, 0.5],
+        };
+        let smudge = LogLine::Smudge {
+            image: image(),
+            points: vec![(0.5, -2.0), (7.0, 3.25)],
+            region: Some("r1".to_string()),
+            seq: 6,
+            strength: 0.75,
+            width: 9.0,
+        };
+
+        assert_eq!(log_line_json(&stroke)["region"], "r1");
+        assert_eq!(log_line_json(&smudge)["region"], "r1");
     }
 
     #[test]

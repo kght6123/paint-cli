@@ -54,6 +54,30 @@ pub struct Bounds {
     pub y: u32,
 }
 
+impl Bounds {
+    /// 2 つの四角の重なり。重ならなければ `None`。
+    #[must_use]
+    pub fn overlap(self, other: Self) -> Option<Self> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self
+            .x
+            .saturating_add(self.width)
+            .min(other.x.saturating_add(other.width));
+        let y1 = self
+            .y
+            .saturating_add(self.height)
+            .min(other.y.saturating_add(other.height));
+
+        (x0 < x1 && y0 < y1).then(|| Self {
+            height: y1 - y0,
+            width: x1 - x0,
+            x: x0,
+            y: y0,
+        })
+    }
+}
+
 // 被覆率マスク。bounds の中だけ値を持ち（幅 × 高さ、1 行ずつ左から右、上から下の順）、その外は厳密に 0.0。bounds が None なら、画像の中に値のある画素が無い。
 // f64 は NaN（数でない値）があるので Eq を付けられない。PartialEq だけで == は使える。
 // Default は、「何も無い」値を Mask::default() で作る機能。bounds は None、values は空の Vec になる（shape_mask が、画像の中に何も無いときに返す）。
@@ -98,6 +122,27 @@ impl Mask {
     pub fn bounds(&self) -> Option<Bounds> {
         // 最後の式（; なし）が戻り値。
         self.bounds
+    }
+
+    /// 2 つのマスクを画素ごとに掛けたマスク。値を持つ範囲は 2 つの重なりで、重ならなければ空。
+    #[must_use]
+    pub fn product(&self, other: &Self) -> Self {
+        let Some(window) = self
+            .bounds
+            .zip(other.bounds)
+            .and_then(|(a, b)| a.overlap(b))
+        else {
+            return Self::default();
+        };
+        let values = (window.y..window.y + window.height)
+            .flat_map(|y| (window.x..window.x + window.width).map(move |x| (x, y)))
+            .map(|(x, y)| self.get(x, y) * other.get(x, y))
+            .collect();
+
+        Self {
+            bounds: Some(window),
+            values,
+        }
     }
 
     #[must_use]
@@ -1556,5 +1601,79 @@ mod tests {
 
         // Mask どうしを == で比べる。同じ。
         assert_eq!(feathered, plain);
+    }
+
+    #[test]
+    fn 四角の重なりは重ならなければ_none_になる() {
+        let a = Bounds {
+            height: 4,
+            width: 6,
+            x: 2,
+            y: 3,
+        };
+        let side = Bounds {
+            height: 4,
+            width: 3,
+            x: 5,
+            y: 1,
+        };
+        let apart = Bounds {
+            height: 2,
+            width: 2,
+            x: 8,
+            y: 3,
+        };
+        let touching = Bounds {
+            height: 4,
+            width: 2,
+            x: 8,
+            y: 3,
+        };
+
+        assert_eq!(
+            a.overlap(side),
+            Some(Bounds {
+                height: 2,
+                width: 3,
+                x: 5,
+                y: 3
+            })
+        );
+        assert_eq!(a.overlap(apart), None);
+        // 辺が接するだけ（重なる画素が無い）なら None。
+        assert_eq!(a.overlap(touching), None);
+    }
+
+    #[test]
+    fn マスクの積は重なりの中だけ値を掛けて外は0にする() {
+        // 左の辺が x = 4.5 の四角（画素 4 は 0.5）と、一様な 1 の四角を掛ける。
+        let half = vec![(4.5, 0.0), (10.0, 0.0), (10.0, 6.0), (4.5, 6.0)];
+        let a = coverage_mask(&half, 12, 8).expect("作れる");
+        let b = coverage_mask(&[(6.0, 2.0), (12.0, 2.0), (12.0, 8.0), (6.0, 8.0)], 12, 8)
+            .expect("作れる");
+
+        let product = a.product(&b);
+
+        assert_eq!(
+            product.bounds(),
+            a.bounds()
+                .and_then(|a| a.overlap(b.bounds().expect("ある")))
+        );
+        assert_eq!(product.get(6, 2), 1.0);
+        assert_eq!(product.get(5, 2), 0.0);
+        assert_eq!(product.get(10, 2), 0.0);
+        // 0.5 と 1 の積。
+        assert_eq!(a.product(&a).get(4, 1), 0.25);
+    }
+
+    #[test]
+    fn 重ならないマスクの積は空になる() {
+        let a = coverage_mask(&[(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)], 12, 8)
+            .expect("作れる");
+        let b = coverage_mask(&[(6.0, 4.0), (9.0, 4.0), (9.0, 7.0), (6.0, 7.0)], 12, 8)
+            .expect("作れる");
+
+        assert_eq!(a.product(&b), Mask::default());
+        assert_eq!(a.product(&Mask::default()).bounds(), None);
     }
 }

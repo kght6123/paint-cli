@@ -184,13 +184,13 @@ enum Command {
     // Smudge は、線に沿って色を引きのばす（指先ツール）。--points "x,y x,y ..." --width w --strength s。
     /// 線に沿って色を引きのばす（指先ツール）
     ///
-    /// --points の順に 1 回だけなでる。塗りの中の色の段差をなじませるのに使う。
+    /// --points の順に 1 回だけなでる。塗りの中の色の段差をなじませるのに使う。--region を付けると、範囲の中だけをなでる（範囲の外の色は拾わない）。
     Smudge(SmudgeArgs),
     // Stroke は、太さの変わるなめらかな線を引いて、新しい画像にする。--points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ（必須）。
     // Stroke(StrokeArgs) は、値を 1 つ持つ形（Rollback と同じ）。引数は StrokeArgs にまとめる。
     /// 太さの変わるなめらかな線を引く
     ///
-    /// --points の点を全部通る曲線を、--width の太さで引く。
+    /// --points の点を全部通る曲線を、--width の太さで引く。--region を付けると、範囲の中だけに引く（範囲のぼかしの所は薄くなる）。
     Stroke(StrokeArgs),
     // View は、画像の一部を切り出して拡大・縮小し、.paint/views/ に記録する。--bbox x,y,w,h と --scale は必須。
     // value_parser = 関数 は、文字を自分の関数で値にする（失敗は引数エラーになる）。default_value_t は、値で決める既定値。default_value は、文字で決める既定値（value_parser を通る）。
@@ -287,6 +287,9 @@ struct StrokeArgs {
     // Vec を直接受けると複数回渡す引数になるので、包んだ Polygon にして、1 つの値を自分の関数で読む。
     #[arg(long, value_name = "x,y x,y ...", allow_hyphen_values = true, value_parser = commands::parse_polygon)]
     points: commands::Polygon,
+    /// 線を引く範囲の id。region add が返す。付けると、線の濃さに範囲の濃さ（範囲の中は 1、ぼかしの所は薄く、外は 0）を掛け、範囲の外は変えない。線が範囲に全く重ならなければ終了コード 2、無い範囲は 3。省くと範囲を使わず、画像のどこにでも引く。例 r1
+    #[arg(long, value_name = "範囲の id")]
+    region: Option<String>,
     /// view の記録の id（paint view が返す viewport_id）。付けると、座標を view の画像の座標として書き、絵の座標に直す（太さ・ぼかし・σ は直さない）。省くと座標は絵の座標。例 vp-0003
     #[arg(long, value_name = "view の id")]
     view: Option<String>,
@@ -312,6 +315,9 @@ struct SmudgeArgs {
     // allow_hyphen_values は、-1 のように - で始まる値も受け取る指定（説明済み）。value_parser = 関数 で、"x,y x,y" の文を Polygon にする（説明済み。Polygon は点の並びを包んだ型）。
     #[arg(long, value_name = "x,y x,y ...", allow_hyphen_values = true, value_parser = commands::parse_polygon)]
     points: commands::Polygon,
+    /// なでる範囲の id。region add が返す。付けると、範囲の外の色は拾わず、できあがりを元の絵から範囲の濃さだけ近づける（範囲の外は変えない）。筆が範囲に全く重ならなければ終了コード 2、無い範囲は 3。省くと範囲を使わない。例 r1
+    #[arg(long, value_name = "範囲の id")]
+    region: Option<String>,
     /// 色を運ぶ強さ。0 より大きく 1 以下。1 なら、始まりの色を最後まで運ぶ。例 0.5
     // strength は f64（小数）。付けないと clap が断る（Option ではないので必須）。NaN などの確かめはユースケースがする。
     #[arg(long, value_name = "強さ", allow_hyphen_values = true)]
@@ -793,6 +799,7 @@ fn run_smudge(args: SmudgeArgs) -> Result<(), Failure> {
             expected_revision: args.expected_revision,
             // args.points.0 は、Polygon（タプル構造体）の中の Vec を取り出す（.0 は 1 つ目の値。説明済み）。
             points: map.points(args.points.0),
+            region: args.region,
             // strength と width は、args の同じ名前の値をそのまま入れる（Copy の f64）。
             strength: args.strength,
             width: args.width,
@@ -814,6 +821,7 @@ fn run_stroke(args: StrokeArgs) -> Result<(), Failure> {
             feather: args.feather,
             // .0 は、タプル構造体 Polygon の中の Vec<Point> を取り出す。
             points: map.points(args.points.0),
+            region: args.region,
             // Widths の中の Vec<f64> を取り出す。
             widths: args.width.0,
         },
