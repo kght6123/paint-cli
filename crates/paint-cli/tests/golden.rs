@@ -997,6 +997,44 @@ mod golden {
     }
 
     #[test]
+    fn 横の移り変わりを横になでた見本は線の上が左の青で引きのばされ外は元のまま() {
+        // 入力は横だけに移り変わり、(x*255/31, 90, 255 - x*255/31)。線は (4, 16) から (28, 16) まで、筆の太さは 12。
+        // 筆の半径の外（上と下）は、入力のまま。(16, 16) の入力は (131, 90, 124)。
+        assert_eq!(golden_pixel("smudge_gradient", 16, 8), [131, 90, 124, 255]);
+        assert_eq!(golden_pixel("smudge_gradient", 16, 24), [131, 90, 124, 255]);
+        assert_eq!(golden_pixel("smudge_gradient", 0, 2), [0, 90, 255, 255]);
+        // 線の上は、左の青が右へ引きのばされる。入力は右ほど赤くなるが、見本は赤が少なく青が多いまま。
+        assert_eq!(golden_pixel("smudge_gradient", 16, 16), [57, 90, 225, 255]);
+        assert_eq!(golden_pixel("smudge_gradient", 22, 16), [89, 90, 208, 255]);
+        assert_eq!(golden_pixel("smudge_gradient", 29, 16), [133, 90, 167, 255]);
+        // 入力と比べて、右にいくほど、元の色との差が大きくなる（赤が 131 → 238 に増える所で、見本は 57 → 133）。
+        let middle = golden_pixel("smudge_gradient", 16, 16);
+        let right = golden_pixel("smudge_gradient", 29, 16);
+        assert!(middle[0] < 131 && right[0] < 238);
+        assert!(middle[2] > 124 && right[2] > 17);
+    }
+
+    #[test]
+    fn 二色の境目を曲線でなでた見本は明るい色が濃い側へ引き込まれ筆の外は元のまま() {
+        // 入力は x = 16 で、左が明るい (235, 235, 235)、右が濃い (30, 70, 150) に切り替わる。線は 4 つの点 (5, 24)、(13, 12)、(21, 20)、(28, 8) を通る曲線で、筆の太さは 10。
+        let light = [235, 235, 235, 255];
+        let dark = [30, 70, 150, 255];
+        // 筆から遠い所は、入力のまま。明るい側をなでても、運ぶ色が明るい色なので、左は変わらない。
+        assert_eq!(golden_pixel("smudge_curve", 2, 2), light);
+        assert_eq!(golden_pixel("smudge_curve", 10, 16), light);
+        assert_eq!(golden_pixel("smudge_curve", 20, 2), dark);
+        assert_eq!(golden_pixel("smudge_curve", 30, 30), dark);
+        // 境目を越えた濃い側の筆の下は、明るい色が引き込まれる。
+        assert_eq!(golden_pixel("smudge_curve", 18, 16), [200, 202, 213, 255]);
+        assert_eq!(golden_pixel("smudge_curve", 21, 20), [173, 177, 198, 255]);
+        // 線の終わりの近くは、運ぶ色が薄れて、濃い色との間の色になる。
+        let end = golden_pixel("smudge_curve", 28, 8);
+        assert_eq!(end, [99, 113, 165, 255]);
+        assert_ne!(end, light);
+        assert_ne!(end, dark);
+    }
+
+    #[test]
     fn なめらかな輪の見本は輪の中が塗った色で輪の外は元のまま() {
         // 輪は 5 つの点を順に通り、中心 (16, 16) の近くを囲む。#ff8000 は (255, 128, 0)。
         // 組の配列を 1 組ずつ取り出して、x と y に分ける（3 点を同じ確かめにかける）。

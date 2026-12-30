@@ -41,6 +41,21 @@ fn checker(x: u32, y: u32) -> [u8; 4] {
     }
 }
 
+// 左が青、右がオレンジへ、横だけに移り変わるグラデーション（縦には変わらない）。
+fn ramp(x: u32, _y: u32) -> [u8; 4] {
+    let red = (x * 255 / (SIZE - 1)) as u8;
+    [red, 90, 255 - red, 255]
+}
+
+// 左半分が明るい灰色、右半分が濃い青の、境目がくっきりした 2 色（x = 16 で切り替わる）。
+fn halves(x: u32, _y: u32) -> [u8; 4] {
+    if x < 16 {
+        [235, 235, 235, 255]
+    } else {
+        [30, 70, 150, 255]
+    }
+}
+
 // 横に赤、縦に緑が増えるグラデーション。
 fn gradient(x: u32, y: u32) -> [u8; 4] {
     [
@@ -139,6 +154,11 @@ fn clone_op(source: &str, dest: &str, rotate: f64, flip: &str) -> String {
     )
 }
 
+// 色を引きのばす操作の1行。points は [[x,y],…]、width は筆の直径、strength は 0 より大きく 1 以下の数。範囲は要らない。
+fn smudge_op(points: &str, width: f64, strength: f64) -> String {
+    format!("{{\"op\":\"smudge\",\"points\":{points},\"width\":{width},\"strength\":{strength}}}\n")
+}
+
 // 全部の見本。gradient の見本は gradient_cases に分けた（関数の長さの上限のため）。
 fn cases() -> Vec<Case> {
     // vec![...] は、値を並べて Vec（長さを変えられる並び）を作るマクロ。
@@ -212,6 +232,7 @@ fn cases() -> Vec<Case> {
         .into_iter()
         .chain(gradient_cases())
         .chain(clone_cases())
+        .chain(smudge_cases())
         .collect()
 }
 
@@ -235,6 +256,24 @@ fn clone_cases() -> Vec<Case> {
             input: gradient,
             ops: region(&rect(18.0, 6.0, 30.0, 26.0), 0.0)
                 + &clone_op("[10,16]", "[24,16]", 0.0, "horizontal"),
+        },
+    ]
+}
+
+// smudge の見本。
+fn smudge_cases() -> Vec<Case> {
+    vec![
+        Case {
+            // 横の移り変わりの上を、移り変わりに直角な線（同じ色の縦の筋）を横切るように、左から右へまっすぐなでる見本。左の青を、右へ引きのばす。
+            name: "smudge_gradient",
+            input: ramp,
+            ops: smudge_op("[[4,16],[28,16]]", 12.0, 0.9),
+        },
+        Case {
+            // くっきりした 2 色の境目の上を、曲線（4 つの点を通る）でなでる見本。
+            name: "smudge_curve",
+            input: halves,
+            ops: smudge_op("[[5,24],[13,12],[21,20],[28,8]]", 10.0, 0.8),
         },
     ]
 }
