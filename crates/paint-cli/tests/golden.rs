@@ -952,6 +952,50 @@ mod golden {
         assert_ne!(ring, [164, 131, 128, 255]);
     }
 
+    // #[test] は、テストの関数の印（説明済み）。
+    #[test]
+    fn 三十度回した市松の見本は範囲の外が元のままで中は元の色の間の色が出る() {
+        // 入力は 4 画素の升目の市松模様で、明るい (235, 235, 235) と濃い (30, 70, 150)。範囲は (12, 12)〜(28, 28)。
+        // let は変数を作る（説明済み）。配列 [R, G, B, A] を light と dark の名前で持つ。
+        let light = [235, 235, 235, 255];
+        let dark = [30, 70, 150, 255];
+        // 範囲から遠い所は、入力のまま。
+        // assert_eq! は、左と右が等しいか確かめる（説明済み）。golden_pixel は、見本の (x, y) の画素 [R, G, B, A]（説明済み）。
+        assert_eq!(golden_pixel("clone_rotate", 2, 2), light);
+        assert_eq!(golden_pixel("clone_rotate", 31, 31), light);
+        assert_eq!(golden_pixel("clone_rotate", 8, 20), dark);
+        assert_eq!(golden_pixel("clone_rotate", 20, 30), light);
+        // 元の位置が濃い升目の真ん中に落ちる画素は、濃い色のまま。(24, 24) の元は (18.15, 13.65)。
+        assert_eq!(golden_pixel("clone_rotate", 24, 24), dark);
+        // 升目の境目に落ちる画素は、明るい色でも濃い色でもない間の色になる。(20, 20) の元は (12.68, 12.18)、(20, 19) の元は (12.18, 11.32)。
+        // assert_ne! は、等しくないことを確かめる（説明済み）。ここは、明るい色でも濃い色でもないこと。
+        let edge = golden_pixel("clone_rotate", 20, 20);
+        assert_ne!(edge, light);
+        assert_ne!(edge, dark);
+        let between = golden_pixel("clone_rotate", 20, 19);
+        // assert! は、条件が false なら落ちる（説明済み）。&& は「かつ」。between[0] は R、[2] は B。範囲で確かめるのは、双三次で混ぜて丸めるので、ぴったりの値は出ないため。
+        assert!(
+            between[0] >= 60 && between[0] <= 200 && between[2] >= 160 && between[2] <= 200,
+            "{between:?}"
+        );
+    }
+
+    // テストの関数の印（説明済み）。
+    #[test]
+    fn 左右に裏返した見本は範囲の中が元の画素を左右に入れ替えた色で外は元のまま() {
+        // 入力は (x*255/31, y*255/31, 128)。範囲は (18, 6)〜(30, 26)、先は (24, 16)、元は (10, 16)。
+        // 先の x は、元の x = 33 - x に入れ替わる。y は同じ。
+        // assert_eq! は、配列どうしを中身で比べる（説明済み）。画素の位置は整数なので、色はぴったり決まる。
+        assert_eq!(golden_pixel("clone_flip", 20, 10), [106, 82, 128, 255]);
+        assert_eq!(golden_pixel("clone_flip", 18, 6), [123, 49, 128, 255]);
+        assert_eq!(golden_pixel("clone_flip", 29, 25), [32, 205, 128, 255]);
+        // 範囲の外は、入力のまま。
+        assert_eq!(golden_pixel("clone_flip", 17, 10), [139, 82, 128, 255]);
+        assert_eq!(golden_pixel("clone_flip", 30, 10), [246, 82, 128, 255]);
+        assert_eq!(golden_pixel("clone_flip", 24, 26), [197, 213, 128, 255]);
+        assert_eq!(golden_pixel("clone_flip", 24, 5), [197, 41, 128, 255]);
+    }
+
     #[test]
     fn なめらかな輪の見本は輪の中が塗った色で輪の外は元のまま() {
         // 輪は 5 つの点を順に通り、中心 (16, 16) の近くを囲む。#ff8000 は (255, 128, 0)。

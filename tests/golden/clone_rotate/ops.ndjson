@@ -1,0 +1,2 @@
+{"op":"region_add","region":{"id":"r1","polygon":[[12,12],[28,12],[28,28],[12,28]],"feather":1}}
+{"op":"clone","region":"r1","source":[12,12],"dest":[20,20],"rotate":30,"flip":"none"}

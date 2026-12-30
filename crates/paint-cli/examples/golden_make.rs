@@ -27,6 +27,20 @@ fn flat(_x: u32, _y: u32) -> [u8; 4] {
     [40, 90, 160, 255]
 }
 
+// 4 画素の升目の市松模様（明るい灰色と濃い青）。
+// flat と同じ形の関数（位置を受け取って [u8; 4] の色を返す）。
+fn checker(x: u32, y: u32) -> [u8; 4] {
+    // if 条件 { 値 } else { 値 } は、条件で2つの値のどちらかを選ぶ式（; が無いので、選んだ値がそのまま関数の戻り値になる）。x / 4 は、整数どうしの割り算で、小数点以下を捨てる（0〜3 は 0、4〜7 は 1）ので、4 画素ごとの升目の番号になる。
+    // is_multiple_of(2) は、2 の倍数（偶数）なら true。升目の番号の和が偶数なら明るい色、奇数なら濃い色になり、升目が交互に並ぶ。
+    if (x / 4 + y / 4).is_multiple_of(2) {
+        // 明るい灰色。配列の 4 つの値は R・G・B・A。
+        [235, 235, 235, 255]
+    } else {
+        // 濃い青。
+        [30, 70, 150, 255]
+    }
+}
+
 // 横に赤、縦に緑が増えるグラデーション。
 fn gradient(x: u32, y: u32) -> [u8; 4] {
     [
@@ -116,6 +130,15 @@ fn gradient_op(colors: &str, shape: &str, start: &str, end: &str) -> String {
     )
 }
 
+// r1 に、絵の別の場所を写す操作の1行。source と dest は [x,y]、rotate は度、flip は none か horizontal か vertical。
+// gradient_op と同じ形。&str は借りた文字、f64 は小数（度）、-> String は新しく作った文字。
+fn clone_op(source: &str, dest: &str, rotate: f64, flip: &str) -> String {
+    format!(
+        // {{ と }} は { } の文字そのもの、\" は " 1 文字。{source} などは、同じ名前の引数の値を埋める。{rotate} は小数なので、30.0 は 30 と書かれる。
+        "{{\"op\":\"clone\",\"region\":\"r1\",\"source\":{source},\"dest\":{dest},\"rotate\":{rotate},\"flip\":\"{flip}\"}}\n"
+    )
+}
+
 // 全部の見本。gradient の見本は gradient_cases に分けた（関数の長さの上限のため）。
 fn cases() -> Vec<Case> {
     // vec![...] は、値を並べて Vec（長さを変えられる並び）を作るマクロ。
@@ -184,7 +207,36 @@ fn cases() -> Vec<Case> {
     ];
 
     // into_iter() は、Vec の中身を持ち主ごと 1 つずつ取り出す並びにする。chain は、別の並びをつなぐ（gradient_cases() の Vec も、そのまま並びとして渡せる）。collect は、集めて Vec にする（集め先は、戻り値の型 Vec<Case> から決まる）。最後の式なので、; なしで返す。
-    basic.into_iter().chain(gradient_cases()).collect()
+    // chain を続けて書くと、並びが 3 つつながる（basic、gradient の分、clone の分）。
+    basic
+        .into_iter()
+        .chain(gradient_cases())
+        .chain(clone_cases())
+        .collect()
+}
+
+// clone の見本。
+// gradient_cases と同じ形（Case の並びを返す）。
+fn clone_cases() -> Vec<Case> {
+    vec![
+        Case {
+            // 市松模様を、30 度（90 度の倍数でない）回して写す見本。回す中心は dest の (20,20)。元は (12,12) のまわり。
+            name: "clone_rotate",
+            // input: checker は、関数 checker を値として渡す（呼ばない）。
+            input: checker,
+            // 範囲を足す行に、clone の行をつなげて 2 行の ops にする（gradient の見本と同じ）。
+            ops: region(&rect(12.0, 12.0, 28.0, 28.0), 1.0)
+                + &clone_op("[12,12]", "[20,20]", 30.0, "none"),
+        },
+        Case {
+            // 縦横のグラデーションを、左右に裏返して写す見本。元と先の差が整数なので、画素がそのまま入れ替わる（ぼかし 0）。
+            name: "clone_flip",
+            // 位置で色が変わる入力の絵を作る関数 gradient（操作の行を作る gradient_op とは別のもの）。
+            input: gradient,
+            ops: region(&rect(18.0, 6.0, 30.0, 26.0), 0.0)
+                + &clone_op("[10,16]", "[24,16]", 0.0, "horizontal"),
+        },
+    ]
 }
 
 // gradient の見本。
