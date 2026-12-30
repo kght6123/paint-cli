@@ -191,6 +191,10 @@ fn handle(prev: Point, mid: Point, next: Point) -> Point {
     // 2 つの値を組にして、2 つの変数に同時に入れる（region.rs の if の分け方と同じ）。
     let (d_in, d_out) = (libm::sqrt(l_in), libm::sqrt(l_out));
     let scale = 3.0 * d_in * (d_in + d_out);
+    // 折り返した点が端の点と同じになると l_in が 0 で scale も 0 になり、0 ÷ 0 の NaN が出る。向きが決まらないので、制御点は mid のまま（直線のように進む）。
+    if scale == 0.0 {
+        return mid;
+    }
 
     // ( , ) のタプルを、最後の式として返す（x と y の組）。
     (
@@ -216,7 +220,7 @@ fn at([b0, b1, b2, b3]: [Point; 4], t: f64) -> Point {
 #[cfg(test)]
 mod tests {
     // use super::{...} は、1 つ上（このファイルの本体）の名前をまとめて使う（region.rs で説明済み）。
-    use super::{CurveError, MAX_POINTS, MAX_SEGMENTS, closed_curve_points, curve_points};
+    use super::{CurveError, MAX_POINTS, MAX_SEGMENTS, closed_curve_points, curve_points, handle};
     // { } の中の 2 つの名前をまとめて取り込む（説明済み）。MAX_COORD は座標の上限で、上限の点を作るのに使う。Point は点（x, y）の別名。
     use crate::region::{MAX_COORD, Point};
 
@@ -596,5 +600,38 @@ mod tests {
         );
         // assert!(条件) は、条件が false ならテストを止める（説明済み）。&small は配列を借りて渡す。expect の結果の Vec の len() が、MAX_SEGMENTS 以下か。
         assert!(closed_curve_points(&small).expect("通る").len() <= MAX_SEGMENTS);
+    }
+
+    // v より 1 つ小さい f64。2×端 − 隣 が丸められて、端の点と同じになる点を作る。
+    fn below(v: f64) -> f64 {
+        f64::from_bits(v.to_bits() - 1)
+    }
+
+    #[test]
+    fn 制御点が決まらない点は端の点のままで_nan_を出さない() {
+        // 折り返した点が端と同じ（l_in が 0）、同じ点が 3 つ、の例。どれも scale が 0 になり、制御点は mid のまま。
+        let p = (1.0, 0.0);
+        assert_eq!(handle(p, p, (5.0, 5.0)), p);
+        assert_eq!(handle(p, p, p), p);
+        assert_eq!(handle((5.0, 5.0), p, p), p);
+    }
+
+    #[test]
+    fn 折り返した点が端と同じになる点列でも点は全部有限() {
+        // 端の点の 1 つ下の点が隣にあると、折り返した点が端の点に丸められる。向きと軸を変えて並べる。
+        let cases = [
+            vec![(1.0, 0.0), (below(1.0), 0.0), (5.0, 5.0)],
+            vec![(5.0, 5.0), (below(1.0), 0.0), (1.0, 0.0)],
+            vec![(2.0, 3.0), (below(2.0), 3.0), (9.0, -4.0), (30.0, 8.0)],
+            vec![(0.0, 4.0), (0.0, below(4.0)), (7.0, 1.0)],
+        ];
+        for points in cases {
+            let open = curve_points(&points).expect("通る");
+            let closed = closed_curve_points(&points).expect("通る");
+            // 開いた曲線も輪も、全部の点の x と y が有限。
+            for (x, y) in open.into_iter().chain(closed) {
+                assert!(x.is_finite() && y.is_finite(), "{points:?}");
+            }
+        }
     }
 }

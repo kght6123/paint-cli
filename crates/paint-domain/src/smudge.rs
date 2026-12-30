@@ -248,23 +248,22 @@ impl Smudger<'_> {
             .collect()
     }
 
-    // 筆の位置を順にたどって、できあがりの絵（線形・premultiplied）を作る。
-    fn smear(&self, stops: &[Stop]) -> Vec<Px> {
+    // 筆の位置を順にたどって、できあがりの絵（線形・premultiplied）を作る。位置は 1 つずつ受け取り、溜めない（線が長くても使うメモリは一定）。最初の 1 つで拾い、残りを順に進める。空なら拾わず、元の絵のまま。
+    fn smear(&self, mut stops: impl Iterator<Item = Stop>) -> Vec<Px> {
         let (width, height) = self.source.size();
         // 画像の全画素 (x, y) を、上の行から左から右の順に並べ（flat_map と move は、stroke.rs で説明済み。範囲は i64）、at で色を引いて Vec に集める。: Vec<Px> は、変数の型を書く書き方で、collect の先を決める。できあがりの絵の始まりは、操作の前の絵。
         let mut result: Vec<Px> = (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
             .map(|(x, y)| self.source.at(x, y))
             .collect();
-        // first() は、並びの最初の要素（Option。空なら None）。map は、Some のときだけ中身を変える。first は借りた Stop なので、first.0 が筆の位置。unwrap_or_default は、None のとき型の既定値（空の Vec）にする（ops_json.rs で説明済み）。
+        // 最初の 1 つだけ取り出して拾う。空なら拾わず、運ぶ色は空のまま（元の絵のまま）。
         let mut carried = stops
-            .first()
+            .next()
             .map(|first| self.pickup(first.0))
             .unwrap_or_default();
-        // skip(1) は、最初の 1 つを飛ばす（log_json.rs で説明済み）。最初の位置は、pickup で使い済み。iter() は借りるので、at と distance は借りた値（&）。
-        for (at, distance) in stops.iter().skip(1) {
-            // &mut は、書き換える形で貸す。&mut Vec<Px> は、&mut [Px] として渡せる。* で、借りた値の中身を取り出す。
-            self.advance(&mut carried, &mut result, *at, *distance);
+        // 残りを順に進める（最初の位置は取り出し済み）。
+        for (at, distance) in stops {
+            self.advance(&mut carried, &mut result, at, distance);
         }
         result
     }
@@ -321,13 +320,31 @@ fn brush_positions(curve: &[Point]) -> impl Iterator<Item = Stop> + '_ {
         .flatten()
 }
 
-// 計算の量（筆の位置の数 × 筆の四角の画素数）が上限を超えるなら断る。上限を超えたところで数えるのをやめる。
+// 計算の量（筆の位置の数 × 筆の四角の画素数）が上限を超えるなら断る。
 // Result<(), SmudgeError> の () は、中身の無い値（説明済み）。通れば Ok(())、断るなら Err。
 fn check_work(curve: &[Point], width: f64) -> Result<(), SmudgeError> {
+    check_work_with(curve, width, MAX_WORK)
+}
+
+// 上限 max_work を引数に取る check_work の本体（テストが小さな上限で境目を確かめるため）。
+// 先に、数えずに足し算だけで断る。筆の位置の数は、必ず 1 + 「区間ごとの max(|Δfloor x|, |Δfloor y|) の合計」以上。合計が limit 以上なら 1 + 合計 > limit なので、確実に断れる（1e8 px の線でも、位置を作らずに済む）。通ったものは、今までどおり limit + 1 個まで数える。
+fn check_work_with(curve: &[Point], width: f64, max_work: usize) -> Result<(), SmudgeError> {
     // Brush::side_of は、型に付いた関数を道（::）で呼ぶ形（説明済み）。筆の四角の 1 辺の画素数。
     let side = Brush::side_of(width);
     // usize の割り算（切り捨て）。許される筆の位置の数。
-    let limit = MAX_WORK / (side * side);
+    let limit = max_work / (side * side);
+    // 画素の番号は brush_positions と同じ as i64 で切り下げる。差は i128 で引き、合計は saturating_add で足す（あふれない）。
+    let floor = |point: Point| (point.0.floor() as i64, point.1.floor() as i64);
+    let total = curve.windows(2).fold(0u128, |sum, pair| {
+        let (a, b) = (floor(pair[0]), floor(pair[1]));
+        let steps = (i128::from(b.0) - i128::from(a.0))
+            .unsigned_abs()
+            .max((i128::from(b.1) - i128::from(a.1)).unsigned_abs());
+        sum.saturating_add(steps)
+    });
+    if total >= limit as u128 {
+        return Err(SmudgeError::TooHeavy);
+    }
     // take(n) は先頭の n 個だけ取り、count() は個数を数える（説明済み）。limit + 1 個で止めるので、超えたかどうかだけ分かる。
     if brush_positions(curve).take(limit + 1).count() > limit {
         // return Err(..) は、ここで関数を抜けて失敗を返す（説明済み）。
@@ -493,10 +510,8 @@ pub fn smudge_image(
         strength: strength as f32,
         width,
     };
-    // &curve は、Vec<Point> を借りて、&[Point] として渡す。collect の先は、変数の型 Vec<Stop> から決まる。
-    let stops: Vec<Stop> = brush_positions(&curve).collect();
-    // smear の結果（Vec<Px>）を、その場で借りて encode に渡す。内側から順に動く。
-    let bytes = smudger.encode(&smudger.smear(&stops));
+    // 筆の位置は Vec に集めず、並びのまま smear に渡す（長い線でもメモリが増えない）。smear の結果（Vec<Px>）を、その場で借りて encode に渡す。内側から順に動く。
+    let bytes = smudger.encode(&smudger.smear(brush_positions(&curve)));
 
     // 最後の式が戻り値。Image::new は Result を返すので、map_err で SmudgeError の形に包む（Err のときだけ変わる）。
     Image::new(image.width(), image.height(), bytes).map_err(SmudgeError::Image)
@@ -508,9 +523,13 @@ pub fn smudge_image(
 mod tests {
     // use super::{..} は、1 つ上（このファイルの本体）の名前をまとめて使う（region.rs で説明済み）。
     // smudge_reach は、画像を作らずに四角（bbox）だけを返す関数。テストで使うので足した。
-    use super::{SmudgeError, smudge_image, smudge_reach};
+    use super::{
+        MAX_WORK, SmudgeError, brush_positions, check_work, check_work_with, smudge_image,
+        smudge_reach,
+    };
     use crate::curve::CurveError;
     use crate::image::Image;
+    use crate::region::Point;
 
     // const は、テストの中でも書ける。[u8; 4] は、4 バイトの配列（R・G・B・A）。BLUE も同じ形。
     const RED: [u8; 4] = [200, 30, 30, 255];
@@ -823,5 +842,118 @@ mod tests {
             smudge_reach(&[(0.0, 5.0), (5000.0, 5.0)], 500.0, 0.5, (10, 10)),
             Err(SmudgeError::TooHeavy)
         );
+    }
+
+    // 線形合同法の乱数（種を固定するので、毎回同じ折れ線ができる）。state を進めて、上の 31 ビットを返す。
+    fn draw(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state >> 33
+    }
+
+    // base の近くの座標。整数ちょうど、その 1 つ隣（f64 で 1 つ上か下）、小数のどれか。
+    fn near(state: &mut u64, base: f64) -> f64 {
+        let whole = base + (draw(state) % 31) as f64 - 15.0;
+        match draw(state) % 4 {
+            0 => whole,
+            1 => whole + (draw(state) % 1000) as f64 / 1000.0,
+            2 => f64::from_bits(whole.to_bits() + 1),
+            _ => f64::from_bits(whole.to_bits().saturating_sub(1)),
+        }
+    }
+
+    #[test]
+    fn 筆の位置の数は区間ごとの画素の移動の合計より多い() {
+        let mut state = 12345;
+        // 軸ごとの基準。負の座標と、±1e9 のすぐ近くを含む。点どうしは近く置くので、区間は短い。
+        let bases = [0.0, -37.0, 123_456_789.0, 1e9 - 15.0, -1e9 + 15.0];
+        for _ in 0..5000 {
+            let (base_x, base_y) = (
+                bases[draw(&mut state) as usize % 5],
+                bases[draw(&mut state) as usize % 5],
+            );
+            let count = 2 + draw(&mut state) % 13;
+            let line: Vec<Point> = (0..count)
+                .map(|_| (near(&mut state, base_x), near(&mut state, base_y)))
+                .collect();
+            // 区間ごとに、画素の番号（切り下げ）の移動の大きい方を足す。check_work の見積もりと同じ式を、別に書いたもの。
+            let moves: i64 = line
+                .windows(2)
+                .map(|pair| {
+                    let fl = |v: f64| v.floor() as i64;
+                    (fl(pair[1].0) - fl(pair[0].0))
+                        .abs()
+                        .max((fl(pair[1].1) - fl(pair[0].1)).abs())
+                })
+                .sum();
+
+            assert!(brush_positions(&line).count() as i64 > moves, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn 上限ちょうどの移動は断り_1つ少なければ通る() {
+        // 太さ 1 の四角は 3×3 画素。上限 90 なら、筆の位置は 10 個まで。
+        let (width, max_work) = (1.0, 90);
+        // 移動の合計 9 なら位置は 10 個で通り、10 なら 11 個以上になるので断る。
+        assert_eq!(
+            check_work_with(&[(0.0, 0.0), (9.0, 0.0)], width, max_work),
+            Ok(())
+        );
+        assert_eq!(
+            check_work_with(&[(0.0, 0.0), (10.0, 0.0)], width, max_work),
+            Err(SmudgeError::TooHeavy)
+        );
+        // 縦も、区間をまたぐ合計も同じ。
+        let bent = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0)];
+        assert_eq!(
+            check_work_with(&bent, width, max_work),
+            Err(SmudgeError::TooHeavy)
+        );
+        // 本物の上限でも、合計が limit なら数えずに断る（1e9 の線も、位置を作らない）。
+        let limit = (MAX_WORK / 9) as f64;
+        assert_eq!(
+            check_work(&[(0.0, 0.0), (limit, 0.0)], width),
+            Err(SmudgeError::TooHeavy)
+        );
+        assert_eq!(
+            check_work(&[(0.0, 0.0), (1e9, 0.0)], width),
+            Err(SmudgeError::TooHeavy)
+        );
+    }
+
+    #[test]
+    fn 合計が上限に届かなくても位置を数えて上限を超えたら断る() {
+        // 太さ 1、上限 18 なら位置は 2 個まで。x が 1 に変わる所と y が 1 に変わる所がずれるので、位置は 3 個になる。合計は 1 で、足し算だけでは断れない。
+        let line = [(0.9, 0.0), (1.1, 1.8)];
+        assert!(brush_positions(&line).count() > 2);
+        assert_eq!(check_work_with(&line, 1.0, 18), Err(SmudgeError::TooHeavy));
+    }
+
+    #[test]
+    fn 長さ_1e9_の線は太さ1でも位置を作らずに断る() {
+        let image = patterned(10, 10);
+        let line = [(0.0, 0.0), (1e9, 0.0)];
+        assert_eq!(
+            smudge_reach(&line, 1.0, 0.5, (10, 10)),
+            Err(SmudgeError::TooHeavy)
+        );
+        assert_eq!(
+            smudge_image(&image, &line, 1.0, 0.5),
+            Err(SmudgeError::TooHeavy)
+        );
+    }
+
+    #[test]
+    fn 折り返した点が端と同じになる線でも絵は透明に欠けない() {
+        // 1 つ下の f64。2×端 − 隣 が端と同じ点に丸められ、曲線の制御点が NaN になっていた入力。
+        let below = f64::from_bits(1.0f64.to_bits() - 1);
+        let line = [(1.0, 0.0), (below, 0.0), (5.0, 5.0)];
+        // 全部不透明の絵。透明度は、どの画素でも 255 のまま。
+        let image = split(20, 20, 10, RED, BLUE);
+        let out = smudge_image(&image, &line, 5.0, 0.8).expect("できる");
+
+        assert!(out.pixels().chunks(4).all(|px| px[3] == 255));
     }
 }
