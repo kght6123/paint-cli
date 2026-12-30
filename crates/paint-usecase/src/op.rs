@@ -1,6 +1,7 @@
 // この部品は、操作を 1 つ受け取って、単独のコマンドと同じユースケースを呼ぶ。apply だけの別の計算は作らない。
 // use は他のモジュールの名前を使えるようにする。crate:: は、このクレートの一番上からの場所。
 use crate::checkpoint::{CheckpointRequest, checkpoint, planned};
+use crate::clone::{CloneRequest, clone_region};
 use crate::error::Error;
 use crate::export::verified_image;
 use crate::fill::{Fill, fill};
@@ -12,6 +13,7 @@ use crate::rollback::{RollbackRequest, rollback};
 use crate::store::{ImageRef, ProjectReader, Store};
 // Stroke は頼み方の型、stroke はその関数（fill と同じ組）。
 use crate::stroke::{Stroke, stroke};
+use paint_domain::clone::Flip;
 use paint_domain::fill::Rgba;
 // Shape は、gradient の色の位置の決め方。
 use paint_domain::gradient::Shape;
@@ -26,6 +28,14 @@ pub enum Op {
     Checkpoint {
         id: Option<String>,
         name: Option<String>,
+    },
+    // rotate と flip は apply の入力では省ける（省くと 0 と none）。ログの行には常に書く。
+    Clone {
+        dest: Point,
+        flip: Flip,
+        region: String,
+        rotate: f64,
+        source: Point,
     },
     Fill {
         color: Rgba,
@@ -77,6 +87,7 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Checkpoint { .. } => "checkpoint",
+            Self::Clone { .. } => "clone",
             Self::Fill { .. } => "fill",
             // 新しい形の腕。{ .. } は中のフィールドを見ない（説明済み）。
             Self::Gradient { .. } => "gradient",
@@ -103,6 +114,13 @@ pub fn run_op(
     match op {
         // as_deref は Option<String> を Option<&str> にする（中身を借りるだけ）。clone は持ち主のある複製。
         Op::Checkpoint { id, name } => run_checkpoint(store, id.as_deref(), name.clone()),
+        Op::Clone {
+            dest,
+            flip,
+            region,
+            rotate,
+            source,
+        } => run_clone(store, region, (*source, *dest), *rotate, *flip),
         // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_fill に分けた（gradient と同じ形）。*color は、借りている値（&Rgba）の中身を取り出す。
         Op::Fill { color, region } => run_fill(store, *color, region),
         // Gradient も、頼み方を作って呼ぶ部分は run_gradient に分ける。取り出した値は、match が借りているので参照。
@@ -210,6 +228,26 @@ fn run_stroke(
 
     // fill と同じ。stroke(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
     Ok((stroke(store, &request)?.preview.bbox, None))
+}
+
+// clone の頼み方を作って実行する。版の確かめは apply の入口で済ませるので、expected_revision は None。points は (source, dest)。
+fn run_clone(
+    store: &mut (impl Store + ProjectReader),
+    region: &str,
+    points: (Point, Point),
+    rotate: f64,
+    flip: Flip,
+) -> Result<(Bounds, Option<String>), Error> {
+    let request = CloneRequest {
+        dest: points.1,
+        expected_revision: None,
+        flip,
+        region: region.to_string(),
+        rotate,
+        source: points.0,
+    };
+
+    Ok((clone_region(store, &request)?.preview.bbox, None))
 }
 
 // gradient の頼み方を作って実行する。版の確かめは apply の入口で済ませるので、expected_revision は None。
@@ -360,6 +398,7 @@ pub(crate) fn load_image(
 pub(crate) mod tests {
     use super::{Op, run_op};
     use crate::checkpoint::{CheckpointRequest, checkpoint};
+    use crate::clone::{CloneRequest, clone_region};
     use crate::error::Error;
     use crate::fill::{Fill, fill};
     // テストでも、gradient の頼み方の型と関数を使う。
@@ -371,6 +410,7 @@ pub(crate) mod tests {
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     // テストで、コマンドと同じ頼み方を直接作って比べる。
     use crate::stroke::{Stroke, stroke};
+    use paint_domain::clone::Flip;
     // テストで Shape::Radial を使う。
     use paint_domain::gradient::Shape;
     use paint_domain::hash::blake3_hex;
@@ -495,6 +535,17 @@ pub(crate) mod tests {
             region: "r1".to_string(),
             shape: Shape::Radial,
             start: (0.5, 1.5),
+        }
+    }
+
+    // 範囲 r1 の窓へ、(3, 1) の点を (2, 1) の点に重ねて、左右に裏返してから時計回りに 90 度回して写す clone（範囲 r1 を先に足しておく）。
+    pub(crate) fn clone_op() -> Op {
+        Op::Clone {
+            dest: (2.0, 1.0),
+            flip: Flip::Horizontal,
+            region: "r1".to_string(),
+            rotate: 90.0,
+            source: (3.0, 1.0),
         }
     }
 
@@ -696,6 +747,30 @@ pub(crate) mod tests {
         assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 4, 3));
         // 名前は、ログや apply の結果に出る。
         assert_eq!(gradient_op().name(), "gradient");
+    }
+
+    #[test]
+    fn clone_の操作は_コマンドと同じ結果になり名前は_clone() {
+        let mut by_op = stored();
+        let mut by_command = stored();
+        let request = CloneRequest {
+            dest: (2.0, 1.0),
+            expected_revision: None,
+            flip: Flip::Horizontal,
+            region: "r1".to_string(),
+            rotate: 90.0,
+            source: (3.0, 1.0),
+        };
+
+        run_op(&mut by_op, &region_op(Some("r1"))).expect("実行できる");
+        let (bbox, id) = run_op(&mut by_op, &clone_op()).expect("実行できる");
+        run_op(&mut by_command, &region_op(Some("r1"))).expect("実行できる");
+        clone_region(&mut by_command, &request).expect("写せる");
+
+        assert_eq!(by_op, by_command);
+        assert_eq!(id, None);
+        assert_eq!((bbox.width, bbox.height), (4, 3));
+        assert_eq!(clone_op().name(), "clone");
     }
 
     #[test]

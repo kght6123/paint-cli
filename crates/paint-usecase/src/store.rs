@@ -1,4 +1,5 @@
 use crate::error::Error;
+use paint_domain::clone::Flip;
 use paint_domain::fill::Rgba;
 // Shape は、gradient の色の位置の決め方（Linear か Radial の列挙）。ログに残す。use は他のファイルの名前を使えるようにする（説明済み）。
 use paint_domain::gradient::Shape;
@@ -37,6 +38,16 @@ pub enum LogLine {
         image: ImageRef,
         region: String,
         seq: u64,
+    },
+    // clone の操作。範囲 region に、source の点が dest の点に重なるように写して、できた画像が image。rotate（度）と flip は常に書く。あとで apply がリプレイできる形。
+    Clone {
+        dest: Point,
+        flip: Flip,
+        image: ImageRef,
+        region: String,
+        rotate: f64,
+        seq: u64,
+        source: Point,
     },
     // gradient の操作。範囲 region を、colors を start から end まで並べた色で塗って、できた画像が image。shape は色の位置の決め方（常に書く）。あとで apply がリプレイできる形。
     // Gradient { ... } は enum の 1 つの形で、名前つきの値を持つ（Fill と同じ）。足したら、LogLine を match する所に腕を足さないとコンパイルできない。

@@ -1,6 +1,7 @@
 // 保存する JSON の形を決める。ここだけが、ファイルの中の名前（"seq" など）を知っている。
 // project.json を読むとき、壊れていれば paint の Error にして返す。
 // Point は (f64, f64) の別名（座標の組）。paint-usecase が paint-domain から再公開したものを使う。
+use paint_usecase::clone::flip_name;
 use paint_usecase::error::Error;
 use paint_usecase::store::{
     Checkpoint, FORMAT_VERSION, ImageRef, LogLine, Project, Region, checkpoint_number,
@@ -11,7 +12,7 @@ use paint_usecase::store::{
 // shape_name は、Shape を "linear" か "radial" の文字にする関数。paint_usecase::gradient は、usecase の gradient.rs のファイル。
 use paint_usecase::gradient::shape_name;
 // Shape は、色の並べ方の型（paint-usecase が paint-domain から再公開したもの。これも infra は domain に直接つながらない）。{ } の中に並べて、まとめて使えるようにする。
-use paint_usecase::{MAX_FEATHER, Place, Point, Rgba, Shape, format_color};
+use paint_usecase::{Flip, MAX_FEATHER, Place, Point, Rgba, Shape, format_color};
 // BTreeSet は、重ならない値の集まり（標準ライブラリ）。
 use std::collections::BTreeSet;
 // Value は、JSON の値を表す型。json! は、JSON を書いたとおりに作るマクロ。
@@ -48,7 +49,8 @@ pub fn log_line_json(line: &LogLine) -> Value {
         // 画像を塗る行は、paint_log_json に分けた（match を短く保つため）。
         // { .. } は、中のフィールドを見ない書き方（説明済み）。| は「どれか1つに当てはまれば」で、いくつかの形を1つの腕にまとめる。
         // line は、すでに借りている &LogLine なので、そのまま渡せる。
-        LogLine::Fill { .. }
+        LogLine::Clone { .. }
+        | LogLine::Fill { .. }
         | LogLine::Gradient { .. }
         | LogLine::PatchExternal { .. }
         | LogLine::PatchSelf { .. }
@@ -61,6 +63,16 @@ pub fn log_line_json(line: &LogLine) -> Value {
 fn paint_log_json(line: &LogLine) -> Value {
     // 上の log_line_json と同じ match。これは、画像を塗る形ごとに JSON を作る。
     match line {
+        // clone の行も別の関数に分ける。組と数と向きは * で値を取り出す。
+        LogLine::Clone {
+            dest,
+            flip,
+            image,
+            region,
+            rotate,
+            seq,
+            source,
+        } => clone_log_json(*dest, *flip, image, region, *rotate, *seq, *source),
         // Fill { 名前, ... } のように、名前つきの値を取り出す。名前は、そのまま変数になる（Header も同じ）。
         // fill の行も別の関数（fill_log_json）に分ける。color は借りた値（&[u8; 4]）なので、* で値を取り出して渡す。
         LogLine::Fill {
@@ -560,6 +572,29 @@ fn stroke_log_json(
     })
 }
 
+// clone の行。source と dest は [x, y]、rotate は度、flip は none・horizontal・vertical（rotate と flip は常に書く）。
+fn clone_log_json(
+    dest: Point,
+    flip: Flip,
+    image: &ImageRef,
+    region: &str,
+    rotate: f64,
+    seq: u64,
+    source: Point,
+) -> Value {
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "clone",
+        "region": region,
+        "source": [source.0, source.1],
+        "dest": [dest.0, dest.1],
+        "rotate": rotate,
+        "flip": flip_name(flip),
+        "image": image_json(image),
+    })
+}
+
 // gradient の行。colors は小文字 8 桁の色の配列、start と end は [x, y]、shape は linear か radial。
 // 引数が多いので、1 行に 1 つずつ並べる（cargo fmt がそう整える）。
 fn gradient_log_json(
@@ -703,7 +738,7 @@ mod tests {
     // テストでも Region を使う。
     use paint_usecase::store::{Checkpoint, ImageRef, LogLine, Project, Region};
     // Place と Shape を { } でまとめて取り込む（Shape は gradient のテストで使う）。
-    use paint_usecase::{Place, Shape};
+    use paint_usecase::{Flip, Place, Shape};
     use serde_json::json;
 
     fn image() -> ImageRef {
@@ -1031,6 +1066,31 @@ mod tests {
     }
 
     // #[test] は、テストの関数の印。関数の名前は日本語で書く（決まり）。
+    #[test]
+    fn clone_の行は範囲と元と先と回転と反転と結果の画像と通し番号を持つ() {
+        let line = LogLine::Clone {
+            dest: (7.0, 3.25),
+            flip: Flip::Horizontal,
+            image: image(),
+            region: "r2".to_string(),
+            rotate: 0.0,
+            seq: 6,
+            source: (0.5, -2.0),
+        };
+
+        let value = log_line_json(&line);
+
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 6, "op": "clone", "region": "r2",
+                "source": [0.5, -2.0], "dest": [7.0, 3.25],
+                "rotate": 0.0, "flip": "horizontal",
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
     #[test]
     fn gradient_の行は範囲と小文字8桁の色の並びと形と始まりと終わりと結果の画像と通し番号を持つ() {
         // LogLine::Gradient { ... } は、列挙の形を値にする。vec![ ... ] は Vec を作る。[255, 0, 171, 128] は Rgba（4 つの数）。

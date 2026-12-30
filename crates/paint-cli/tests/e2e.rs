@@ -980,6 +980,131 @@ const APPLY_OPS: &str = r##"{"op":"region_add","region":{"id":"r1","polygon":[[0
 {"op":"region_add","region":{"polygon":[[0,0],[2,0],[2,2]],"feather":0}}
 "##;
 
+// clone の引数（--region r1 --source 12,9 --dest 10,8）。init_opaque_with_region（40×30、範囲 r1 は x 10〜20・y 8〜16）が前提。コピー元 = コピー先 + (2, 1)。
+const CLONE_SHIFT: [&str; 7] = [
+    "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8",
+];
+
+// clone の引数の誤り。(引数, 期待する error.kind)。init_opaque_with_region の画像と範囲 r1 が前提。
+const BAD_CLONE_ARGS: [(&[&str], &str); 19] = [
+    // clap が引数として断る（usage、終了コード 2）。--region が無い。
+    (&["clone", "--source", "12,9", "--dest", "10,8"], "usage"),
+    (&["clone", "--region", "r1", "--dest", "10,8"], "usage"),
+    (&["clone", "--region", "r1", "--source", "12,9"], "usage"),
+    // --source が x,y の形でない。
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12", "--dest", "10,8",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "a,b",
+        ],
+        "usage",
+    ),
+    // --rotate が数でない。
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8", "--rotate", "ninety",
+        ],
+        "usage",
+    ),
+    // --flip が知らない名前（none も付けられない）。
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8", "--flip", "both",
+        ],
+        "usage",
+    ),
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8", "--flip", "none",
+        ],
+        "usage",
+    ),
+    // 知らない引数。
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8", "--offset", "2,1",
+        ],
+        "usage",
+    ),
+    // ここから、読めたあとにユースケースが断る誤り（invalid_input、終了コード 2）。--rotate が -360〜360 の外。
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8", "--rotate", "360.5",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8", "--rotate", "-361",
+        ],
+        "invalid_input",
+    ),
+    // 有限でない。
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8", "--rotate", "NaN",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,8", "--rotate", "inf",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "clone", "--region", "r1", "--source", "inf,9", "--dest", "10,8",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,9", "--dest", "10,NaN",
+        ],
+        "invalid_input",
+    ),
+    // 範囲を元の側に移した四角が、画像に全く重ならない。
+    (
+        &[
+            "clone", "--region", "r1", "--source", "1012,9", "--dest", "10,8",
+        ],
+        "invalid_input",
+    ),
+    (
+        &[
+            "clone", "--region", "r1", "--source", "12,-1009", "--dest", "10,8",
+        ],
+        "invalid_input",
+    ),
+    // 無い範囲は 3、版の違いは 4。
+    (
+        &[
+            "clone", "--region", "r9", "--source", "12,9", "--dest", "10,8",
+        ],
+        "not_found",
+    ),
+    (
+        &[
+            "clone",
+            "--region",
+            "r1",
+            "--source",
+            "12,9",
+            "--dest",
+            "10,8",
+            "--expected-revision",
+            "9",
+        ],
+        "conflict",
+    ),
+];
+
 // テスト用の空の一時フォルダ。paint はこのフォルダを「いまのフォルダ」として動かす。Drop で片付ける（paint-infra の test_dir.rs と同じ形）。
 struct Workdir {
     path: PathBuf,
@@ -7550,5 +7675,590 @@ fn 知らない_op_に変えた_gradient_のログの行は終了コード2で�
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(error_json(&output)["error"]["line"], 4);
     // 失敗したら何も残さない（.paint ができない）。exists() は、ファイルやフォルダがあるか。
+    assert!(!empty.file(".paint").exists());
+}
+
+// ここから clone の E2E。
+
+// 40×30 の画像に、範囲 r1（x 10〜20・y 8〜16）と、正方形の範囲 r2（x 10〜18・y 8〜16。中心は (14, 12)）を足す。戻り値は、init したときの画素。
+fn init_with_clone_regions(dir: &Workdir, feather: &str) -> Vec<u8> {
+    let before = init_opaque_with_region(dir, feather);
+    ran(
+        dir,
+        &[
+            "region",
+            "add",
+            "--polygon",
+            "10,8 18,8 18,16 10,16",
+            "--feather",
+            feather,
+        ],
+    );
+    before
+}
+
+// 窓の中の画素 (x, y) が、元の絵の (from_x, from_y) の画素と同じかを、全部の画素で確かめる。窓の外は、元のまま。
+fn assert_window_copied(
+    before: &[u8],
+    after: &[u8],
+    window: (u32, u32, u32, u32),
+    from: impl Fn(u32, u32) -> (u32, u32),
+) {
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside = (window.0..window.2).contains(&x) && (window.1..window.3).contains(&y);
+            let (from_x, from_y) = if inside { from(x, y) } else { (x, y) };
+
+            assert_eq!(
+                pixel_at(after, 40, x, y),
+                pixel_at(before, 40, from_x, from_y),
+                "({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+// 成功すると、標準出力に JSON を 1 行だけ出す。fill と同じ項目に、元・先・回転・反転を足す。rotate と flip を省くと、0 と none。
+fn clone_は範囲を写して_json_を1行だけ出す() {
+    let dir = Workdir::new("clone_ok");
+    init_opaque_with_region(&dir, "0");
+
+    let output = dir.paint(&CLONE_SHIFT);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "clone");
+    assert_eq!(line["dry_run"], false);
+    assert_eq!(line["region_id"], "r1");
+    assert_eq!(line["source"], serde_json::json!([12.0, 9.0]));
+    assert_eq!(line["dest"], serde_json::json!([10.0, 8.0]));
+    assert_eq!(line["rotate"], 0.0);
+    assert_eq!(line["flip"], "none");
+    assert_eq!(line["project_revision"], 3);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
+    );
+    assert_eq!(line["tiles"], 1);
+    assert_eq!(line["blob"].as_str().map(str::len), Some(64));
+}
+
+#[test]
+// 新しい画像は新しい blob に書かれ、元の blob は残る。ログの op の行は type・seq・image に加えて、rotate と flip を常に書く。範囲は変わらない。
+fn clone_は新しい_blob_とログと_project_json_を書く() {
+    let dir = Workdir::new("clone_files");
+    init_opaque_with_region(&dir, "0");
+    let before = dir.read_json(".paint/project.json");
+    let blobs_before = blob_names(&dir);
+
+    let output = dir.paint(&[
+        "clone", "--region", "r1", "--source", "12.5,9", "--dest", "10,8", "--rotate", "-30",
+        "--flip", "vertical",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let blob = blob_name(&output);
+    let project = dir.read_json(".paint/project.json");
+    assert_eq!(project["image"]["blob"], blob.as_str());
+    assert_eq!(project["project_revision"], 3);
+    assert_eq!(project["regions"], before["regions"]);
+    assert_eq!(blob_names(&dir).len(), blobs_before.len() + 1);
+    assert!(blob_names(&dir).contains(&blob));
+    let logged = log_lines(&dir).pop().expect("行がある");
+    assert_eq!(
+        logged,
+        serde_json::json!({
+            "type": "op", "seq": 3, "op": "clone", "region": "r1",
+            "source": [12.5, 9.0], "dest": [10.0, 8.0],
+            "rotate": -30.0, "flip": "vertical",
+            "image": {"blob": blob, "width": 40, "height": 30}
+        })
+    );
+}
+
+#[test]
+// 回転も反転もなく、source と dest の差が整数なら、patch --from self と同じ絵になる（blob の名前まで同じ）。ぼかしの有無で試す。
+fn clone_は回転も反転もなく差が整数なら_patch_self_と同じ絵になる() {
+    for feather in ["0", "1.5"] {
+        let by_clone = Workdir::new("clone_same_a");
+        let by_patch = Workdir::new("clone_same_b");
+        init_opaque_with_region(&by_clone, feather);
+        init_opaque_with_region(&by_patch, feather);
+
+        let cloned = ran(&by_clone, &CLONE_SHIFT);
+        let patched = ran(
+            &by_patch,
+            &[
+                "patch", "--region", "r1", "--from", "self", "--offset", "2,1",
+            ],
+        );
+
+        assert_eq!(cloned["blob"], patched["blob"], "{feather}");
+        assert_eq!(cloned["bbox"], patched["bbox"], "{feather}");
+        assert_eq!(exported_pixels(&by_clone), exported_pixels(&by_patch));
+    }
+}
+
+#[test]
+// 窓の中心 (14, 12) のまわりに 90 度回すと、窓の画素 (x, y) には、元の (y + 2, 25 - x) の画素が入る。
+fn clone_は時計回りに_90_度回して写す() {
+    let dir = Workdir::new("clone_rotate_90");
+    let before = init_with_clone_regions(&dir, "0");
+
+    ran(
+        &dir,
+        &[
+            "clone", "--region", "r2", "--source", "14,12", "--dest", "14,12", "--rotate", "90",
+        ],
+    );
+
+    let after = exported_pixels(&dir);
+    assert_window_copied(&before, &after, (10, 8, 18, 16), |x, y| (y + 2, 25 - x));
+}
+
+#[test]
+// 90 度を 4 回で、元の画素に戻る（1 回では変わる）。
+fn clone_は_90_度を4回で元に戻る() {
+    let dir = Workdir::new("clone_rotate_four");
+    let before = init_with_clone_regions(&dir, "0");
+    let rotate = [
+        "clone", "--region", "r2", "--source", "14,12", "--dest", "14,12", "--rotate", "90",
+    ];
+
+    ran(&dir, &rotate);
+    assert_ne!(exported_pixels(&dir), before);
+    for _ in 0..3 {
+        ran(&dir, &rotate);
+    }
+
+    assert_eq!(exported_pixels(&dir), before);
+}
+
+#[test]
+// 左右の反転は、窓の画素 (x, y) に、元の (29 - x, y) の画素を入れる。上下の反転は (x, 23 - y)（中心は (15, 12)）。
+fn clone_は左右と上下に裏返して写す() {
+    let horizontal = Workdir::new("clone_flip_h");
+    let vertical = Workdir::new("clone_flip_v");
+    let before = init_opaque_with_region(&horizontal, "0");
+    init_opaque_with_region(&vertical, "0");
+
+    for (dir, flip) in [(&horizontal, "horizontal"), (&vertical, "vertical")] {
+        ran(
+            dir,
+            &[
+                "clone", "--region", "r1", "--source", "15,12", "--dest", "15,12", "--flip", flip,
+            ],
+        );
+    }
+
+    let window = (10, 8, 20, 16);
+    assert_window_copied(&before, &exported_pixels(&horizontal), window, |x, y| {
+        (29 - x, y)
+    });
+    assert_window_copied(&before, &exported_pixels(&vertical), window, |x, y| {
+        (x, 23 - y)
+    });
+}
+
+#[test]
+// 同じ向きの反転を 2 回で、元の画素に戻る（1 回では変わる）。
+fn clone_は同じ向きの反転を2回で元に戻る() {
+    for flip in ["horizontal", "vertical"] {
+        let dir = Workdir::new("clone_flip_twice");
+        let before = init_opaque_with_region(&dir, "0");
+        let args = [
+            "clone", "--region", "r1", "--source", "15,12", "--dest", "15,12", "--flip", flip,
+        ];
+
+        ran(&dir, &args);
+        assert_ne!(exported_pixels(&dir), before, "{flip}");
+        ran(&dir, &args);
+
+        assert_eq!(exported_pixels(&dir), before, "{flip}");
+    }
+}
+
+#[test]
+// 中途半端な回転と小数の位置（補間を使う写し方）でも、範囲とぼかしの外の画素は 1 バイトも変わらない。bbox の中は変わる。
+fn clone_の範囲の外は変わらない() {
+    let dir = Workdir::new("clone_outside");
+    let before = init_opaque_with_region(&dir, "1");
+
+    let line = ran(
+        &dir,
+        &[
+            "clone",
+            "--region",
+            "r1",
+            "--source",
+            "20.3,15.7",
+            "--dest",
+            "14.5,12",
+            "--rotate",
+            "37",
+            "--flip",
+            "horizontal",
+        ],
+    );
+
+    let after = exported_pixels(&dir);
+    let bbox = &line["bbox"];
+    let (left, top) = (
+        bbox["x"].as_u64().unwrap_or(0),
+        bbox["y"].as_u64().unwrap_or(0),
+    );
+    let (right, bottom) = (
+        left + bbox["w"].as_u64().unwrap_or(0),
+        top + bbox["h"].as_u64().unwrap_or(0),
+    );
+    let mut changed = 0;
+    for y in 0..30_u32 {
+        for x in 0..40_u32 {
+            let inside =
+                (left..right).contains(&u64::from(x)) && (top..bottom).contains(&u64::from(y));
+            if inside {
+                changed += usize::from(pixel_at(&after, 40, x, y) != pixel_at(&before, 40, x, y));
+            } else {
+                assert_eq!(
+                    pixel_at(&after, 40, x, y),
+                    pixel_at(&before, 40, x, y),
+                    "({x}, {y})"
+                );
+            }
+        }
+    }
+    assert!(changed > 0);
+}
+
+#[test]
+// 元の位置が画像の外の画素は塗らない。窓の一部だけが画像に重なる写し方は、重なる所だけ写す（全く重ならないと 2）。
+fn clone_は元が画像の外の画素を塗らない() {
+    let dir = Workdir::new("clone_partial");
+    let before = init_opaque_with_region(&dir, "0");
+
+    ran(
+        &dir,
+        &[
+            "clone", "--region", "r1", "--source", "35,8", "--dest", "10,8",
+        ],
+    );
+
+    let after = exported_pixels(&dir);
+    // コピー元 = コピー先 + 25。x が 15 以上は、元が幅 40 の外なので、元のまま。
+    assert_window_copied(&before, &after, (10, 8, 15, 16), |x, y| (x + 25, y));
+}
+
+#[test]
+// 画像と重なるかどうかの境目でも、--dry-run と本番は同じ終了コードになる（ぼかしあり）。
+fn clone_は画像に重なる境目でも_dry_run_と本番が同じ終了コードになる() {
+    let dir = Workdir::new("clone_edge");
+    init_opaque_with_region(&dir, "1");
+    let mut codes = Vec::new();
+
+    for shift in 15..=26 {
+        let source = format!("{},8", 10 - shift);
+        let args = [
+            "clone", "--region", "r1", "--source", &source, "--dest", "10,8",
+        ];
+        let dry = dir.paint(&[&args[..], &["--dry-run"]].concat());
+        let real = dir.paint(&args);
+
+        assert_eq!(dry.status.code(), real.status.code(), "{shift}");
+        codes.push(real.status.code());
+    }
+
+    // ぼかしを含む窓は x 7〜23。-23 より左へ移すと、画像に重ならない。
+    assert!(codes.contains(&Some(0)) && codes.contains(&Some(2)));
+}
+
+#[test]
+// --dry-run は何も書かず、command・dry_run・bbox・tiles だけを出す。本番と同じ bbox。
+fn clone_の_dry_run_は何も書かず_bbox_とタイル数だけ出す() {
+    let dir = Workdir::new("clone_dry");
+    init_opaque_with_region(&dir, "1");
+    let before = snapshot(&dir.file(".paint"));
+
+    let output = dir.paint(&[&CLONE_SHIFT[..], &["--dry-run"]].concat());
+
+    assert_eq!(output.status.code(), Some(0));
+    let line = stdout_json(&output);
+    assert_eq!(line["command"], "clone");
+    assert_eq!(line["dry_run"], true);
+    assert!(line.get("blob").is_none());
+    assert!(line.get("project_revision").is_none());
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    let written = ran(&dir, &CLONE_SHIFT);
+    assert_eq!(written["bbox"], line["bbox"]);
+    assert_eq!(written["tiles"], line["tiles"]);
+}
+
+#[test]
+// 期待する版が違えば終了コード 4（conflict）で何も書かない（dry-run でも）。合えば通る（init が 1、region add が 2）。
+fn clone_は期待する版が違えば終了コード4で何も書かない() {
+    let dir = Workdir::new("clone_revision");
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
+
+    for extra in [
+        &["--expected-revision", "9"][..],
+        &["--expected-revision", "9", "--dry-run"][..],
+    ] {
+        let output = dir.paint(&[&CLONE_SHIFT[..], extra].concat());
+
+        assert_eq!(output.status.code(), Some(4), "{extra:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(error_json(&output)["error"]["kind"], "conflict");
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+    let output = dir.paint(&[&CLONE_SHIFT[..], &["--expected-revision", "2"]].concat());
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+// 引数の誤り・rotate・有限でない値・画像に重ならない元・無い範囲・違う版は、決まった終了コードで何も書かない。本番と --dry-run の両方。
+fn clone_の誤りは終了コードで断り何も書かない() {
+    let dir = Workdir::new("clone_bad_args");
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
+
+    for (args, kind) in BAD_CLONE_ARGS {
+        let code = match kind {
+            "not_found" => 3,
+            "conflict" => 4,
+            _ => 2,
+        };
+        for extra in [&[][..], &["--dry-run"][..]] {
+            let output = dir.paint(&[args, extra].concat());
+
+            assert_eq!(output.status.code(), Some(code), "{args:?} {extra:?}");
+            assert!(output.stdout.is_empty(), "{args:?} {extra:?}");
+            assert_eq!(
+                error_json(&output)["error"]["kind"],
+                kind,
+                "{args:?} {extra:?}"
+            );
+        }
+    }
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// --rotate の境目 -360 と 360 は通る。
+fn clone_の_rotate_は_360_から_360_まで() {
+    let dir = Workdir::new("clone_rotate_range");
+    init_opaque_with_region(&dir, "0");
+
+    for rotate in ["-360", "360"] {
+        let output = dir.paint(&[&CLONE_SHIFT[..], &["--rotate", rotate]].concat());
+
+        assert_eq!(output.status.code(), Some(0), "{rotate}");
+    }
+}
+
+#[test]
+// .paint が無いと終了コード 3、blob が壊れていると 5、ロック中は 4。どれも何も書かない。
+fn clone_は_paint_が無い_blob_が壊れた_ロック中を断り何も書かない() {
+    let missing = Workdir::new("clone_missing");
+    assert_eq!(missing.paint(&CLONE_SHIFT).status.code(), Some(3));
+
+    let broken = Workdir::new("clone_corrupt");
+    init_opaque_with_region(&broken, "0");
+    let name = blob_names(&broken).remove(0);
+    let path = broken.file(".paint/blobs").join(&name);
+    let mut bytes = fs::read(&path).expect("読める");
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).expect("書ける");
+    let before = snapshot(&broken.file(".paint"));
+    assert_eq!(broken.paint(&CLONE_SHIFT).status.code(), Some(5));
+    assert_eq!(snapshot(&broken.file(".paint")), before);
+
+    let locked = Workdir::new("clone_locked");
+    init_opaque_with_region(&locked, "0");
+    let lock = fs::File::open(locked.file(".paint/lock")).expect("開ける");
+    lock.lock().expect("ロックを取れる");
+    assert_eq!(locked.paint(&CLONE_SHIFT).status.code(), Some(4));
+}
+
+#[test]
+// apply の clone の行は、コマンドを 1 つずつ動かしたのと同じ project.json・ログ・blob を作る。rotate と flip を省くと、0 と none。
+fn apply_の_clone_はコマンドを順に動かしたのと同じ結果になる() {
+    let together = Workdir::new("clone_apply_a");
+    let one_by_one = Workdir::new("clone_apply_b");
+    init_opaque_with_region(&together, "1");
+    init_opaque_with_region(&one_by_one, "1");
+    write_ops(
+        &together,
+        r##"{"op":"clone","region":"r1","source":[12,9],"dest":[10,8]}
+{"op":"clone","region":"r1","source":[20.3,15.7],"dest":[14.5,12],"rotate":37.5,"flip":"horizontal"}
+"##,
+    );
+
+    let line = ran(&together, &["apply", "ops.ndjson"]);
+    ran(&one_by_one, &CLONE_SHIFT);
+    ran(
+        &one_by_one,
+        &[
+            "clone",
+            "--region",
+            "r1",
+            "--source",
+            "20.3,15.7",
+            "--dest",
+            "14.5,12",
+            "--rotate",
+            "37.5",
+            "--flip",
+            "horizontal",
+        ],
+    );
+
+    assert_eq!(project_snapshot(&together), project_snapshot(&one_by_one));
+    assert_eq!(line["ops"], 2);
+    assert_eq!(line["project_revision"], 4);
+}
+
+#[test]
+// apply の --dry-run は何も書かず、clone の範囲（bbox）を出す。
+fn apply_の_clone_の_dry_run_は何も書かず写す範囲を出す() {
+    let dir = Workdir::new("clone_apply_dry");
+    init_opaque_with_region(&dir, "0");
+    write_ops(
+        &dir,
+        r##"{"op":"clone","region":"r1","source":[12,9],"dest":[10,8]}
+"##,
+    );
+    let before = snapshot(&dir.file(".paint"));
+
+    let line = ran(&dir, &["apply", "ops.ndjson", "--dry-run"]);
+
+    assert_eq!(line["dry_run"], true);
+    assert_eq!(
+        line["bbox"],
+        serde_json::json!({"x": 10, "y": 8, "w": 10, "h": 8})
+    );
+    assert_eq!(snapshot(&dir.file(".paint")), before);
+}
+
+#[test]
+// apply の clone の行の誤りは、行番号つきで、引数の誤りなら終了コード 2、無い範囲なら 3 で、何も書かない。
+fn apply_の_clone_の誤りは行番号つきの終了コードで何も書かない() {
+    let dir = Workdir::new("clone_apply_bad");
+    init_opaque_with_region(&dir, "0");
+    let before = snapshot(&dir.file(".paint"));
+    let bad = [
+        // rotate が 360 を超える。
+        (
+            r##"{"op":"clone","region":"r1","source":[12,9],"dest":[10,8],"rotate":361}"##,
+            2,
+        ),
+        // 元が画像の外。
+        (
+            r##"{"op":"clone","region":"r1","source":[1012,9],"dest":[10,8]}"##,
+            2,
+        ),
+        // flip が知らない名前。
+        (
+            r##"{"op":"clone","region":"r1","source":[12,9],"dest":[10,8],"flip":"both"}"##,
+            2,
+        ),
+        // rotate が文字。
+        (
+            r##"{"op":"clone","region":"r1","source":[12,9],"dest":[10,8],"rotate":"90"}"##,
+            2,
+        ),
+        // dest が無い。
+        (r##"{"op":"clone","region":"r1","source":[12,9]}"##, 2),
+        // 知らない項目。
+        (
+            r##"{"op":"clone","region":"r1","source":[12,9],"dest":[10,8],"offset":[2,1]}"##,
+            2,
+        ),
+        // 無い範囲。
+        (
+            r##"{"op":"clone","region":"r9","source":[12,9],"dest":[10,8]}"##,
+            3,
+        ),
+    ];
+
+    for (text, code) in bad {
+        write_ops(&dir, &format!("{{\"op\":\"checkpoint\"}}\n{text}\n"));
+
+        let output = dir.paint(&["apply", "ops.ndjson"]);
+
+        assert_eq!(output.status.code(), Some(code), "{text}");
+        assert_eq!(error_json(&output)["error"]["line"], 2, "{text}");
+        assert_eq!(snapshot(&dir.file(".paint")), before, "{text}");
+    }
+}
+
+#[test]
+// 空のフォルダで `paint apply log.ndjson --blobs <元>/.paint/blobs` を動かすと、project.json・ログ・blob・書き出した画素が、元と同じになる。
+fn 空のフォルダで_clone_のログを再生すると元と同じになる() {
+    let original = Workdir::new("clone_replay_original");
+    let empty = Workdir::new("clone_replay_empty");
+    init_with_clone_regions(&original, "1");
+    // 回して補間する写し方と、裏返す写し方。
+    ran(
+        &original,
+        &[
+            "clone",
+            "--region",
+            "r1",
+            "--source",
+            "20.3,15.7",
+            "--dest",
+            "14.5,12",
+            "--rotate",
+            "37",
+            "--flip",
+            "horizontal",
+        ],
+    );
+    ran(
+        &original,
+        &[
+            "clone", "--region", "r2", "--source", "14,12", "--dest", "14,12", "--rotate", "-90",
+        ],
+    );
+    fs::copy(original.file(".paint/log.ndjson"), empty.file("log.ndjson")).expect("複製できる");
+    let blobs = relative_blobs(&original);
+
+    let line = ran(&empty, &replay_args(&blobs));
+    ran(&original, &["export", "out.png"]);
+    ran(&empty, &["export", "out.png"]);
+
+    assert_eq!(project_snapshot(&empty), project_snapshot(&original));
+    assert_eq!(
+        read_png(&empty.file("out.png")),
+        read_png(&original.file("out.png"))
+    );
+    assert_eq!(line["replay"], true);
+    // 操作は、init・region_add 2 つ・clone 2 つの 5 つ。
+    assert_eq!(line["ops"], 5);
+    assert_eq!(line["warnings"], serde_json::json!([]));
+}
+
+#[test]
+// 旧版の paint が知らない op は、終了コード 2 で止まる（既存の仕組み）。clone の行を知らない版の代わりに、知らない名前の行で確かめる。
+fn 知らない_op_に変えた_clone_のログの行は終了コード2で止まり何も残さない() {
+    let original = Workdir::new("clone_unknown_original");
+    let empty = Workdir::new("clone_unknown_empty");
+    init_opaque_with_region(&original, "0");
+    ran(&original, &CLONE_SHIFT);
+    let log = fs::read_to_string(original.file(".paint/log.ndjson")).expect("読める");
+    fs::write(
+        empty.file("log.ndjson"),
+        log.replace("\"op\":\"clone\"", "\"op\":\"brush\""),
+    )
+    .expect("書ける");
+
+    let output = empty.paint(&replay_args(&relative_blobs(&original)));
+
+    // ヘッダ・init・region_add・その行の 4 行目で止まる。
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(error_json(&output)["error"]["line"], 4);
     assert!(!empty.file(".paint").exists());
 }

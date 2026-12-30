@@ -19,6 +19,8 @@ use failure::Failure;
 use paint_usecase::Rgba;
 // CheckpointRequest は、checkpoint のユースケースへ渡す頼み方の型。
 use paint_usecase::checkpoint::CheckpointRequest;
+// CloneRequest は、clone のユースケースへ渡す頼み方の型。
+use paint_usecase::clone::CloneRequest;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
 // Gradient は、gradient のユースケースへ渡す頼み方の型。Shape は、色の位置の決め方。
@@ -40,7 +42,7 @@ use paint_web::guard::parse_allow_host;
 use paint_web::server::Config;
 // Place は、貼る長方形（--place を読んだ結果の型）。
 // { } の中に Shape を足した。paint-cli は paint-domain に直接つながらないので、usecase が再公開した名前を使う。
-use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Place, Sampling, Shape};
+use paint_usecase::{Bbox, DEFAULT_MAX_SIDE, Flip, Place, Sampling, Shape};
 // PathBuf は、ファイルの場所（パス）を持つ型。String と同じで、中身の持ち主になる。借りるだけのときは &Path を使う。
 use std::path::PathBuf;
 // ExitCode は、プログラムの終了コードを表す型。
@@ -65,6 +67,8 @@ enum Command {
     Apply(ApplyArgs),
     // Checkpoint は、いまの状態を新しい id（cp-0001 の形）で残す。引数は CheckpointArgs にまとめる。
     Checkpoint(CheckpointArgs),
+    // Clone は、範囲に、絵の別の場所を回したり裏返したりして写す。--region r1 --source x,y --dest x,y [--rotate 度] [--flip horizontal|vertical]。
+    Clone(CloneArgs),
     // Export { out } の out が、書き出す PNG のパス。#[arg(long)] が無い引数は、名前なしの位置で受け取る（paint export out.png）。
     Export {
         out: PathBuf,
@@ -192,6 +196,34 @@ struct StrokeArgs {
     // 太さも同じ。フィールド名は width で、--width になる（Widths に包む）。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_widths)]
     width: commands::Widths,
+}
+
+// clone の引数。--source と --dest と --rotate の確かめ（有限・-360〜360・画像と重なる）は、ユースケースがする（終了コード2）。-1,2 のように - で始まる値も受け取る。
+#[derive(Args)]
+struct CloneArgs {
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    dest: paint_usecase::Point,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    // 付けなければ裏返さない。
+    #[arg(long, value_enum)]
+    flip: Option<FlipArg>,
+    #[arg(long)]
+    region: String,
+    // 画面で見て時計回りが正の度数。付けなければ 0。
+    #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
+    rotate: f64,
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_xy)]
+    source: paint_usecase::Point,
+}
+
+// clone の --flip の値。none は付けられない（付けないことで表す）。
+#[derive(Clone, Copy, ValueEnum)]
+enum FlipArg {
+    Horizontal,
+    Vertical,
 }
 
 // gradient の引数。--colors の色の数（2〜16）と、--start と --end の確かめは、ユースケースがする（終了コード2）。-1,2 のように - で始まる座標も値として受け取る。
@@ -333,6 +365,7 @@ fn run() -> Result<(), Failure> {
             // run の長さを抑えるため、checkpoint の分岐は run_checkpoint に分けた。
             Command::Apply(args) => run_apply(args),
             Command::Checkpoint(args) => run_checkpoint(args),
+            Command::Clone(args) => run_clone(args),
             Command::Export { out } => commands::run_export(&out),
             // 取り出した値から Fill を作って渡す。dry_run は、Fill には入れず、run_fill の別の引数にする。
             Command::Fill {
@@ -491,6 +524,25 @@ fn run_rollback(args: RollbackArgs) -> Result<(), Failure> {
         &RollbackRequest {
             checkpoint: args.checkpoint,
             expected_revision: args.expected_revision,
+        },
+        args.dry_run,
+    )
+}
+
+// clone の引数を、ユースケースの頼み方（CloneRequest）にして呼ぶ。dry_run は、別の引数にする。
+fn run_clone(args: CloneArgs) -> Result<(), Failure> {
+    commands::run_clone(
+        &CloneRequest {
+            dest: args.dest,
+            expected_revision: args.expected_revision,
+            flip: match args.flip {
+                None => Flip::None,
+                Some(FlipArg::Horizontal) => Flip::Horizontal,
+                Some(FlipArg::Vertical) => Flip::Vertical,
+            },
+            region: args.region,
+            rotate: args.rotate,
+            source: args.source,
         },
         args.dry_run,
     )

@@ -1,5 +1,6 @@
 // apply が受け取る NDJSON（1 行が 1 つの JSON）を読んで、usecase の Op にする。JSON を読むのは infra の役目。
 use paint_usecase::apply::{ApplyError, NumberedOp};
+use paint_usecase::clone::parse_flip;
 use paint_usecase::error::Error;
 // parse_shape は、"linear" か "radial" の文字を Shape にする関数。知らない名前は None。
 use paint_usecase::gradient::parse_shape;
@@ -65,6 +66,7 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
     // as_str は String を &str にする。文字の match は、最後に残りを受ける名前（other）が要る。
     match name.as_str() {
         "checkpoint" => checkpoint_op(fields),
+        "clone" => clone_op(fields),
         "fill" => fill_op(fields),
         // gradient の腕を足した。"文字" => 式 は、文字が合うときに式を実行する。
         "gradient" => gradient_op(fields),
@@ -84,6 +86,25 @@ fn checkpoint_op(fields: &Fields) -> Result<Op, String> {
     Ok(Op::Checkpoint {
         id: optional_text(fields, "id")?,
         name: optional_text(fields, "name")?,
+    })
+}
+
+fn clone_op(fields: &Fields) -> Result<Op, String> {
+    let fields = known(
+        fields,
+        &["type", "op", "region", "source", "dest", "rotate", "flip"],
+    )?;
+    // flip は省ける（省くと none）。rotate も省ける（省くと 0）。
+    let flip = optional_text(fields, "flip")?.unwrap_or_else(|| "none".to_string());
+
+    Ok(Op::Clone {
+        dest: xy(fields, "dest")?,
+        flip: parse_flip(&flip).ok_or_else(|| {
+            format!("flip は none か horizontal か vertical にしてください: {flip}")
+        })?,
+        region: text(fields, "region")?,
+        rotate: optional_number(fields, "rotate")?.unwrap_or(0.0),
+        source: xy(fields, "source")?,
     })
 }
 
@@ -269,6 +290,15 @@ fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, String> 
     }
 }
 
+// 無いか null は None。数でない値は断る。
+fn optional_number(fields: &Fields, name: &str) -> Result<Option<f64>, String> {
+    match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(found)) => Ok(found.as_f64()),
+        Some(_) => Err(format!("{name} は数にしてください")),
+    }
+}
+
 // 無いか null は None。true か false 以外の値は断る。
 // optional_text と同じ形で、bool を読む。
 fn optional_bool(fields: &Fields, name: &str) -> Result<Option<bool>, String> {
@@ -333,7 +363,7 @@ mod tests {
     use paint_usecase::op::Op;
     use paint_usecase::store::{ImageRef, LogLine, Region};
     // Shape を足した（gradient のテストで使う）。
-    use paint_usecase::{Place, Rgba, Shape};
+    use paint_usecase::{Flip, Place, Rgba, Shape};
 
     const RED: Rgba = [255, 0, 16, 128];
 
@@ -411,6 +441,28 @@ mod tests {
                 feather: 0.5,
                 points: vec![(0.5, 1.0), (7.0, -2.5)],
                 widths: vec![3.0, 0.0],
+            },
+        )
+    }
+
+    // clone の行と、それと同じ意味の操作の組。
+    fn clone_pair() -> (LogLine, Op) {
+        (
+            LogLine::Clone {
+                dest: (2.5, -1.0),
+                flip: Flip::Vertical,
+                image: image("a"),
+                region: "r1".to_string(),
+                rotate: -90.5,
+                seq: 10,
+                source: (0.5, 4.0),
+            },
+            Op::Clone {
+                dest: (2.5, -1.0),
+                flip: Flip::Vertical,
+                region: "r1".to_string(),
+                rotate: -90.5,
+                source: (0.5, 4.0),
             },
         )
     }
@@ -498,7 +550,7 @@ mod tests {
             .chain(paint_pairs())
             // chain は、並びをつなぐ。[x] は 1 つだけの配列。
             // gradient_pair を足した。[a, b] は 2 つの要素の配列で、chain に渡せる。
-            .chain([stroke_pair(), gradient_pair()])
+            .chain([stroke_pair(), gradient_pair(), clone_pair()])
         {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");
@@ -551,6 +603,25 @@ mod tests {
                 // assert_eq! の 3 つ目の引数は、落ちたときに出す文。{text} は変数を埋める。
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn clone_の_rotate_と_flip_は省ける_省くと_0_と_none() {
+        let text = r#"{"op":"clone","region":"r1","source":[1,2],"dest":[3.5,4]}"#;
+        let expected = Op::Clone {
+            dest: (3.5, 4.0),
+            flip: Flip::None,
+            region: "r1".to_string(),
+            rotate: 0.0,
+            source: (1.0, 2.0),
+        };
+        let nulls = r#"{"op":"clone","region":"r1","source":[1,2],"dest":[3.5,4],"rotate":null,"flip":null}"#;
+
+        for line in [text, nulls] {
+            let parsed = parse_ops(line.as_bytes()).expect(line);
+
+            assert_eq!(parsed[0].op, expected, "{line}");
         }
     }
 
@@ -661,6 +732,18 @@ mod tests {
             r##"{"op":"stroke","widths":[2],"color":"#ff0000","feather":0}"##,
             // 項目の名前が width（widths ではない）。知らない項目として断られる。
             r##"{"op":"stroke","points":[[1,1]],"width":[2],"color":"#ff0000","feather":0}"##,
+            // clone の誤りの行。source が無い。
+            r##"{"op":"clone","region":"r1","dest":[1,0]}"##,
+            // dest が [x, y] でない。
+            r##"{"op":"clone","region":"r1","source":[0,0],"dest":[1]}"##,
+            // rotate が数でない。
+            r##"{"op":"clone","region":"r1","source":[0,0],"dest":[1,0],"rotate":"90"}"##,
+            // flip が知らない名前。
+            r##"{"op":"clone","region":"r1","source":[0,0],"dest":[1,0],"flip":"both"}"##,
+            // flip が文字でない。
+            r##"{"op":"clone","region":"r1","source":[0,0],"dest":[1,0],"flip":1}"##,
+            // 知らない項目（offset）。
+            r##"{"op":"clone","region":"r1","source":[0,0],"dest":[1,0],"offset":[1,0]}"##,
             // gradient の誤りの行。region が無い。
             r##"{"op":"gradient","colors":["#ff0000","#0000ff"],"start":[0,0],"end":[1,0]}"##,
             // colors が無い。

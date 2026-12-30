@@ -248,7 +248,9 @@ mod tests {
     use crate::error::Error;
     // stroke_op を足した。
     // gradient_op を足した。
-    use crate::op::tests::{MemoryStore, all_ops, gradient_op, region_op, stored, stroke_op};
+    use crate::op::tests::{
+        MemoryStore, all_ops, clone_op, gradient_op, region_op, stored, stroke_op,
+    };
     use crate::op::{Op, run_op};
     // ProjectReader は、読む約束。トレイトのメソッド（read_project）を呼ぶには、その約束を use で取り込む。
     use crate::store::{BlobSource, ImageRef, LogLine, ProjectReader};
@@ -331,6 +333,7 @@ mod tests {
     fn logged_image(line: &LogLine) -> Option<ImageRef> {
         match line {
             LogLine::Checkpoint { image, .. }
+            | LogLine::Clone { image, .. }
             | LogLine::Fill { image, .. }
             // Gradient の形も、image だけを取り出す。| で並べた腕は、どれでも同じ式を実行する（説明済み）。
             | LogLine::Gradient { image, .. }
@@ -390,6 +393,24 @@ mod tests {
         // [] は空の配列。警告が 1 つも無い。
         assert_eq!(replayed.warnings, []);
         assert_eq!(replayed.applied.steps[1].name, "stroke");
+    }
+
+    #[test]
+    fn clone_のログを空の保存先で再生すると元と同じになる() {
+        let ops = vec![region_op(Some("r1")), clone_op()];
+        let first = recorded(&ops);
+        let log = read_log_of(&first, ops);
+        let mut again = MemoryStore::default();
+
+        let replayed =
+            replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
+
+        let image = first.read_project().expect("読める").image;
+        assert_eq!(again.lines, first.lines);
+        assert_eq!(again.read_project(), first.read_project());
+        assert_eq!(again.blobs.get(&image.blob), first.blobs.get(&image.blob));
+        assert_eq!(replayed.warnings, []);
+        assert_eq!(replayed.applied.steps[2].name, "clone");
     }
 
     // 範囲を足して gradient を塗り、そのログを空の保存先で再生する。
@@ -484,6 +505,7 @@ mod tests {
             .find_map(|logged| match &logged.op {
                 Op::PatchExternal { source, .. } => Some(source.blob.clone()),
                 Op::Checkpoint { .. }
+                | Op::Clone { .. }
                 | Op::Fill { .. }
                 // gradient も、貼る外部の画像を持たない。
                 | Op::Gradient { .. }
