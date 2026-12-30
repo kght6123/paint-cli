@@ -185,8 +185,9 @@ mod tests {
     // { } の中の名前を並べて、まとめて使えるようにする。stroke_op を足した。
     // gradient_op と region_op を足した。
     // use の { } の中身が長いので、折り返してある（clone_op を足した）。clone_op は、clone の操作を作る補助。
+    // smudge_op を足した（op.rs のテストの補助）。
     use crate::op::tests::{
-        MemoryStore, RED, all_ops, clone_op, gradient_op, region_op, stored, stroke_op,
+        MemoryStore, RED, all_ops, clone_op, gradient_op, region_op, smudge_op, stored, stroke_op,
     };
     use crate::op::{Op, run_op};
     use crate::staging::Staging;
@@ -351,6 +352,26 @@ mod tests {
         assert_eq!(together, one_by_one);
         // steps[2] は 3 つ目（番号は 0 から）。操作の名前は "clone"。
         assert_eq!(applied.steps[2].name, "clone");
+    }
+
+    #[test]
+    // smudge を 2 回まとめて実行した結果が、1 つずつ実行した結果と同じ。名前の _ は、日本語のテスト名の区切り。
+    fn smudge_もまとめて実行した結果は_1つずつ実行した結果と同じになる() {
+        // together はまとめて、one_by_one は 1 つずつ動かす側の保存先。
+        let mut together = stored();
+        let mut one_by_one = stored();
+
+        let applied =
+            // apply は、操作の並びをまとめて実行する（全部成功か、全部なし）。request(vec![..]) は、操作の並びから頼み方を作るこのファイルの補助。
+            apply(&mut together, &request(vec![smudge_op(), smudge_op()])).expect("実行できる");
+        // 1 つずつ動かす側は、run_op を 2 回呼ぶ。
+        run_op(&mut one_by_one, &smudge_op()).expect("実行できる");
+        run_op(&mut one_by_one, &smudge_op()).expect("実行できる");
+
+        // まとめた結果と、1 つずつの結果の保存先が同じ。
+        assert_eq!(together, one_by_one);
+        // steps[1] は、2 つ目の操作の結果。name が "smudge"。
+        assert_eq!(applied.steps[1].name, "smudge");
     }
 
     // 範囲を足してから、gradient を 2 回続けて塗る。

@@ -11,6 +11,8 @@ use crate::gradient::{Gradient, gradient};
 use crate::patch::{PatchExternal, PatchSelf, patch_external, patch_self};
 use crate::region::{RegionAdd, region_add, region_id};
 use crate::rollback::{RollbackRequest, rollback};
+// Smudge は頼み方の型、smudge はその関数（stroke と同じ組。説明済み）。
+use crate::smudge::{Smudge, smudge};
 use crate::store::{ImageRef, ProjectReader, Store};
 // Stroke は頼み方の型、stroke はその関数（fill と同じ組）。
 use crate::stroke::{Stroke, stroke};
@@ -75,6 +77,12 @@ pub enum Op {
         id: Option<String>,
         restored_from: String,
     },
+    // Smudge { ... } は、値を持つ名前つきの形（Stroke と同じ）。points は筆が通る点、strength と width は小数。ログの行と違い、結果の画像（image）と通し番号は持たない。形は名前順に並べる。
+    Smudge {
+        points: Vec<Point>,
+        strength: f64,
+        width: f64,
+    },
     Stroke {
         color: Rgba,
         feather: f64,
@@ -100,6 +108,8 @@ impl Op {
             Self::PatchSelf { .. } => "patch_self",
             Self::RegionAdd { .. } => "region_add",
             Self::Rollback { .. } => "rollback",
+            // Smudge の腕を足した。match は全部の形を書かないとコンパイルできない（説明済み）。{ .. } は、中の項目を全部使わない書き方。
+            Self::Smudge { .. } => "smudge",
             // Stroke の腕を足した。match は全部の形を書かないとコンパイルできないので、足さないと動かない。
             Self::Stroke { .. } => "stroke",
         }
@@ -172,6 +182,13 @@ pub fn run_op(
         Op::Rollback { id, restored_from } => {
             run_rollback(store, id.as_deref(), restored_from.clone())
         }
+        // Smudge の腕。points は借りた Vec<Point>、strength と width は借りた f64。{ points, strength, width } で、同じ名前の変数に取り出す（説明済み）。
+        // strength と width は Copy なので、* で借りた先の値を取り出す（説明済み）。points は借りたまま渡す。run_op を短く保つために run_smudge に分けた（stroke と同じ形）。
+        Op::Smudge {
+            points,
+            strength,
+            width,
+        } => run_smudge(store, points, *strength, *width),
         // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_stroke に分けた（gradient と同じ形）。
         Op::Stroke {
             color,
@@ -235,6 +252,29 @@ fn run_stroke(
 
     // fill と同じ。stroke(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
     Ok((stroke(store, &request)?.preview.bbox, None))
+}
+
+// smudge の頼み方を作って実行する。版の確かめは apply の入口で済ませるので、expected_revision は None。
+// 引数の型は run_stroke と同じ作り（説明済み）。&[Point] は、点の並びを借りたスライス。
+fn run_smudge(
+    store: &mut (impl Store + ProjectReader),
+    points: &[Point],
+    strength: f64,
+    width: f64,
+) -> Result<(Bounds, Option<String>), Error> {
+    // Smudge { 項目: 値, ... } で頼み方を作る。None は、版を確かめない（Option の「無い」）。
+    let request = Smudge {
+        // None は、版を確かめない。
+        expected_revision: None,
+        // 借りているだけなので、to_vec で持ち主のある Vec にする（説明済み）。
+        points: points.to_vec(),
+        // strength と width は、変数と同じ名前のフィールドに入れる省略形（説明済み）。
+        strength,
+        width,
+    };
+
+    // stroke と同じ。smudge(...)? の結果の preview.bbox を取り出し、(bbox, None) の組にして返す。None は、id を作らないという意味。
+    Ok((smudge(store, &request)?.preview.bbox, None))
 }
 
 // clone の頼み方を作って実行する。版の確かめは apply の入口で済ませるので、expected_revision は None。points は (source, dest)。
@@ -424,6 +464,8 @@ pub(crate) mod tests {
     use crate::patch::{PatchExternal, PatchSelf, patch_external, patch_self};
     use crate::region::{RegionAdd, region_add};
     use crate::rollback::{RollbackRequest, rollback};
+    // テストで、コマンドと同じ頼み方を直接作って比べる。
+    use crate::smudge::{Smudge, smudge};
     use crate::store::{ImageRef, LogLine, Project, ProjectReader, Store};
     // テストで、コマンドと同じ頼み方を直接作って比べる。
     use crate::stroke::{Stroke, stroke};
@@ -539,6 +581,19 @@ pub(crate) mod tests {
             feather: 0.5,
             points: vec![(0.5, 1.5), (3.5, 1.5)],
             widths: vec![2.0],
+        }
+    }
+
+    // 4×3 の画像の真ん中の行を、左から右へ筆の太さ 3 でなでる smudge。
+    // pub(crate) は、このクレートの中だけ公開（apply・replay のテストも使う）。
+    // 戻り値は Op。テストが何度も同じ操作を作るので、関数にした。
+    pub(crate) fn smudge_op() -> Op {
+        // Op::Smudge { ... } は、smudge の操作の値。
+        Op::Smudge {
+            // vec![...] で点の Vec を作る。(0.5, 1.5) の組が 1 点。画像の真ん中の行（y = 1.5）を、左（0.5）から右（3.5）へ。
+            points: vec![(0.5, 1.5), (3.5, 1.5)],
+            strength: 0.7,
+            width: 3.0,
         }
     }
 
@@ -687,6 +742,34 @@ pub(crate) mod tests {
         // 組どうしを比べる。画像（4×3）の全体に届く。
         assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 4, 3));
         assert_eq!(stroke_op().name(), "stroke");
+    }
+
+    #[test]
+    fn smudge_の操作は_コマンドと同じ結果になり名前は_smudge() {
+        // run_op で動かす側と、コマンドと同じ頼み方で直接 smudge を動かす側の、2 つの保存先。
+        let mut by_op = stored();
+        let mut by_command = stored();
+        // コマンドと同じ頼み方（Smudge）を直接作る。値は smudge_op() と同じ。
+        let request = Smudge {
+            expected_revision: None,
+            points: vec![(0.5, 1.5), (3.5, 1.5)],
+            strength: 0.7,
+            width: 3.0,
+        };
+
+        // run_op は (bbox, id) の組を返す。let (a, b) = ... で、組を 2 つの名前に分ける（説明済み）。&mut by_op は書き換える借り方、&smudge_op() は作った値をその場で借りる。
+        let (bbox, id) = run_op(&mut by_op, &smudge_op()).expect("実行できる");
+        // 同じ頼み方を、smudge で直接動かす。結果の Filled は使わない。
+        smudge(&mut by_command, &request).expect("引きのばせる");
+
+        // 保存先どうしが同じ（blob・ログ・project.json が同じ）。MemoryStore は PartialEq を持つ（derive。説明済み）。
+        assert_eq!(by_op, by_command);
+        // id は None（smudge は id を作らない）。Option どうしの比べ。
+        assert_eq!(id, None);
+        // bbox の (x, y, 幅, 高さ) を組にして、4×3 の画像の全体（0, 0, 4, 3）と比べる。筆の半径 1 を足すと、画像の端で切れる。
+        assert_eq!((bbox.x, bbox.y, bbox.width, bbox.height), (0, 0, 4, 3));
+        // name() は、Op の名前（&'static str）を返す（説明済み）。
+        assert_eq!(smudge_op().name(), "smudge");
     }
 
     #[test]

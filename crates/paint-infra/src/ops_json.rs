@@ -76,6 +76,8 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
         "patch_self" => patch_self_op(fields),
         "region_add" => region_add_op(fields),
         "rollback" => rollback_op(fields),
+        // "smudge" の名前の行は、smudge_op で読む。match の腕で、名前（文字）をそのまま比べる（説明済み）。
+        "smudge" => smudge_op(fields),
         // op の名前 "stroke" の行は、stroke_op で読む。
         "stroke" => stroke_op(fields),
         other => Err(format!("知らない op です: {other}")),
@@ -246,6 +248,25 @@ fn rollback_op(fields: &Fields) -> Result<Op, String> {
     })
 }
 
+// smudge の操作。points は [x, y] の配列、width と strength は数。
+// rollback_op や stroke_op と同じ形（説明済み）。失敗は、人が読む文（String）。
+fn smudge_op(fields: &Fields) -> Result<Op, String> {
+    // known は、知らない項目があれば Err にして、借りた fields を返す（説明済み）。許す名前は、type・op・points・width・strength。
+    let fields = known(fields, &["type", "op", "points", "width", "strength"])?;
+    // get は Option<&Value>。cloned で複製し、無ければ unwrap_or_default の既定値（null）にする。null は、下の from_value が断る（stroke_op と同じ）。
+    let points = fields.get("points").cloned().unwrap_or_default();
+
+    // Op::Smudge { ... } で、操作の値を作る。最後の式なので、Ok で包んで返す。
+    Ok(Op::Smudge {
+        // from_value は、JSON の値を、左の型（Vec<Point>）に直す（説明済み）。形が違えば Err。map_err で、人が読む文にして、? で抜ける。|_| は、元のエラーの中身を使わない引数。
+        points: from_value(points)
+            .map_err(|_| "points は [x, y] の配列にしてください".to_string())?,
+        // number は、下の関数。数の項目を取り出す（無い・数でない・null なら Err）。
+        strength: number(fields, "strength")?,
+        width: number(fields, "width")?,
+    })
+}
+
 // rollback_op などと同じ形。失敗は、人が読む文（String）。
 fn stroke_op(fields: &Fields) -> Result<Op, String> {
     // known は、知らない項目があれば Err にして、借りた fields を返す。同じ名前の fields で作り直す（前の fields は使わなくなる）。
@@ -299,6 +320,13 @@ fn optional_text(fields: &Fields, name: &str) -> Result<Option<String>, String> 
         Some(Value::String(found)) => Ok(Some(found.clone())),
         Some(_) => Err(format!("{name} は文字にしてください")),
     }
+}
+
+// 数の項目。無いか数でなければ断る。
+// optional_number を呼んで、「無い」を Err にするだけの関数。fields は借りた JSON のオブジェクト、name は項目の名前。成功は数（f64）。
+fn number(fields: &Fields, name: &str) -> Result<f64, String> {
+    // optional_number(..)? の結果は Option<f64>。ok_or_else は、None のときだけ、関数で Err を作る（説明済み）。|| format!(..) は、引数の無いクロージャ。{name} は、変数をそのまま埋める。
+    optional_number(fields, name)?.ok_or_else(|| format!("{name} がありません"))
 }
 
 // 無いか null は None。数でない値は断る。
@@ -462,6 +490,28 @@ mod tests {
         )
     }
 
+    // smudge の行と、それと同じ意味の操作の組。
+    // 戻り値は組 (LogLine, Op)（clone_pair と同じ。説明済み）。同じ意味の、ログの行と操作を返す。
+    fn smudge_pair() -> (LogLine, Op) {
+        (
+            // ログの行。image("a") は、名前 "a" の画像の参照を作るテストの補助。
+            LogLine::Smudge {
+                image: image("a"),
+                // vec![...] で点の並びを作る。(0.5, 1.0) の組が 1 点。負の値（-2.5）も、そのまま書かれることを確かめる。
+                points: vec![(0.5, 1.0), (7.0, -2.5)],
+                seq: 11,
+                strength: 0.75,
+                width: 9.0,
+            },
+            // 同じ意味の操作。ログの行にある image と seq は持たない。
+            Op::Smudge {
+                points: vec![(0.5, 1.0), (7.0, -2.5)],
+                strength: 0.75,
+                width: 9.0,
+            },
+        )
+    }
+
     // clone の行と、それと同じ意味の操作の組。
     // stroke_pair と同じ形（説明済み）。組 ( , ) で、ログの行と、同じ意味の操作を返す。
     fn clone_pair() -> (LogLine, Op) {
@@ -572,7 +622,8 @@ mod tests {
             // chain は、並びをつなぐ。[x] は 1 つだけの配列。
             // gradient_pair を足した。[a, b] は 2 つの要素の配列で、chain に渡せる。
             // clone_pair も足した（chain は説明済み）。
-            .chain([stroke_pair(), gradient_pair(), clone_pair()])
+            // smudge_pair も足した（chain と [a, b, c, d] の配列は、説明済み）。
+            .chain([stroke_pair(), gradient_pair(), clone_pair(), smudge_pair()])
         {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");
@@ -803,6 +854,41 @@ mod tests {
             let failed = parse_ops(text.as_bytes()).expect_err(line);
 
             assert_eq!(failed.line, Some(2), "{line}");
+            assert!(matches!(failed.error, Error::InvalidInput(_)), "{line}");
+        }
+    }
+
+    #[test]
+    fn smudge_の誤りの行は行番号つきの引数エラーになる() {
+        // 誤りの行の配列。r##"..."## は、中に " を書ける文字列（説明済み）。どれも、1 か所だけ誤っている。
+        let bad = [
+            // points が無い。
+            r##"{"op":"smudge","width":5,"strength":0.5}"##,
+            // points が [x, y] の配列でない。
+            r##"{"op":"smudge","points":[[1]],"width":5,"strength":0.5}"##,
+            // width が無い。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"strength":0.5}"##,
+            // width が文字。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"width":"5","strength":0.5}"##,
+            // strength が無い。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"width":5}"##,
+            // strength が null。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"width":5,"strength":null}"##,
+            // 知らない項目（widths は stroke の名前）。
+            r##"{"op":"smudge","points":[[1,1],[5,1]],"widths":[5],"strength":0.5}"##,
+        ];
+
+        // for line in bad は、配列の要素（&str）を 1 つずつ回す。
+        for line in bad {
+            // format! で、1 行目の checkpoint（正しい行）と、誤りの行を、改行でつないだ文字を作る。{{ と }} は、{ と } の文字そのもの（説明済み）。{line} は、変数を埋める。誤りは 2 行目になる。
+            let text = format!("{{\"op\":\"checkpoint\"}}\n{line}\n");
+
+            // parse_ops は、文字（のバイト）から操作の並びを読む関数。as_bytes() は、文字をバイト列として借りる。expect_err(メッセージ) は、Err の中身を取り出し、Ok なら落ちる（expect の反対。説明済み）。
+            let failed = parse_ops(text.as_bytes()).expect_err(line);
+
+            // failed.line は Option<usize>。Some(2) は、2 行目の誤り。{line} は、落ちたときに、どの行かを出す。
+            assert_eq!(failed.line, Some(2), "{line}");
+            // 誤りの種類が InvalidInput（引数の誤り）の形か。matches! は説明済み。
             assert!(matches!(failed.error, Error::InvalidInput(_)), "{line}");
         }
     }

@@ -249,8 +249,9 @@ mod tests {
     // stroke_op を足した。
     // gradient_op を足した。
     // use の { } が長いので折り返してある（clone_op を足した）。
+    // smudge_op を足した。
     use crate::op::tests::{
-        MemoryStore, all_ops, clone_op, gradient_op, region_op, stored, stroke_op,
+        MemoryStore, all_ops, clone_op, gradient_op, region_op, smudge_op, stored, stroke_op,
     };
     use crate::op::{Op, run_op};
     // ProjectReader は、読む約束。トレイトのメソッド（read_project）を呼ぶには、その約束を use で取り込む。
@@ -343,6 +344,8 @@ mod tests {
             | LogLine::PatchExternal { image, .. }
             | LogLine::PatchSelf { image, .. }
             | LogLine::Rollback { image, .. }
+            // Smudge の行も、できた画像を持つ。| でつないだ形は、どれでも同じ腕になる（説明済み）。{ image, .. } は、image だけ取り出して、残りの項目は使わない。
+            | LogLine::Smudge { image, .. }
             // stroke の行も、できた画像を持つ。| でつないだ形は、どれでも同じ腕になる。
             | LogLine::Stroke { image, .. } => Some(image.clone()),
             LogLine::Header { .. } | LogLine::RegionAdd { .. } => None,
@@ -423,6 +426,36 @@ mod tests {
         assert_eq!(replayed.warnings, []);
         // steps[2] は 3 つ目。
         assert_eq!(replayed.applied.steps[2].name, "clone");
+    }
+
+    #[test]
+    // smudge の操作を記録して、そのログを空の保存先で再生する。名前の後ろの _ は、日本語のテスト名の区切り。
+    fn smudge_のログを空の保存先で再生すると元と同じになる() {
+        // ops は、操作 1 つの Vec。vec![x] は、要素 1 つの Vec。
+        let ops = vec![smudge_op()];
+        // recorded は、操作を 1 つずつ run_op で動かした保存先を返す補助（このファイルの上のほう）。&ops は Vec を借りて、&[Op] として渡す。
+        let first = recorded(&ops);
+        // read_log_of は、保存先のログの行と操作から、再生に使うログ（ReplayLog）を作る補助。ops は Vec のまま渡す（move されるので、このあと ops は使えない）。
+        let log = read_log_of(&first, ops);
+        // 空の保存先に再生する。MemoryStore::default() は、空の偽の保存先（Default。説明済み）。
+        let mut again = MemoryStore::default();
+
+        // replay は、ログを空の保存先に再生する。Blobs(first.blobs.clone()) は、元の保存先の blob を複製して、読む元にする（Blobs は、このファイルのテスト用の型）。&request(&log) は、ログから頼み方を作って借りる。
+        let replayed =
+            replay(&mut again, &Blobs(first.blobs.clone()), &request(&log)).expect("再生できる");
+
+        // read_project().expect(..).image で、元の画像の参照を取り出す。
+        let image = first.read_project().expect("読める").image;
+        // ログの行が、元と同じ（Vec<LogLine> どうしの比べ）。
+        assert_eq!(again.lines, first.lines);
+        // project.json も、元と同じ。read_project の結果（Result）どうしを比べる。
+        assert_eq!(again.read_project(), first.read_project());
+        // 画像の画素（blob の中身）も、元と同じ。get(&名前) は Option<&Vec<u8>>。
+        assert_eq!(again.blobs.get(&image.blob), first.blobs.get(&image.blob));
+        // 警告が 1 つも無い。[] は空の配列で、Vec と比べられる。
+        assert_eq!(replayed.warnings, []);
+        // steps[1] は、2 番目の操作（0 番目は init）。name が "smudge"。
+        assert_eq!(replayed.applied.steps[1].name, "smudge");
     }
 
     // 範囲を足して gradient を塗り、そのログを空の保存先で再生する。
@@ -525,6 +558,8 @@ mod tests {
                 | Op::PatchSelf { .. }
                 | Op::RegionAdd { .. }
                 | Op::Rollback { .. }
+                // Smudge も、貼る外部の画像を持たない（stroke と同じ）。| でつないだ形は、どれでも同じ腕。
+                | Op::Smudge { .. }
                 // stroke は、貼る外部の画像を持たない。
                 | Op::Stroke { .. } => None,
             })

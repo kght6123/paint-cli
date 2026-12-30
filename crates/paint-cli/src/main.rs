@@ -34,6 +34,8 @@ use paint_usecase::region::RegionAdd;
 use paint_usecase::stroke::Stroke;
 // RollbackRequest は、rollback のユースケースへ渡す頼み方の型。
 use paint_usecase::rollback::RollbackRequest;
+// Smudge は、smudge のユースケースへ渡す頼み方の型。
+use paint_usecase::smudge::Smudge;
 // Bbox・Sampling・ViewRequest は view の引数の型。DEFAULT_MAX_SIDE は --max-side の既定値。
 use paint_usecase::diff::DiffRequest;
 use paint_usecase::view::ViewRequest;
@@ -122,6 +124,8 @@ enum Command {
     },
     // Rollback は、指定したチェックポイントの状態へ戻して、戻した状態を新しい id で残す。引数は RollbackArgs にまとめる。
     Rollback(RollbackArgs),
+    // Smudge は、線に沿って色を引きのばす（指先ツール）。--points "x,y x,y ..." --width w --strength s。
+    Smudge(SmudgeArgs),
     // Stroke は、太さの変わるなめらかな線を引いて、新しい画像にする。--points "x,y x,y ..." --width w1,w2,... --color '#rrggbb' --feather σ（必須）。
     // Stroke(StrokeArgs) は、値を 1 つ持つ形（Rollback と同じ）。引数は StrokeArgs にまとめる。
     Stroke(StrokeArgs),
@@ -199,6 +203,27 @@ struct StrokeArgs {
     // 太さも同じ。フィールド名は width で、--width になる（Widths に包む）。
     #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_widths)]
     width: commands::Widths,
+}
+
+// smudge の引数。--points と --width と --strength の確かめ（個数・範囲・NaN・計算の量・画像と重なる）は、ユースケースがする（終了コード2）。- で始まる値も受け取る。
+#[derive(Args)]
+// struct は、いくつかの値をまとめる型。clap が、この struct の項目を --名前 の引数として読む（StrokeArgs と同じ形）。項目は名前順に並べる。
+struct SmudgeArgs {
+    // bool は、付ければ true になる旗。dry_run は --dry-run という名前になる（_ は - に変わる。説明済み）。
+    #[arg(long)]
+    dry_run: bool,
+    // Option<u64> は、付けなければ None（説明済み）。
+    #[arg(long)]
+    expected_revision: Option<u64>,
+    // allow_hyphen_values は、-1 のように - で始まる値も受け取る指定（説明済み）。value_parser = 関数 で、"x,y x,y" の文を Polygon にする（説明済み。Polygon は点の並びを包んだ型）。
+    #[arg(long, allow_hyphen_values = true, value_parser = commands::parse_polygon)]
+    points: commands::Polygon,
+    // strength は f64（小数）。付けないと clap が断る（Option ではないので必須）。NaN などの確かめはユースケースがする。
+    #[arg(long, allow_hyphen_values = true)]
+    strength: f64,
+    // width も同じ。フィールド名が width なので --width になる。stroke の --width と違い、1 つの数。
+    #[arg(long, allow_hyphen_values = true)]
+    width: f64,
 }
 
 // clone の引数。--source と --dest と --rotate の確かめ（有限・-360〜360・画像と重なる）は、ユースケースがする（終了コード2）。-1,2 のように - で始まる値も受け取る。
@@ -413,6 +438,8 @@ fn run() -> Result<(), Failure> {
             // checkpoint と同じ形。分岐は run_stroke に分けた。
             // （上のコメントは stroke の腕のもの。gradient の腕を足したとき、間に入った。）Gradient も同じ形で、分岐は run_gradient に分けた。
             Command::Gradient(args) => run_gradient(args),
+            // smudge の腕。Command::Smudge(args) で、中の SmudgeArgs を args に取り出す（Stroke と同じ形。説明済み）。分岐は run_smudge に分けた。
+            Command::Smudge(args) => run_smudge(args),
             // stroke の腕。
             Command::Stroke(args) => run_stroke(args),
             Command::View {
@@ -590,6 +617,25 @@ fn run_gradient(args: GradientArgs) -> Result<(), Failure> {
             start: args.start,
         },
         // dry_run は頼み方に入れず、別の引数で渡す。
+        args.dry_run,
+    )
+}
+
+// smudge の引数を、ユースケースの頼み方（Smudge）にして呼ぶ。dry_run は、別の引数にする。
+// 引数は SmudgeArgs を値で受け取る。Result<(), Failure> は、成功しても返す値は無い（説明済み）。
+fn run_smudge(args: SmudgeArgs) -> Result<(), Failure> {
+    // commands:: は、commands モジュールの中の関数。同じ名前（run_smudge）でも、道が違う別のもの（説明済み）。
+    commands::run_smudge(
+        // &Smudge { ... } は、struct の値をその場で作って、借りて渡す。
+        &Smudge {
+            expected_revision: args.expected_revision,
+            // args.points.0 は、Polygon（タプル構造体）の中の Vec を取り出す（.0 は 1 つ目の値。説明済み）。
+            points: args.points.0,
+            // strength と width は、args の同じ名前の値をそのまま入れる（Copy の f64）。
+            strength: args.strength,
+            width: args.width,
+        },
+        // dry_run は、頼み方に入れず、別の引数にして渡す。
         args.dry_run,
     )
 }

@@ -56,6 +56,8 @@ pub fn log_line_json(line: &LogLine) -> Value {
         | LogLine::Gradient { .. }
         | LogLine::PatchExternal { .. }
         | LogLine::PatchSelf { .. }
+        // Smudge の行も、paint_log_json で書く（| でまとめた腕。説明済み）。
+        | LogLine::Smudge { .. }
         | LogLine::Stroke { .. } => paint_log_json(line),
     }
 }
@@ -115,6 +117,14 @@ fn paint_log_json(line: &LogLine) -> Value {
             region,
             seq,
         } => patch_self_log_json(image, *offset, region, *seq),
+        // smudge の行も別の関数に分ける。points は元の点のまま書く。
+        LogLine::Smudge {
+            image,
+            points,
+            seq,
+            strength,
+            width,
+        } => smudge_log_json(image, points, *seq, *strength, *width),
         // stroke の行も別の関数に分ける。points と widths は、元の点と太さのまま書く。
         // color・feather・seq は Copy なので * で取り出す。image・points・widths は借りたまま渡す（&Vec<Point> は &[Point] としても渡せる）。
         LogLine::Stroke {
@@ -572,6 +582,28 @@ fn stroke_log_json(
         // 色は、小文字 8 桁の #rrggbbaa の文にする。
         "color": format_color(color),
         "feather": feather,
+        "image": image_json(image),
+    })
+}
+
+// smudge の行。points は [x, y] の配列の配列、width は筆の直径、strength は運ぶ色の残りやすさ。
+// 引数は名前順。引数が多いので、1 行に 1 つずつ並べる（説明済み）。&ImageRef と &[Point] は、借りて読むだけ。戻り値は JSON の値（Value）。
+fn smudge_log_json(
+    image: &ImageRef,
+    points: &[Point],
+    seq: u64,
+    strength: f64,
+    width: f64,
+) -> Value {
+    // json!({ ... }) は、JSON の値を作るマクロ（説明済み）。
+    json!({
+        "type": "op",
+        "seq": seq,
+        "op": "smudge",
+        // points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>() は、点を 1 つずつ [x, y] の JSON にして、Vec に集める。::<Vec<_>> は集め先の型の指定（説明済み）。.0 と .1 は、組の 1 つ目と 2 つ目。
+        "points": points.iter().map(|point| json!([point.0, point.1])).collect::<Vec<_>>(),
+        "width": width,
+        "strength": strength,
         "image": image_json(image),
     })
 }
@@ -1167,6 +1199,33 @@ mod tests {
                 "type": "op", "seq": 6, "op": "stroke",
                 "points": [[0.5, -2.0], [7.0, 3.25]], "widths": [4.0, 0.5],
                 "color": "#ff00ab80", "feather": 1.5,
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        );
+    }
+
+    #[test]
+    fn smudge_の行は元の点と太さと_strength_と結果の画像と通し番号を持つ() {
+        // ログの行の値を作る。image() は、画像の参照を作るこのファイルのテストの補助。
+        let line = LogLine::Smudge {
+            image: image(),
+            // 点に負の値や小数が入っても、そのまま書かれる。
+            points: vec![(0.5, -2.0), (7.0, 3.25)],
+            seq: 6,
+            strength: 0.75,
+            width: 9.0,
+        };
+
+        // log_line_json は、行を JSON の値にする関数。&line は借りて渡す。
+        let value = log_line_json(&line);
+
+        // assert_eq!(左, 右) で、JSON の値どうしを比べる。右は json! で期待する形を書く（説明済み）。
+        assert_eq!(
+            value,
+            json!({
+                "type": "op", "seq": 6, "op": "smudge",
+                // points は [x, y] の配列の配列。浮動小数の 3.25 や -2.0 は、そのままの数で書かれる。
+                "points": [[0.5, -2.0], [7.0, 3.25]], "width": 9.0, "strength": 0.75,
                 "image": {"blob": "abc", "width": 2, "height": 3}
             })
         );
