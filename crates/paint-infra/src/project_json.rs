@@ -4,6 +4,7 @@
 // flip_name は、Flip を "none"・"horizontal"・"vertical" の文字にする関数（paint-usecase の clone.rs）。
 use paint_usecase::clone::flip_name;
 use paint_usecase::error::Error;
+use paint_usecase::filter::{FilterName, Scope};
 use paint_usecase::store::{
     Checkpoint, FORMAT_VERSION, ImageRef, LogLine, Project, Region, checkpoint_number,
     region_number,
@@ -79,6 +80,7 @@ pub fn log_line_json(line: &LogLine) -> Value {
         // line は、すでに借りている &LogLine なので、そのまま渡せる。
         LogLine::Clone { .. }
         | LogLine::Fill { .. }
+        | LogLine::Filter { .. }
         | LogLine::Gradient { .. }
         | LogLine::PatchExternal { .. }
         | LogLine::PatchSelf { .. } => paint_log_json(line),
@@ -110,6 +112,13 @@ fn paint_log_json(line: &LogLine) -> Value {
             region,
             seq,
         } => fill_log_json(*color, image, region, *seq),
+        LogLine::Filter {
+            image,
+            name,
+            scope,
+            seq,
+            strength,
+        } => filter_log_json(image, *name, scope, *seq, *strength),
         // gradient の行も別の関数に分ける。色の並びは借りたまま、組と数は * で値を取り出す。
         // Gradient { 名前, ... } は、名前つきの値を取り出す（Fill と同じ）。名前は、そのまま変数になる。
         LogLine::Gradient {
@@ -525,6 +534,30 @@ fn fill_log_json(color: Rgba, image: &ImageRef, region: &str, seq: u64) -> Value
     })
 }
 
+// filter の行。範囲を使うときは region に id、全体のときは all に true を書く（どちらか 1 つだけ）。
+fn filter_log_json(
+    image: &ImageRef,
+    name: FilterName,
+    scope: &Scope,
+    seq: u64,
+    strength: u32,
+) -> Value {
+    let mut line = json!({
+        "type": "op",
+        "seq": seq,
+        "op": "filter",
+        "name": name.name(),
+        "strength": strength,
+        "image": image_json(image),
+    });
+    match scope {
+        Scope::All => line["all"] = json!(true),
+        Scope::Region(id) => line["region"] = json!(id),
+    }
+
+    line
+}
+
 // region_add の行。範囲の JSON は、project.json と同じ形（region_json）にする。
 // fn は関数の定義。&Region は借りた範囲、seq は通し番号（u64 の数）。-> Value は、JSON の値を返すという意味。
 fn region_add_log_json(region: &Region, seq: u64) -> Value {
@@ -797,12 +830,13 @@ mod tests {
     // テストでは、作った JSON と、書いたとおりの json! を比べる。
     use super::{confirmed_log_len, log_line_json, parse_project, project_json};
     use paint_usecase::error::Error;
+    use paint_usecase::filter::{FilterName, Scope};
     // テストでも Region を使う。
     use paint_usecase::store::{Checkpoint, ImageRef, LogLine, Project, Region};
     // Place と Shape を { } でまとめて取り込む（Shape は gradient のテストで使う）。
     // テストで使う Flip を足した。
     use paint_usecase::{Flip, Place, Shape};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn image() -> ImageRef {
         ImageRef {
@@ -1105,6 +1139,31 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn filter_の行は仕上げの名前と強さと範囲か全体と結果の画像と通し番号を持つ() {
+        let line = |scope| LogLine::Filter {
+            image: image(),
+            name: FilterName::Hdr,
+            scope,
+            seq: 7,
+            strength: 60,
+        };
+
+        let region = log_line_json(&line(Scope::Region("r2".to_string())));
+        let all = log_line_json(&line(Scope::All));
+
+        let expected = |scope: (&str, Value)| {
+            json!({
+                "type": "op", "seq": 7, "op": "filter",
+                "name": "hdr", "strength": 60,
+                scope.0: scope.1,
+                "image": {"blob": "abc", "width": 2, "height": 3}
+            })
+        };
+        assert_eq!(region, expected(("region", json!("r2"))));
+        assert_eq!(all, expected(("all", json!(true))));
     }
 
     #[test]

@@ -21,6 +21,7 @@ use paint_usecase::diff::{DiffRequest, diff};
 use paint_usecase::error::Error;
 use paint_usecase::export::export;
 use paint_usecase::fill::{Fill, Filled, fill, fill_preview};
+use paint_usecase::filter::{Filter, Scope, filter, filter_preview};
 // Gradient は頼み方の型、gradient と gradient_preview は本番と dry-run の関数。shape_name は、形を "linear" か "radial" の文字にする。
 use paint_usecase::gradient::{Gradient, gradient, gradient_preview, shape_name};
 use paint_usecase::init::init;
@@ -754,6 +755,68 @@ fn stroke_line(drawn: &Filled, request: &Stroke) -> Value {
     }
 
     line
+}
+
+/// paint filter hdr --strength 1〜100 (--region r1 | --all) [--dry-run] [--expected-revision N]: 絵の全体で計算した色を、範囲の濃さだけ混ぜて、新しい画像（blob）にする。
+/// --dry-run は、何も書かずに、変わる範囲（bbox）と触れるタイルの数だけを返す。
+///
+/// # Errors
+/// .paint か blob が無い・範囲が無い（3）、--expected-revision が違う・ロックを取れない（4）、blob の長さか中身が合わない（5）、強さが 1〜100 でない・計算する四角が大きすぎる（2）、読めない・書けない（1）。
+pub fn run_filter(request: &Filter, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        run_filter_preview(request)
+    } else {
+        run_filter_write(request)
+    }
+}
+
+fn run_filter_preview(request: &Filter) -> Result<(), Failure> {
+    let store = FsReader::open(Path::new("."))?;
+    let preview = filter_preview(&store, request)?;
+
+    println!("{}", region_preview_line(&preview, "filter"));
+    Ok(())
+}
+
+fn run_filter_write(request: &Filter) -> Result<(), Failure> {
+    let mut store = FsStore::open(Path::new("."))?;
+    let filtered = filter(&mut store, request)?;
+
+    println!("{}", filter_line(&filtered, request));
+    Ok(())
+}
+
+// 仕上げをかけた結果の 1 行。範囲を使ったときは region_id、全体のときは all（true）を足す。
+fn filter_line(filtered: &Filled, request: &Filter) -> Value {
+    let mut line = json!({
+        "command": "filter",
+        "dry_run": false,
+        "name": request.name.name(),
+        "strength": request.strength,
+        "blob": filtered.blob,
+        "bbox": bbox_json(&filtered.preview.bbox),
+        "tiles": filtered.preview.tiles,
+        "project_revision": filtered.project_revision,
+    });
+    match &request.scope {
+        Scope::All => line["all"] = json!(true),
+        Scope::Region(id) => line["region_id"] = json!(id),
+    }
+
+    line
+}
+
+/// --strength の値（1〜100 の整数）を読む。clap の value_parser として使うので、失敗は引数エラー（終了コード2）になる。
+///
+/// # Errors
+/// 整数でないとき、1〜100 に入らないとき。
+pub fn parse_strength(text: &str) -> Result<u32, String> {
+    text.parse::<u32>()
+        .ok()
+        .filter(|strength| (1..=100).contains(strength))
+        .ok_or_else(|| {
+            format!("--strength は 1 以上 100 以下の整数にしてください（受け取った値: {text}）")
+        })
 }
 
 /// paint patch --region r1 --from self --offset dx,dy [--dry-run] [--expected-revision N]: 範囲の窓に、画像の中の別の場所（コピー先 + offset）の画素を重ねて、新しい画像（blob）にする。

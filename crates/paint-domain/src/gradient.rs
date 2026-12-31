@@ -226,7 +226,7 @@ const fn invert(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 
 // OKLab を線形 sRGB に戻す（linear_to_oklab の逆）。行列を掛けて LMS の立方根にし、3 乗して LMS に戻してから、もう一度行列を掛ける。
 // [f64; 3] は f64 が 3 つの配列で、コピーして渡す。
-fn oklab_to_linear(lab: [f64; 3]) -> [f64; 3] {
+pub(crate) fn oklab_to_linear(lab: [f64; 3]) -> [f64; 3] {
     // 配列の map（Stop::new で説明済み）。FROM_OKLAB の各行 row に、クロージャを当てて、3 つの値の配列 lms を作る。{ } のクロージャは、最後の式（root * root * root）が値。
     let lms = FROM_OKLAB.map(|row| {
         // dot は pick.rs の内積。今回、同じクレートの中に見せるため pub(crate) にした。

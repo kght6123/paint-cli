@@ -14,7 +14,7 @@ mod serve_command;
 // Parser は、引数を読む処理を作る clap の trait。
 // Subcommand は、paint init のような「サブコマンド」を enum から作る clap の trait。
 use apply_command::ApplyCommand;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use failure::Failure;
 // RegionAdd は、region add のユースケースへ渡す頼み方の型。
 // Rgba は、色（赤・緑・青・透明度の 4 バイト）。--color を読んだ結果の型。
@@ -26,6 +26,7 @@ use paint_usecase::checkpoint::CheckpointRequest;
 use paint_usecase::clone::CloneRequest;
 // Fill は、fill のユースケースへ渡す頼み方の型。
 use paint_usecase::fill::Fill;
+use paint_usecase::filter::{Filter, FilterName, Scope};
 // Gradient は、gradient のユースケースへ渡す頼み方の型。Shape は、色の位置の決め方。
 // （Shape は、下の paint_usecase::{...} の行で取り込んでいる。）
 use paint_usecase::gradient::Gradient;
@@ -116,6 +117,13 @@ enum Command {
         #[arg(long, value_name = "範囲の id")]
         // String は、持ち主のある文字。r1 のような範囲の id。
         region: String,
+    },
+    /// 決まった仕上げをかける（いまは hdr だけ）
+    ///
+    /// 調整とフィルターは、レイヤーにせず、ほかと同じ 1 回ごとの操作になる。値を変えたいときは、チェックポイントに戻してかけ直す。消す・写す・線を引くなどの直しを先に済ませ、仕上げは最後にかける。
+    Filter {
+        #[command(subcommand)]
+        action: FilterAction,
     },
     // Gradient は、範囲を、移り変わる色で塗って、新しい画像にする。--region r1 --colors "#rrggbb #rrggbb" --start x,y --end x,y [--shape linear|radial]。
     // Gradient(GradientArgs) は、値を 1 つ持つ形。引数が多いので、struct（GradientArgs）にまとめた（Stroke と同じ）。
@@ -497,6 +505,34 @@ enum PatchFrom {
 
 // paint region の下のサブコマンド。add は、多角形とぼかしから範囲を作って project.json に足す。
 #[derive(Subcommand)]
+enum FilterAction {
+    /// HDR 風の仕上げをかける
+    ///
+    /// 明暗、部分のコントラスト、肌の守り、彩度、光のにじみの順に、絵の全体で色を計算し、元の色から強さの分だけ近づける。--region を付けても計算は絵の全体で行い、混ぜる所だけを範囲に絞る。1 枚に 1 回だけ使う（2 回かけると、もう 1 段強くなる）。例 paint filter hdr --strength 60 --all
+    Hdr(HdrArgs),
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("scope").required(true).args(["all", "region"])))]
+struct HdrArgs {
+    /// 絵の全体にかける。--region とどちらか 1 つを必ず書く（両方・どちらも無しは終了コード 2）
+    #[arg(long)]
+    all: bool,
+    /// 何も書かず、変わる範囲（bbox）と触れるタイルの数だけを返す
+    #[arg(long)]
+    dry_run: bool,
+    /// 今の project_revision がこの値と違えば、何もせず終了コード 4 で断る。省くと確かめない。例 12
+    #[arg(long, value_name = "版")]
+    expected_revision: Option<u64>,
+    /// かける範囲の id。region add が返す。付けると、範囲の濃さだけを混ぜる（ぼかしの所は薄く、外は変えない）。--all とどちらか 1 つを必ず書く。無い範囲は終了コード 3。例 r1
+    #[arg(long, value_name = "範囲の id")]
+    region: Option<String>,
+    /// 仕上げの強さ。1〜100 の整数で、省けない（それ以外は終了コード 2）。100 で計算した色まで変わり、小さいほど元の色に近い。例 60
+    #[arg(long, value_name = "1〜100", allow_hyphen_values = true, value_parser = commands::parse_strength)]
+    strength: u32,
+}
+
+#[derive(Subcommand)]
 // region の下の操作を並べる enum。1 つの形が 1 つのサブコマンド（Add → add）。
 enum RegionAction {
     // --polygon "x,y x,y x,y" は、空白で区切った点（3 つ以上）。allow_hyphen_values は、"-5,3 ..." のように - で始まる値を、オプションの名前と間違えず値として受け取る指定。
@@ -577,6 +613,7 @@ fn run() -> Result<(), Failure> {
                 },
                 dry_run,
             ),
+            Command::Filter { action } => run_filter(action),
             Command::Init { from } => commands::run_init(&from),
             // タプルの形の値は、(args) で受け取る。patch の分岐は run_patch に分けて、run の長さを抑える。
             Command::Patch(args) => run_patch(args),
@@ -624,6 +661,24 @@ fn run() -> Result<(), Failure> {
 
 // patch の --from ごとに、必要な引数（self は --offset、external は --path と --place）がそろっているかを確かめて、ユースケースを呼ぶ。足りない・余計な引数は、引数のまちがい（終了コード2）。
 // args は、持ち主ごと受け取る。下で、中の値を 1 つずつ取り出して使う。
+fn run_filter(action: FilterAction) -> Result<(), Failure> {
+    let FilterAction::Hdr(args) = action;
+    let scope = match args.region {
+        Some(id) => Scope::Region(id),
+        None => Scope::All,
+    };
+
+    commands::run_filter(
+        &Filter {
+            expected_revision: args.expected_revision,
+            name: FilterName::Hdr,
+            scope,
+            strength: args.strength,
+        },
+        args.dry_run,
+    )
+}
+
 fn run_patch(args: PatchArgs) -> Result<(), Failure> {
     // 名前つきの構造体を、中の値の名前のまま分けて取り出す（分割代入）。持ち主ごと移るので、複製しない。
     let PatchArgs {

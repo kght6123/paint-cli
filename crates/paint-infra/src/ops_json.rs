@@ -3,6 +3,7 @@ use paint_usecase::apply::{ApplyError, NumberedOp};
 // parse_flip は、"none"・"horizontal"・"vertical" の文字を Flip にする関数。知らない名前は None。
 use paint_usecase::clone::parse_flip;
 use paint_usecase::error::Error;
+use paint_usecase::filter::{FilterName, Scope};
 // parse_shape は、"linear" か "radial" の文字を Shape にする関数。知らない名前は None。
 use paint_usecase::gradient::parse_shape;
 use paint_usecase::op::Op;
@@ -70,6 +71,7 @@ pub(crate) fn parse_op(fields: &Fields) -> Result<Op, String> {
         // clone の腕を足した（gradient と同じ。"文字" => 式 は、文字が合うときに式を実行する）。
         "clone" => clone_op(fields),
         "fill" => fill_op(fields),
+        "filter" => filter_op(fields),
         // gradient の腕を足した。"文字" => 式 は、文字が合うときに式を実行する。
         "gradient" => gradient_op(fields),
         "patch_external" => patch_external_op(fields),
@@ -134,6 +136,30 @@ fn fill_op(fields: &Fields) -> Result<Op, String> {
 }
 
 // stroke_op と同じ形。失敗は、人が読む文（String）。
+fn filter_op(fields: &Fields) -> Result<Op, String> {
+    let fields = known(fields, &["type", "op", "name", "strength", "region", "all"])?;
+    let name = text(fields, "name")?;
+
+    Ok(Op::Filter {
+        name: FilterName::parse(&name)
+            .ok_or_else(|| format!("name は hdr にしてください: {name}"))?,
+        scope: match (
+            optional_text(fields, "region")?,
+            optional_bool(fields, "all")?,
+        ) {
+            (Some(id), None) => Scope::Region(id),
+            (None, Some(true)) => Scope::All,
+            _ => {
+                return Err(
+                    "region（範囲の id）か all（true）のどちらか 1 つだけを書いてください"
+                        .to_string(),
+                );
+            }
+        },
+        strength: member(fields, "strength")?,
+    })
+}
+
 fn gradient_op(fields: &Fields) -> Result<Op, String> {
     // known は、知らない項目があれば Err にして、借りた fields を返す（説明済み）。ここに無い名前（image や seq など）の行は断る。
     let fields = known(
@@ -413,6 +439,7 @@ mod tests {
     use crate::project_json::log_line_json;
     use paint_usecase::apply::NumberedOp;
     use paint_usecase::error::Error;
+    use paint_usecase::filter::{FilterName, Scope};
     use paint_usecase::op::Op;
     use paint_usecase::store::{ImageRef, LogLine, Region};
     // Shape を足した（gradient のテストで使う）。
@@ -503,6 +530,25 @@ mod tests {
 
     // smudge の行と、それと同じ意味の操作の組。
     // 戻り値は組 (LogLine, Op)（clone_pair と同じ。説明済み）。同じ意味の、ログの行と操作を返す。
+    fn filter_pairs() -> [(LogLine, Op); 2] {
+        [Scope::Region("r2".to_string()), Scope::All].map(|scope| {
+            (
+                LogLine::Filter {
+                    image: image("a"),
+                    name: FilterName::Hdr,
+                    scope: scope.clone(),
+                    seq: 9,
+                    strength: 60,
+                },
+                Op::Filter {
+                    name: FilterName::Hdr,
+                    scope,
+                    strength: 60,
+                },
+            )
+        })
+    }
+
     fn smudge_pair() -> (LogLine, Op) {
         (
             // ログの行。image("a") は、名前 "a" の画像の参照を作るテストの補助。
@@ -637,6 +683,7 @@ mod tests {
             // clone_pair も足した（chain は説明済み）。
             // smudge_pair も足した（chain と [a, b, c, d] の配列は、説明済み）。
             .chain([stroke_pair(), gradient_pair(), clone_pair(), smudge_pair()])
+            .chain(filter_pairs())
         {
             let mut value = log_line_json(&line);
             let fields = value.as_object_mut().expect("オブジェクト");
@@ -763,6 +810,55 @@ mod tests {
             let error = parse_ops(text.as_bytes()).expect_err(text);
 
             assert_eq!(error.line, Some(1), "{text}");
+        }
+    }
+
+    #[test]
+    fn filter_は_region_か_all_のどちらか_1_つだけで読める() {
+        let line =
+            |rest: &str| format!("{{\"op\":\"filter\",\"name\":\"hdr\",\"strength\":40{rest}}}");
+        let good = [
+            (",\"region\":\"r1\"", Scope::Region("r1".to_string())),
+            (",\"all\":true", Scope::All),
+            (
+                ",\"region\":\"r1\",\"all\":null",
+                Scope::Region("r1".to_string()),
+            ),
+        ];
+
+        for (rest, scope) in good {
+            let parsed = parse_ops(line(rest).as_bytes()).expect(rest);
+
+            assert_eq!(
+                parsed[0].op,
+                Op::Filter {
+                    name: FilterName::Hdr,
+                    scope,
+                    strength: 40
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn filter_の誤りの行は行番号つきの引数エラーになる() {
+        let bad = [
+            "{\"op\":\"filter\",\"name\":\"hdr\",\"strength\":40}",
+            "{\"op\":\"filter\",\"name\":\"hdr\",\"strength\":40,\"region\":\"r1\",\"all\":true}",
+            "{\"op\":\"filter\",\"name\":\"hdr\",\"strength\":40,\"all\":false}",
+            "{\"op\":\"filter\",\"name\":\"sepia\",\"strength\":40,\"all\":true}",
+            "{\"op\":\"filter\",\"strength\":40,\"all\":true}",
+            "{\"op\":\"filter\",\"name\":\"hdr\",\"all\":true}",
+            "{\"op\":\"filter\",\"name\":\"hdr\",\"strength\":4.5,\"all\":true}",
+            "{\"op\":\"filter\",\"name\":\"hdr\",\"strength\":-1,\"all\":true}",
+            "{\"op\":\"filter\",\"name\":\"hdr\",\"strength\":40,\"all\":true,\"view\":\"vp-0001\"}",
+        ];
+
+        for text in bad {
+            let failed = parse_ops(format!("\n{text}").as_bytes()).expect_err(text);
+
+            assert_eq!(failed.line, Some(2), "{text}");
+            assert!(matches!(failed.error, Error::InvalidInput(_)), "{text}");
         }
     }
 
