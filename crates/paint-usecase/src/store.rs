@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::filter::{FilterName, Scope};
 // Flip は、裏返しの向きの enum（paint-domain の clone.rs にある）。LogLine::Clone の項目の型に使う。
 use paint_domain::clone::Flip;
 use paint_domain::fill::Rgba;
@@ -39,6 +40,14 @@ pub enum LogLine {
         image: ImageRef,
         region: String,
         seq: u64,
+    },
+    // filter の操作。name の仕上げを、scope（範囲か全体）に strength でかけて、できた画像が image。あとで apply がリプレイできる形。
+    Filter {
+        image: ImageRef,
+        name: FilterName,
+        scope: Scope,
+        seq: u64,
+        strength: u32,
     },
     // clone の操作。範囲 region に、source の点が dest の点に重なるように写して、できた画像が image。rotate（度）と flip は常に書く。あとで apply がリプレイできる形。
     // Clone { ... } は enum の 1 つの形で、名前つきの値を持つ（Fill・Gradient と同じ）。形の名前の Clone は、derive(Clone) の機能の Clone とは別のもの（LogLine::Clone と書けば形）。

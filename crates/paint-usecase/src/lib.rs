@@ -17,6 +17,7 @@ pub mod error;
 pub mod export;
 // fill は fill コマンドのユースケース（範囲を単色で塗って、新しい画像にする）。
 pub mod fill;
+pub mod filter;
 // gradient は gradient コマンドのユースケース（範囲を、移り変わる色で塗って、新しい画像にする）。
 // pub mod 名前; は、同じ名前のファイル（gradient.rs）を、このクレートの部品として公開する（説明済み）。
 pub mod gradient;

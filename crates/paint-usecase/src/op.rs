@@ -6,6 +6,7 @@ use crate::clone::{CloneRequest, clone_region};
 use crate::error::Error;
 use crate::export::verified_image;
 use crate::fill::{Fill, fill};
+use crate::filter::{Filter, FilterName, Scope, filter};
 // Gradient は頼み方の型、gradient はその関数（fill や stroke と同じ組）。
 use crate::gradient::{Gradient, gradient};
 use crate::patch::{PatchExternal, PatchSelf, patch_external, patch_self};
@@ -49,6 +50,11 @@ pub enum Op {
     },
     // shape は apply の入力では省ける（省くと linear）。ログの行には常に書く。
     // enum Op の新しい形。LogLine::Gradient と違い、image と seq は持たない（操作の頼み方だけ）。
+    Filter {
+        name: FilterName,
+        scope: Scope,
+        strength: u32,
+    },
     Gradient {
         colors: Vec<Rgba>,
         end: Point,
@@ -105,6 +111,7 @@ impl Op {
             // { .. } は、中の値を見ない書き方（説明済み）。
             Self::Clone { .. } => "clone",
             Self::Fill { .. } => "fill",
+            Self::Filter { .. } => "filter",
             // 新しい形の腕。{ .. } は中のフィールドを見ない（説明済み）。
             Self::Gradient { .. } => "gradient",
             Self::PatchExternal { .. } => "patch_external",
@@ -143,6 +150,11 @@ pub fn run_op(
         } => run_clone(store, region, (*source, *dest), *rotate, *flip),
         // 頼み方を作って呼ぶ部分は、run_op を短く保つために run_fill に分けた（gradient と同じ形）。*color は、借りている値（&Rgba）の中身を取り出す。
         Op::Fill { color, region } => run_fill(store, *color, region),
+        Op::Filter {
+            name,
+            scope,
+            strength,
+        } => run_filter(store, *name, scope, *strength),
         // Gradient も、頼み方を作って呼ぶ部分は run_gradient に分ける。取り出した値は、match が借りているので参照。
         Op::Gradient {
             colors,
@@ -236,6 +248,22 @@ fn run_fill(
 
 // Fill と同じ作り。コマンドと同じ頼み方の値を作る。expected_revision の None は、版を確かめない（apply の入口で済ませる）。
 // 引数は、run_op の match で取り出した値。color と feather は Copy の値、points と widths は借りた並び。
+fn run_filter(
+    store: &mut (impl Store + ProjectReader),
+    name: FilterName,
+    scope: &Scope,
+    strength: u32,
+) -> Result<(Bounds, Option<String>), Error> {
+    let request = Filter {
+        expected_revision: None,
+        name,
+        scope: scope.clone(),
+        strength,
+    };
+
+    Ok((filter(store, &request)?.preview.bbox, None))
+}
+
 fn run_stroke(
     // &mut (impl A + B) は run_op と同じ。書き換える借り方で、Store と ProjectReader の両方を満たす値を受け取る。
     store: &mut (impl Store + ProjectReader),

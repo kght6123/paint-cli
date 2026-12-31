@@ -338,6 +338,7 @@ mod tests {
             // Clone の形も、image だけを取り出す。| で並べた腕は、どれでも同じ式を実行する（説明済み）。
             | LogLine::Clone { image, .. }
             | LogLine::Fill { image, .. }
+            | LogLine::Filter { image, .. }
             // Gradient の形も、image だけを取り出す。| で並べた腕は、どれでも同じ式を実行する（説明済み）。
             | LogLine::Gradient { image, .. }
             | LogLine::Init { image, .. }
@@ -553,6 +554,7 @@ mod tests {
                 // Clone も、貼る外部の画像を持たない。{ .. } は、中を見ない（説明済み）。
                 | Op::Clone { .. }
                 | Op::Fill { .. }
+                | Op::Filter { .. }
                 // gradient も、貼る外部の画像を持たない。
                 | Op::Gradient { .. }
                 | Op::PatchSelf { .. }
